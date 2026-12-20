@@ -362,7 +362,51 @@ class BackupExportManager(
         }
 
         var shouldRecoverOnFailure = false
+        val newlyWrittenAttachmentFiles = mutableListOf<File>()
         return try {
+            // Prepare restored attachment files BEFORE acquiring the SQLite write lock in withTransaction
+            val attachmentsArr = root.optJSONArray("attachments")
+            val preparedAttachments = ArrayList<TaskAttachmentEntity>(attachmentsArr?.length() ?: 0)
+            if (attachmentsArr != null && attachmentsArr.length() > 0) {
+                val attDir = attachmentsDir()
+                val attDirCanonicalPrefix = attDir.canonicalPath + File.separator
+                val batchTs = System.currentTimeMillis()
+                var restoredAttachmentIndex = 0
+                attachmentsArr.forEachObj { o ->
+                    restoredAttachmentIndex++
+                    val attId = o.getLong("id")
+                    val name = o.optString("displayName", "attachment")
+                    val safeName = name
+                        .substringAfterLast('/')
+                        .substringAfterLast('\\')
+                        .replace("..", "_")
+                        .replace(Regex("""[^\w.\-\u4e00-\u9fa5]"""), "_")
+                        .trim('.', '_')
+                        .take(40)
+                        .ifBlank { "file" }
+                    val b64 = o.optString("base64")
+                    val candidateFile = File(attDir, "restored-$batchTs-$attId-$restoredAttachmentIndex-$safeName")
+                    val targetFile = if (candidateFile.canonicalPath.startsWith(attDirCanonicalPrefix)) {
+                        candidateFile
+                    } else {
+                        File(attDir, "restored-$batchTs-$attId-$restoredAttachmentIndex.bin")
+                    }
+                    if (b64.isNotEmpty()) {
+                        runCatching {
+                            targetFile.writeBytes(Base64.decode(b64, Base64.NO_WRAP))
+                            newlyWrittenAttachmentFiles.add(targetFile)
+                        }
+                    }
+                    preparedAttachments.add(
+                        TaskAttachmentEntity(
+                            id = attId, taskId = o.getLong("taskId"), type = o.optInt("type"),
+                            displayName = name, filePath = targetFile.absolutePath,
+                            sizeBytes = o.optLong("sizeBytes"), createdAt = o.optLong("createdAt")
+                        )
+                    )
+                }
+            }
+
             // Cancel existing OS alarms and WorkManager jobs while old ScheduledAlarmEntity rows still exist
             shouldRecoverOnFailure = true
             onBeforeRestore()
@@ -417,6 +461,21 @@ class BackupExportManager(
                         )
                     )
                 }
+                val completedRecordsArr = root.optJSONArray("completedTaskRecords")
+                val importedCompletedRecordIds = HashSet<Long>(completedRecordsArr?.length() ?: 0)
+                completedRecordsArr?.forEachObj { o ->
+                    val recTaskId = o.getLong("taskId")
+                    importedCompletedRecordIds.add(recTaskId)
+                    db.taskDao().upsertCompletedTaskRecord(
+                        CompletedTaskRecordEntity(
+                            taskId = recTaskId,
+                            title = o.optString("title"),
+                            tagsCsv = o.optString("tagsCsv"),
+                            createdAt = o.optLong("createdAt"),
+                            completedAt = o.optLong("completedAt")
+                        )
+                    )
+                }
                 tasksArr?.forEachObj { o ->
                     db.taskDao().insertTask(
                         TaskEntity(
@@ -438,10 +497,11 @@ class BackupExportManager(
                     if (o.optInt("status") != TaskStatus.TRASHED && o.optInt("status") != TaskStatus.PURGED_HIDDEN) {
                         importedVisibleCount++
                     }
-                    if (!o.optBoolean("isNote") && o.optNullableLong("completedAt") != null) {
+                    val taskIdVal = o.getLong("id")
+                    if (!o.optBoolean("isNote") && o.optNullableLong("completedAt") != null && taskIdVal !in importedCompletedRecordIds) {
                         db.taskDao().upsertCompletedTaskRecord(
                             CompletedTaskRecordEntity(
-                                taskId = o.getLong("id"),
+                                taskId = taskIdVal,
                                 title = o.getString("title"),
                                 tagsCsv = o.optString("tagsCsv"),
                                 createdAt = o.optLong("createdAt"),
@@ -449,17 +509,6 @@ class BackupExportManager(
                             )
                         )
                     }
-                }
-                root.optJSONArray("completedTaskRecords")?.forEachObj { o ->
-                    db.taskDao().upsertCompletedTaskRecord(
-                        CompletedTaskRecordEntity(
-                            taskId = o.getLong("taskId"),
-                            title = o.optString("title"),
-                            tagsCsv = o.optString("tagsCsv"),
-                            createdAt = o.optLong("createdAt"),
-                            completedAt = o.getLong("completedAt")
-                        )
-                    )
                 }
                 root.optJSONArray("subtasks")?.forEachObj { o ->
                     db.taskDao().insertSubtask(
@@ -491,37 +540,8 @@ class BackupExportManager(
                         TaskReminderEntity(o.getLong("id"), o.getLong("taskId"), o.optInt("offsetMinutes"), o.optNullableString("absoluteTimeHm"))
                     )
                 }
-                var restoredAttachmentIndex = 0
-                root.optJSONArray("attachments")?.forEachObj { o ->
-                    restoredAttachmentIndex++
-                    val attId = o.getLong("id")
-                    val name = o.optString("displayName", "attachment")
-                    val safeName = name
-                        .substringAfterLast('/')
-                        .substringAfterLast('\\')
-                        .replace("..", "_")
-                        .replace(Regex("""[^\w.\-\u4e00-\u9fa5]"""), "_")
-                        .trim('.', '_')
-                        .take(40)
-                        .ifBlank { "file" }
-                    val b64 = o.optString("base64")
-                    val attDir = attachmentsDir()
-                    val candidateFile = File(attDir, "restored-${System.currentTimeMillis()}-${attId}-${restoredAttachmentIndex}-$safeName")
-                    val targetFile = if (candidateFile.canonicalPath.startsWith(attDir.canonicalPath + File.separator)) {
-                        candidateFile
-                    } else {
-                        File(attDir, "restored-${System.currentTimeMillis()}-${attId}-${restoredAttachmentIndex}.bin")
-                    }
-                    if (b64.isNotEmpty()) {
-                        runCatching { targetFile.writeBytes(Base64.decode(b64, Base64.NO_WRAP)) }
-                    }
-                    db.taskDao().insertAttachment(
-                        TaskAttachmentEntity(
-                            id = attId, taskId = o.getLong("taskId"), type = o.optInt("type"),
-                            displayName = name, filePath = targetFile.absolutePath,
-                            sizeBytes = o.optLong("sizeBytes"), createdAt = o.optLong("createdAt")
-                        )
-                    )
+                preparedAttachments.forEach { att ->
+                    db.taskDao().insertAttachment(att)
                 }
                 eventsArr?.forEachObj { o ->
                     db.calendarDao().insertEvent(
@@ -842,6 +862,7 @@ class BackupExportManager(
             onRestored()
             Result.success(importedVisibleCount)
         } catch (t: Throwable) {
+            newlyWrittenAttachmentFiles.forEach { f -> runCatching { f.delete() } }
             if (shouldRecoverOnFailure) {
                 runCatching { onRestored() }
             }
@@ -951,7 +972,15 @@ class BackupExportManager(
                 attachments.forEach { att ->
                     val f = File(att.filePath)
                     val b64 = if (f.exists() && f.length() <= 10 * 1024 * 1024) {
-                        runCatching { Base64.encodeToString(f.readBytes(), Base64.NO_WRAP) }.getOrDefault("")
+                        runCatching {
+                            val out = java.io.ByteArrayOutputStream(((f.length() * 4L) / 3L + 8L).toInt())
+                            android.util.Base64OutputStream(out, Base64.NO_WRAP).use { b64Out ->
+                                f.inputStream().buffered(16 * 1024).use { input ->
+                                    input.copyTo(b64Out, 16 * 1024)
+                                }
+                            }
+                            out.toString(Charsets.US_ASCII.name())
+                        }.getOrDefault("")
                     } else ""
                     put(JSONObject().put("id", att.id).put("taskId", att.taskId).put("type", att.type)
                         .put("displayName", att.displayName).put("sizeBytes", att.sizeBytes)

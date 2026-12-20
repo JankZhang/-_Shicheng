@@ -189,7 +189,7 @@ object AchievementEngine {
     const val BLESSING_LT_100 = "lt_stage_100"
     const val BLESSING_ALL_COMPLETE = "all_achievements_grand_slam"
 
-    private data class DailyActivityIndex(
+    data class DailyActivityIndex(
         val tasksDoneByDate: Map<DateYmd, Int>,
         val focusTotalMinsByDate: Map<DateYmd, Int>,
         val focusGoalMinsByDate: Map<DateYmd, Int>,
@@ -204,7 +204,7 @@ object AchievementEngine {
         val allActiveDates: Set<DateYmd>
     )
 
-    private fun buildActivityIndex(
+    fun buildActivityIndex(
         tasks: List<TaskEntity>,
         focusSessions: List<FocusSessionEntity>,
         habits: List<HabitEntity>,
@@ -651,9 +651,10 @@ object AchievementEngine {
         cumulativeHabitCheckIns: Int,
         completedRecords: List<CompletedTaskRecordEntity> = emptyList(),
         subtasksById: Map<Long, SubtaskEntity> = emptyMap(),
-        habitFreezes: List<HabitFreezeEntity> = emptyList()
+        habitFreezes: List<HabitFreezeEntity> = emptyList(),
+        prebuiltIndex: DailyActivityIndex? = null
     ): List<BadgeItem> {
-        val index = buildActivityIndex(
+        val index = prebuiltIndex ?: buildActivityIndex(
             tasks = tasks,
             focusSessions = focusSessions,
             habits = habits,
@@ -1177,7 +1178,8 @@ object AchievementEngine {
         today: DateYmd = DateTimeUtil.today(),
         completedRecords: List<CompletedTaskRecordEntity> = emptyList(),
         subtasksById: Map<Long, SubtaskEntity> = emptyMap(),
-        habitFreezes: List<HabitFreezeEntity> = emptyList()
+        habitFreezes: List<HabitFreezeEntity> = emptyList(),
+        prebuiltIndex: DailyActivityIndex? = null
     ): AchievementEvaluationResult {
         val lockedKeys = existingLocks.map { it.badgeKey }.toSet()
         val newLockKeys = mutableListOf<String>()
@@ -1204,7 +1206,7 @@ object AchievementEngine {
         }
 
         // 2. Period-scoped achievements for current day / week / month / year (celebrates once per new period!)
-        val index = buildActivityIndex(
+        val index = prebuiltIndex ?: buildActivityIndex(
             tasks = tasks,
             focusSessions = focusSessions,
             habits = habits,

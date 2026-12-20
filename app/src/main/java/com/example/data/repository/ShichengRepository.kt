@@ -716,7 +716,9 @@ class ShichengRepository(
             }
             inserted
         }
-        onDataMutated()
+        val needsAlarms = (original.dueAt != null && reminders.isNotEmpty()) ||
+            subtasks.any { it.dueAt != null && (!it.reminderTimeHm.isNullOrBlank() || it.remindersCsv.isNotBlank()) }
+        if (needsAlarms) onDataMutated() else onDataMutatedNoAlarms()
         return newId
     }
 
@@ -754,7 +756,9 @@ class ShichengRepository(
             // while capturing them in the UndoSnapshot so Undo restores them intact
             linkedTimeboxes = calDao.getTimeboxEventsOnce()
                 .filter { TimeboxEventUtil.extractLinkedTaskId(it) == taskId }
-            linkedTimeboxes.forEach { ev -> calDao.deleteEventById(ev.id) }
+            if (linkedTimeboxes.isNotEmpty()) {
+                linkedTimeboxes.map { it.id }.chunked(500).forEach { calDao.deleteEventsByIds(it) }
+            }
         }
         if (!task.isNote && task.completedAt != null) {
             recordMitCompletionIfApplicable(task.id, task.title, DateTimeUtil.today().toIsoString())
@@ -810,7 +814,9 @@ class ShichengRepository(
             taskDao.deleteTaskById(taskId)
             linkedTimeboxes = calDao.getTimeboxEventsOnce()
                 .filter { TimeboxEventUtil.extractLinkedTaskId(it) == taskId }
-            linkedTimeboxes.forEach { ev -> calDao.deleteEventById(ev.id) }
+            if (linkedTimeboxes.isNotEmpty()) {
+                linkedTimeboxes.map { it.id }.chunked(500).forEach { calDao.deleteEventsByIds(it) }
+            }
         }
         // Fixes B-01: immediately revoke alarm, snooze, and active notification
         onSourceInvalidated("task", taskId)
@@ -845,15 +851,23 @@ class ShichengRepository(
             recordMitCompletionIfApplicable(task.id, task.title, DateTimeUtil.today().toIsoString())
         }
         if (delayDays > 0) {
-            taskDao.updateTask(
-                task.copy(
-                    status = TaskStatus.PURGED_HIDDEN,
-                    purgedAt = now,
-                    isPinned = false,
-                    pinnedAt = 0L,
-                    updatedAt = now
+            db.withTransaction {
+                taskDao.updateTask(
+                    task.copy(
+                        status = TaskStatus.PURGED_HIDDEN,
+                        purgedAt = now,
+                        isPinned = false,
+                        pinnedAt = 0L,
+                        updatedAt = now
+                    )
                 )
-            )
+                val linkedIds = calDao.getTimeboxEventsOnce()
+                    .filter { TimeboxEventUtil.extractLinkedTaskId(it) == taskId }
+                    .map { it.id }
+                if (linkedIds.isNotEmpty()) {
+                    linkedIds.chunked(500).forEach { calDao.deleteEventsByIds(it) }
+                }
+            }
         } else {
             val atts = taskDao.getAttachmentsForTaskOnce(taskId)
             db.withTransaction {
@@ -861,15 +875,18 @@ class ShichengRepository(
                 taskDao.deleteRemindersByTaskId(taskId)
                 taskDao.deleteAttachmentsByTaskId(taskId)
                 taskDao.deleteTaskById(taskId)
+                val linkedIds = calDao.getTimeboxEventsOnce()
+                    .filter { TimeboxEventUtil.extractLinkedTaskId(it) == taskId }
+                    .map { it.id }
+                if (linkedIds.isNotEmpty()) {
+                    linkedIds.chunked(500).forEach { calDao.deleteEventsByIds(it) }
+                }
             }
             atts.forEach { runCatching { File(it.filePath).delete() } }
             prefs.removeNodesFromPrerequisites(
                 listOf(taskId) + subIds.map { FocusGoalFilter.encodeSubtaskFocusId(it) }
             )
         }
-        calDao.getTimeboxEventsOnce()
-            .filter { TimeboxEventUtil.extractLinkedTaskId(it) == taskId }
-            .forEach { ev -> calDao.deleteEventById(ev.id) }
         onSourceInvalidated("task", taskId)
         subIds.forEach { onSourceInvalidated("subtask", it) }
         onDataMutated()
@@ -1212,9 +1229,12 @@ class ShichengRepository(
             }
             if (trashedTaskIds.isNotEmpty()) {
                 // Clean up any linked Day View timebox blocks for batch-trashed tasks
-                calDao.getTimeboxEventsOnce()
+                val linkedIds = calDao.getTimeboxEventsOnce()
                     .filter { TimeboxEventUtil.extractLinkedTaskId(it) in trashedTaskIds }
-                    .forEach { ev -> calDao.deleteEventById(ev.id) }
+                    .map { it.id }
+                if (linkedIds.isNotEmpty()) {
+                    linkedIds.chunked(500).forEach { calDao.deleteEventsByIds(it) }
+                }
             }
         }
         if (doneTasksToSync.isNotEmpty()) {
@@ -1420,8 +1440,12 @@ class ShichengRepository(
         val now = System.currentTimeMillis()
         val today = DateTimeUtil.today()
         val encodedSubId = FocusGoalFilter.encodeSubtaskFocusId(subtask.id)
-        val prereqMap = TaskDependencyEngine.parsePrerequisites(prefs.getSnapshot().taskPrerequisitesJson)
         val markingDoneNow = prev != null && !prev.isDone && subtask.isDone
+        val prereqMap = if (markingDoneNow) {
+            TaskDependencyEngine.parsePrerequisites(prefs.getSnapshot().taskPrerequisitesJson)
+        } else {
+            emptyMap()
+        }
         var cachedTasksById: Map<Long, TaskEntity>? = null
         var cachedSubtasksById: Map<Long, SubtaskEntity>? = null
         var cachedCompletedIds: Set<Long>? = null
@@ -1556,7 +1580,16 @@ class ShichengRepository(
                 toastMsg = if (toastMsg.isNullOrBlank()) unlockMsg else "$toastMsg · $unlockMsg"
             }
         }
-        onDataMutated()
+        val alarmRelevantChanged = prev == null ||
+            prev.title != finalSubtask.title ||
+            prev.dueAt != finalSubtask.dueAt ||
+            prev.isAllDay != finalSubtask.isAllDay ||
+            prev.isDone != finalSubtask.isDone ||
+            prev.recurrenceRule != finalSubtask.recurrenceRule ||
+            prev.recurrenceAnchorDate != finalSubtask.recurrenceAnchorDate ||
+            prev.reminderTimeHm != finalSubtask.reminderTimeHm ||
+            prev.remindersCsv != finalSubtask.remindersCsv
+        if (alarmRelevantChanged) onDataMutated() else onDataMutatedNoAlarms()
         return toastMsg
     }
 
@@ -1578,7 +1611,8 @@ class ShichengRepository(
             taskDao.touchTaskUpdatedAt(src.taskId, now)
             inserted
         }
-        onDataMutated()
+        val needsAlarms = src.dueAt != null && (!src.reminderTimeHm.isNullOrBlank() || src.remindersCsv.isNotBlank())
+        if (needsAlarms) onDataMutated() else onDataMutatedNoAlarms()
         return newId
     }
 
@@ -1790,6 +1824,7 @@ class ShichengRepository(
             orgDao.updateTag(tag.copy(name = clean))
             val allTasks = taskDao.getAllTasksOnce()
             allTasks.forEach { task ->
+                if (!task.tagsCsv.contains(tag.name)) return@forEach
                 val tags = parseTagNames(task.tagsCsv)
                 if (tag.name in tags) {
                     val replaced = tags.map { if (it == tag.name) clean else it }.distinct()
@@ -1798,6 +1833,7 @@ class ShichengRepository(
             }
             val allSubtasks = taskDao.getAllSubtasksOnce()
             allSubtasks.forEach { sub ->
+                if (!sub.tagsCsv.contains(tag.name)) return@forEach
                 val tags = parseTagNames(sub.tagsCsv)
                 if (tag.name in tags) {
                     val replaced = tags.map { if (it == tag.name) clean else it }.distinct()
@@ -1806,6 +1842,7 @@ class ShichengRepository(
             }
             val allTemplates = orgDao.getTemplatesOnce()
             allTemplates.forEach { tpl ->
+                if (!tpl.tagsCsv.contains(tag.name)) return@forEach
                 val tags = parseTagNames(tpl.tagsCsv)
                 if (tag.name in tags) {
                     val replaced = tags.map { if (it == tag.name) clean else it }.distinct()
@@ -1832,6 +1869,7 @@ class ShichengRepository(
             orgDao.deleteTagById(tag.id)
             val allTasks = taskDao.getAllTasksOnce()
             allTasks.forEach { task ->
+                if (!task.tagsCsv.contains(tag.name)) return@forEach
                 val tags = parseTagNames(task.tagsCsv)
                 if (tag.name in tags) {
                     val remaining = tags.filterNot { it == tag.name }
@@ -1840,6 +1878,7 @@ class ShichengRepository(
             }
             val allSubtasks = taskDao.getAllSubtasksOnce()
             allSubtasks.forEach { sub ->
+                if (!sub.tagsCsv.contains(tag.name)) return@forEach
                 val tags = parseTagNames(sub.tagsCsv)
                 if (tag.name in tags) {
                     val remaining = tags.filterNot { it == tag.name }
@@ -1848,6 +1887,7 @@ class ShichengRepository(
             }
             val allTemplates = orgDao.getTemplatesOnce()
             allTemplates.forEach { tpl ->
+                if (!tpl.tagsCsv.contains(tag.name)) return@forEach
                 val tags = parseTagNames(tpl.tagsCsv)
                 if (tag.name in tags) {
                     val remaining = tags.filterNot { it == tag.name }
@@ -2056,9 +2096,25 @@ class ShichengRepository(
     suspend fun getEventById(id: Long): CalendarEventEntity? = calDao.getEventById(id)
 
     suspend fun saveEvent(event: CalendarEventEntity): Long {
+        val prev = if (event.id > 0L) calDao.getEventById(event.id) else null
         val correctedEnd = if (event.endTime < event.startTime) event.startTime else event.endTime
-        val id = calDao.insertEvent(event.copy(endTime = correctedEnd, updatedAt = System.currentTimeMillis()))
-        onDataMutated()
+        val normalized = event.copy(endTime = correctedEnd, updatedAt = System.currentTimeMillis())
+        val id = calDao.insertEvent(normalized)
+        val hasReminders = normalized.reminderOffsetsCsv.isNotBlank() || normalized.customRemindersCsv.isNotBlank()
+        val alarmRelevantChanged = if (prev == null) {
+            !normalized.isTrashed && normalized.purgedAt == null && hasReminders
+        } else {
+            prev.title != normalized.title ||
+                prev.startTime != normalized.startTime ||
+                prev.isAllDay != normalized.isAllDay ||
+                prev.recurrenceRule != normalized.recurrenceRule ||
+                prev.exceptionDatesCsv != normalized.exceptionDatesCsv ||
+                prev.reminderOffsetsCsv != normalized.reminderOffsetsCsv ||
+                prev.customRemindersCsv != normalized.customRemindersCsv ||
+                prev.isTrashed != normalized.isTrashed ||
+                prev.purgedAt != normalized.purgedAt
+        }
+        if (alarmRelevantChanged) onDataMutated() else onDataMutatedNoAlarms()
         return id
     }
 
@@ -2246,8 +2302,18 @@ class ShichengRepository(
     suspend fun getHabitById(id: Long): HabitEntity? = habitDao.getHabitById(id)
 
     suspend fun saveHabit(habit: HabitEntity): Long {
+        val prev = if (habit.id > 0L) habitDao.getHabitById(habit.id) else null
         val id = habitDao.insertHabit(habit)
-        onDataMutated()
+        val alarmRelevantChanged = if (prev == null) {
+            !habit.isArchived && !habit.isTrashed && habit.purgedAt == null && !habit.reminderTimeHm.isNullOrBlank()
+        } else {
+            prev.reminderTimeHm != habit.reminderTimeHm ||
+                prev.repeatDaysCsv != habit.repeatDaysCsv ||
+                prev.isArchived != habit.isArchived ||
+                prev.isTrashed != habit.isTrashed ||
+                prev.purgedAt != habit.purgedAt
+        }
+        if (alarmRelevantChanged) onDataMutated() else onDataMutatedNoAlarms()
         return id
     }
 
@@ -2657,8 +2723,23 @@ class ShichengRepository(
     suspend fun getCountdownById(id: Long): CountdownEntity? = utilDao.getCountdownById(id)
 
     suspend fun saveCountdown(item: CountdownEntity): Long {
+        val prev = if (item.id > 0L) utilDao.getCountdownById(item.id) else null
         val id = utilDao.insertCountdown(item)
-        onDataMutated()
+        val alarmRelevantChanged = if (prev == null) {
+            !item.isTrashed && item.purgedAt == null && (item.remindAt9Am || item.reminderDaysBeforeCsv.isNotBlank())
+        } else {
+            prev.name != item.name ||
+                prev.targetDateIso != item.targetDateIso ||
+                prev.isLunar != item.isLunar ||
+                prev.lunarMonth != item.lunarMonth ||
+                prev.lunarDay != item.lunarDay ||
+                prev.repeatYearly != item.repeatYearly ||
+                prev.remindAt9Am != item.remindAt9Am ||
+                prev.reminderDaysBeforeCsv != item.reminderDaysBeforeCsv ||
+                prev.isTrashed != item.isTrashed ||
+                prev.purgedAt != item.purgedAt
+        }
+        if (alarmRelevantChanged) onDataMutated() else onDataMutatedNoAlarms()
         return id
     }
 
@@ -2728,8 +2809,25 @@ class ShichengRepository(
 
     suspend fun saveCourse(course: CourseEntity): Long {
         // Fixes B-02: always saves reminderMinutes even when user clicks "仍要保存" on conflict!
+        val prev = if (course.id > 0L) utilDao.getCourseById(course.id) else null
         val id = utilDao.insertCourse(course)
-        onDataMutated()
+        val alarmRelevantChanged = if (prev == null) {
+            !course.isTrashed && course.purgedAt == null && course.reminderMinutes >= 0
+        } else {
+            prev.name != course.name ||
+                prev.location != course.location ||
+                prev.dayOfWeek != course.dayOfWeek ||
+                prev.startPeriod != course.startPeriod ||
+                prev.endPeriod != course.endPeriod ||
+                prev.startWeek != course.startWeek ||
+                prev.endWeek != course.endWeek ||
+                prev.weekType != course.weekType ||
+                prev.customWeeksCsv != course.customWeeksCsv ||
+                prev.reminderMinutes != course.reminderMinutes ||
+                prev.isTrashed != course.isTrashed ||
+                prev.purgedAt != course.purgedAt
+        }
+        if (alarmRelevantChanged) onDataMutated() else onDataMutatedNoAlarms()
         return id
     }
 
@@ -3230,6 +3328,18 @@ class ShichengRepository(
         val existingLocks = utilDao.getAchievementLocksOnce()
         val today = DateTimeUtil.today()
 
+        val activityIndex = AchievementEngine.buildActivityIndex(
+            tasks = tasks,
+            focusSessions = focusSessions,
+            habits = habits,
+            habitLogs = habitLogs,
+            habitFreezes = habitFreezes,
+            excludedGoalTaskIds = pref.focusGoalExcludedTaskIds,
+            excludedGoalKeywords = pref.focusGoalExcludedKeywords,
+            completedRecords = completedRecords,
+            subtasksById = subtasksById
+        )
+
         val stats = StatsAndAchievementEngine.computeOverall(
             tasks = tasks,
             focusSessions = focusSessions,
@@ -3243,7 +3353,8 @@ class ShichengRepository(
             excludedGoalKeywords = pref.focusGoalExcludedKeywords,
             dailyFocusGoalMinutes = pref.focusDailyGoalMinutes,
             completedRecords = completedRecords,
-            subtasksById = subtasksById
+            subtasksById = subtasksById,
+            prebuiltIndex = activityIndex
         )
 
         val eval = AchievementEngine.evaluateNewUnlocks(
@@ -3261,7 +3372,8 @@ class ShichengRepository(
             today = today,
             completedRecords = completedRecords,
             subtasksById = subtasksById,
-            habitFreezes = habitFreezes
+            habitFreezes = habitFreezes,
+            prebuiltIndex = activityIndex
         )
 
         val now = System.currentTimeMillis()

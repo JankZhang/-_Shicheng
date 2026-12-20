@@ -138,7 +138,8 @@ object StatsAndAchievementEngine {
         excludedGoalKeywords: Set<String> = emptySet(),
         dailyFocusGoalMinutes: Int = 60,
         completedRecords: List<CompletedTaskRecordEntity> = emptyList(),
-        subtasksById: Map<Long, SubtaskEntity> = emptyMap()
+        subtasksById: Map<Long, SubtaskEntity> = emptyMap(),
+        prebuiltIndex: AchievementEngine.DailyActivityIndex? = null
     ): OverallStatsSnapshot {
         // Confirmed rule: Notes do NOT count in task statistics; completed tasks stay counted even after trashing/deletion
         val nonNoteActive = tasks.filter {
@@ -230,7 +231,8 @@ object StatsAndAchievementEngine {
             cumulativeHabitCheckIns = cumulativeHabitCheckIns,
             completedRecords = completedRecords,
             subtasksById = subtasksById,
-            habitFreezes = habitFreezes
+            habitFreezes = habitFreezes,
+            prebuiltIndex = prebuiltIndex
         )
         val milestoneBlessings = AchievementEngine.computeMilestoneBlessings(
             badges = badges,

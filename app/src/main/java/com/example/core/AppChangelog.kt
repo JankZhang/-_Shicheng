@@ -21,6 +21,21 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.5.0",
+            versionCode = 204,
+            releaseTime = "2026-12-20 06:52",
+            headline = "第五轮全链路逻辑优化：成就索引复用、备份导入解耦与流式编码、多端提醒差分及偏好解析缓存",
+            items = listOf(
+                ChangelogItem("优化", "AchievementEngine 支持复用预构建 DailyActivityIndex，evaluateAndLockAchievements 单次扫描同时供统计快照与解锁评估使用，消除双倍全量历史扫描"),
+                ChangelogItem("优化", "备份导入将附件 Base64 解码与写盘移出数据库写事务并提前缓存规范目录路径（失败时自动回滚清理新建文件），同时先写 completedTaskRecords 跳过重复 upsert"),
+                ChangelogItem("优化", "备份导出附件改用 Base64OutputStream 分块流式编码，降低大附件一次性 readBytes 带来的内存峰值"),
+                ChangelogItem("优化", "updateSubtask 改为仅在勾选完成时读取并解析前置依赖图，并对提醒相关字段做差异比对，非提醒变更改用无闹钟重建回调"),
+                ChangelogItem("优化", "saveEvent、saveHabit、saveCountdown、saveCourse、duplicateTask 与 duplicateSubtask 补齐提醒字段差异比对，编辑非提醒属性不再无条件重建系统闹钟与习惯 Worker"),
+                ChangelogItem("优化", "PreferencesRepository 对枚举、设置分区顺序/展开集合、成就奖励 JSON 与高频 CSV/集合字段增加基于原始值的轻量缓存，减少轻量 UI 键变动时的重复解析"),
+                ChangelogItem("优化", "renameTag / deleteTag 解析 CSV 前增加子串预筛短路；deleteTaskPermanently 将关联时间块清理并入同一事务并引入 deleteEventsByIds 批量 SQL 删除")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.4.9",
             versionCode = 203,
             releaseTime = "2026-12-20 06:42",

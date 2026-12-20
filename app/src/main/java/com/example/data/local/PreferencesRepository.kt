@@ -427,21 +427,91 @@ class PreferencesRepository(private val context: Context) {
         val STATS_GRANULARITY = stringPreferencesKey("stats_granularity")
     }
 
+    private class RawCache<K, V>(private val parser: (K) -> V) {
+        @Volatile private var entry: Pair<K, V>? = null
+
+        fun get(key: K): V {
+            val cached = entry
+            if (cached != null && cached.first == key) return cached.second
+            val computed = parser(key)
+            entry = key to computed
+            return computed
+        }
+    }
+
+    private val themeModeCache = RawCache<String?, AppThemeMode> {
+        runCatching { AppThemeMode.valueOf(it ?: "") }.getOrDefault(AppThemeMode.SYSTEM)
+    }
+    private val themeStyleCache = RawCache<String?, AppThemeStyle> {
+        runCatching { AppThemeStyle.valueOf(it ?: "") }.getOrDefault(AppThemeStyle.AZURE_MIST)
+    }
+    private val iconAliasCache = RawCache<String?, IconAliasOption> {
+        runCatching { IconAliasOption.valueOf(it ?: "") }.getOrDefault(IconAliasOption.BLUE)
+    }
+    private val defaultDueRuleCache = RawCache<String?, DefaultDueRule> {
+        runCatching { DefaultDueRule.valueOf(it ?: "") }.getOrDefault(DefaultDueRule.NOW)
+    }
+    private val taskSortOrderCache = RawCache<String?, TaskSortOrder> {
+        runCatching { TaskSortOrder.valueOf(it ?: "") }.getOrDefault(TaskSortOrder.DUE_DATE)
+    }
+    private val swipeRightCache = RawCache<String?, SwipeAction> {
+        runCatching { SwipeAction.valueOf(it ?: "") }.getOrDefault(SwipeAction.COMPLETE)
+    }
+    private val swipeLeftCache = RawCache<String?, SwipeAction> {
+        runCatching { SwipeAction.valueOf(it ?: "") }.getOrDefault(SwipeAction.DELETE)
+    }
+    private val widgetThemeModeCache = RawCache<String?, WidgetThemeMode> {
+        runCatching { WidgetThemeMode.valueOf(it ?: "") }.getOrDefault(WidgetThemeMode.SYSTEM)
+    }
+    private val widgetBgOpacityCache = RawCache<String?, WidgetBgOpacity> {
+        runCatching { WidgetBgOpacity.valueOf(it ?: "") }.getOrDefault(WidgetBgOpacity.SOLID)
+    }
+    private val widgetTaskScopeCache = RawCache<String?, WidgetTaskScope> {
+        runCatching { WidgetTaskScope.valueOf(it ?: "") }.getOrDefault(WidgetTaskScope.TODAY_AND_OVERDUE)
+    }
+    private val excludedTaskIdsCache = RawCache<Set<String>?, Set<Long>> { raw ->
+        if (raw.isNullOrEmpty()) emptySet() else raw.mapNotNull { it.toLongOrNull() }.toSet()
+    }
+    private val excludedKeywordsCache = RawCache<Set<String>?, Set<String>> { raw ->
+        if (raw.isNullOrEmpty()) emptySet() else raw.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+    }
+    private val sectionOrderCache = RawCache<String?, List<SettingsSectionId>> {
+        SettingsSectionId.normalizeOrder(it)
+    }
+    private val expandedSectionsCache = RawCache<Set<String>?, Set<SettingsSectionId>> {
+        SettingsSectionId.parseExpandedSet(it)
+    }
+    private val achievementRewardsCache = RawCache<String?, Map<String, String>> {
+        parseRewardsJson(it)
+    }
+    private val dailyMitIdsCache = RawCache<String?, List<Long>> { raw ->
+        if (raw.isNullOrBlank()) emptyList()
+        else raw.split(",").mapNotNull { it.trim().toLongOrNull() }.filter { it != 0L }.distinct().take(3)
+    }
+    private val expandedSubtaskIdsCache = RawCache<String?, Set<Long>> { raw ->
+        if (raw.isNullOrBlank()) emptySet()
+        else raw.split(",").mapNotNull { it.trim().toLongOrNull() }.toSet()
+    }
+    private val expandedHabitGroupIdsCache = RawCache<String?, Set<Long>> { raw ->
+        if (raw.isNullOrBlank()) emptySet()
+        else raw.split(",").mapNotNull { it.trim().toLongOrNull() }.toSet()
+    }
+
     val preferencesFlow: Flow<AppPreferences> = ds.data.map { p ->
         AppPreferences(
             onboardingCompleted = p[Keys.ONBOARDING_DONE] ?: false,
             guideSeeded = p[Keys.GUIDE_SEEDED] ?: false,
             guideTasksMigrated = p[Keys.GUIDE_TASKS_MIGRATED] ?: false,
             lastVersionCode = p[Keys.LAST_VERSION_CODE] ?: 0,
-            themeMode = runCatching { AppThemeMode.valueOf(p[Keys.THEME_MODE] ?: "") }.getOrDefault(AppThemeMode.SYSTEM),
-            themeStyle = runCatching { AppThemeStyle.valueOf(p[Keys.THEME_STYLE] ?: "") }.getOrDefault(AppThemeStyle.AZURE_MIST),
+            themeMode = themeModeCache.get(p[Keys.THEME_MODE]),
+            themeStyle = themeStyleCache.get(p[Keys.THEME_STYLE]),
             dynamicColor = p[Keys.DYNAMIC_COLOR] ?: false,
             weekStartDay = p[Keys.WEEK_START_DAY] ?: 1,
             showLunar = p[Keys.SHOW_LUNAR] ?: true,
             showHolidays = p[Keys.SHOW_HOLIDAYS] ?: true,
             calendarShowCourses = p[Keys.CALENDAR_SHOW_COURSES] ?: false,
             agendaRangeDays = p[Keys.AGENDA_RANGE_DAYS] ?: 30,
-            iconAlias = runCatching { IconAliasOption.valueOf(p[Keys.ICON_ALIAS] ?: "") }.getOrDefault(IconAliasOption.BLUE),
+            iconAlias = iconAliasCache.get(p[Keys.ICON_ALIAS]),
             appLockEnabled = p[Keys.APP_LOCK_ENABLED] ?: false,
             appLockTimeoutMinutes = p[Keys.APP_LOCK_TIMEOUT] ?: 0,
             appBlockerEnabled = p[Keys.APP_BLOCKER_ENABLED] ?: false,
@@ -450,12 +520,12 @@ class PreferencesRepository(private val context: Context) {
             defaultReminderOffsetMinutes = p[Keys.DEF_REMINDER] ?: -1,
             defaultListId = p[Keys.DEF_LIST_ID] ?: -1L,
             defaultPriority = p[Keys.DEF_PRIORITY] ?: TaskPriority.NONE,
-            defaultDueRule = runCatching { DefaultDueRule.valueOf(p[Keys.DEF_DUE_RULE] ?: "") }.getOrDefault(DefaultDueRule.NOW),
+            defaultDueRule = defaultDueRuleCache.get(p[Keys.DEF_DUE_RULE]),
             autoNlpOnSave = p[Keys.AUTO_NLP] ?: false,
-            taskSortOrder = runCatching { TaskSortOrder.valueOf(p[Keys.TASK_SORT] ?: "") }.getOrDefault(TaskSortOrder.DUE_DATE),
+            taskSortOrder = taskSortOrderCache.get(p[Keys.TASK_SORT]),
             taskSortAscending = p[Keys.TASK_SORT_ASC] ?: false,
-            swipeRightAction = runCatching { SwipeAction.valueOf(p[Keys.SWIPE_RIGHT] ?: "") }.getOrDefault(SwipeAction.COMPLETE),
-            swipeLeftAction = runCatching { SwipeAction.valueOf(p[Keys.SWIPE_LEFT] ?: "") }.getOrDefault(SwipeAction.DELETE),
+            swipeRightAction = swipeRightCache.get(p[Keys.SWIPE_RIGHT]),
+            swipeLeftAction = swipeLeftCache.get(p[Keys.SWIPE_LEFT]),
             showNavCalendar = p[Keys.NAV_CALENDAR] ?: true,
             showNavHabits = p[Keys.NAV_HABITS] ?: true,
             showNavFocus = p[Keys.NAV_FOCUS] ?: true,
@@ -477,33 +547,23 @@ class PreferencesRepository(private val context: Context) {
             focusWhiteNoiseEnabled = p[Keys.FOCUS_WHITE_NOISE] ?: false,
             focusMinimalNightTheme = p[Keys.FOCUS_MINIMAL_NIGHT] ?: false,
             focusVibrateOnComplete = p[Keys.FOCUS_VIBRATE_COMPLETE] ?: true,
-            focusGoalExcludedTaskIds = (p[Keys.FOCUS_GOAL_EXCLUDED_TASK_IDS] ?: emptySet())
-                .mapNotNull { it.toLongOrNull() }
-                .toSet(),
-            focusGoalExcludedKeywords = (p[Keys.FOCUS_GOAL_EXCLUDED_KEYWORDS] ?: emptySet())
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .toSet(),
+            focusGoalExcludedTaskIds = excludedTaskIdsCache.get(p[Keys.FOCUS_GOAL_EXCLUDED_TASK_IDS]),
+            focusGoalExcludedKeywords = excludedKeywordsCache.get(p[Keys.FOCUS_GOAL_EXCLUDED_KEYWORDS]),
             semesterStartDateIso = p[Keys.SEMESTER_START] ?: "",
             systemCalendarTwoWaySync = p[Keys.SYS_CAL_TWO_WAY] ?: false,
             widgetDisplayCount = p[Keys.WIDGET_COUNT] ?: 5,
-            widgetThemeMode = runCatching { WidgetThemeMode.valueOf(p[Keys.WIDGET_THEME] ?: "") }.getOrDefault(WidgetThemeMode.SYSTEM),
-            widgetBgOpacity = runCatching { WidgetBgOpacity.valueOf(p[Keys.WIDGET_OPACITY] ?: "") }.getOrDefault(WidgetBgOpacity.SOLID),
-            widgetTaskScope = runCatching { WidgetTaskScope.valueOf(p[Keys.WIDGET_TASK_SCOPE] ?: "") }.getOrDefault(WidgetTaskScope.TODAY_AND_OVERDUE),
+            widgetThemeMode = widgetThemeModeCache.get(p[Keys.WIDGET_THEME]),
+            widgetBgOpacity = widgetBgOpacityCache.get(p[Keys.WIDGET_OPACITY]),
+            widgetTaskScope = widgetTaskScopeCache.get(p[Keys.WIDGET_TASK_SCOPE]),
             lastBackupAt = p[Keys.LAST_BACKUP_AT] ?: 0L,
             lastBackupCount = p[Keys.LAST_BACKUP_COUNT] ?: 0,
             lastBackupError = p[Keys.LAST_BACKUP_ERR] ?: "",
-            settingsSectionOrder = SettingsSectionId.normalizeOrder(p[Keys.SETTINGS_SECTION_ORDER]),
-            settingsExpandedSections = SettingsSectionId.parseExpandedSet(p[Keys.SETTINGS_EXPANDED_SECTIONS]),
-            achievementRewards = parseRewardsJson(p[Keys.ACHIEVEMENT_REWARDS_JSON]),
+            settingsSectionOrder = sectionOrderCache.get(p[Keys.SETTINGS_SECTION_ORDER]),
+            settingsExpandedSections = expandedSectionsCache.get(p[Keys.SETTINGS_EXPANDED_SECTIONS]),
+            achievementRewards = achievementRewardsCache.get(p[Keys.ACHIEVEMENT_REWARDS_JSON]),
             claimedAchievementRewards = p[Keys.CLAIMED_ACHIEVEMENT_REWARDS] ?: emptySet(),
             dailyMitDateIso = p[Keys.DAILY_MIT_DATE_ISO] ?: "",
-            dailyMitTaskIds = (p[Keys.DAILY_MIT_TASK_IDS_CSV] ?: "")
-                .split(",")
-                .mapNotNull { it.trim().toLongOrNull() }
-                .filter { it != 0L }
-                .distinct()
-                .take(3),
+            dailyMitTaskIds = dailyMitIdsCache.get(p[Keys.DAILY_MIT_TASK_IDS_CSV]),
             focusCalmAbortEnabled = p[Keys.FOCUS_CALM_ABORT_ENABLED] ?: true,
             focusAbortReasonsJson = p[Keys.FOCUS_ABORT_REASONS_JSON] ?: "{}",
             streakShieldDatesCsv = p[Keys.STREAK_SHIELD_DATES_CSV] ?: "",
@@ -571,14 +631,8 @@ class PreferencesRepository(private val context: Context) {
             homeShowRitualBanners = p[Keys.HOME_SHOW_RITUAL_BANNERS] ?: true,
             homeShowWeeklyBig3 = p[Keys.HOME_SHOW_WEEKLY_BIG3] ?: false,
             calendarDayHourHeightDp = (p[Keys.CALENDAR_DAY_HOUR_HEIGHT_DP] ?: 62f).coerceIn(36f, 110f),
-            expandedSubtaskTaskIds = (p[Keys.EXPANDED_SUBTASK_TASK_IDS_CSV] ?: "")
-                .split(",")
-                .mapNotNull { it.trim().toLongOrNull() }
-                .toSet(),
-            expandedHabitGroupIds = (p[Keys.EXPANDED_HABIT_GROUP_IDS_CSV] ?: "")
-                .split(",")
-                .mapNotNull { it.trim().toLongOrNull() }
-                .toSet(),
+            expandedSubtaskTaskIds = expandedSubtaskIdsCache.get(p[Keys.EXPANDED_SUBTASK_TASK_IDS_CSV]),
+            expandedHabitGroupIds = expandedHabitGroupIdsCache.get(p[Keys.EXPANDED_HABIT_GROUP_IDS_CSV]),
             focusCountdownMinutes = (p[Keys.FOCUS_COUNTDOWN_MINUTES] ?: 15).coerceIn(1, 360),
             coursesHideWeekend = p[Keys.COURSES_HIDE_WEEKEND] ?: false,
             calendarViewMode = p[Keys.CALENDAR_VIEW_MODE] ?: "MONTH",

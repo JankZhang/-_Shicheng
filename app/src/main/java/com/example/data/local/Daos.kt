@@ -350,6 +350,9 @@ interface CalendarDao {
     @Query("DELETE FROM calendar_events WHERE id = :id")
     suspend fun deleteEventById(id: Long)
 
+    @Query("DELETE FROM calendar_events WHERE id IN (:ids)")
+    suspend fun deleteEventsByIds(ids: List<Long>)
+
     @Query("SELECT * FROM calendar_events WHERE isTrashed = 1 AND purgedAt IS NULL")
     suspend fun getTrashedEventsOnce(): List<CalendarEventEntity>
 
