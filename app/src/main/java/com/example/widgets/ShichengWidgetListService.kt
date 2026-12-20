@@ -38,6 +38,64 @@ internal data class WidgetListSnapshot(
     val filteredTotalCount: Int = totalCount
 )
 
+/**
+ * Per-refresh lazy cache so each Room table is queried at most once across all desktop widgets
+ * (and only when at least one active widget actually needs that table).
+ */
+internal class WidgetDataSnapshot(
+    private val app: ShichengApp,
+    val pref: AppPreferences
+) {
+    private var tasksCache: List<TaskEntity>? = null
+    private var subtasksCache: List<SubtaskEntity>? = null
+    private var completedRecordsCache: List<CompletedTaskRecordEntity>? = null
+    private var eventsCache: List<CalendarEventEntity>? = null
+    private var habitsCache: List<HabitEntity>? = null
+    private var habitLogsCache: List<HabitLogEntity>? = null
+    private var habitFreezesCache: List<HabitFreezeEntity>? = null
+    private var countdownsCache: List<CountdownEntity>? = null
+    private var coursesCache: List<CourseEntity>? = null
+    private var periodTimesCache: List<PeriodTimeEntity>? = null
+    private var focusSessionsCache: List<FocusSessionEntity>? = null
+    private var achievementLocksCache: List<AchievementLockEntity>? = null
+
+    suspend fun getTasks(): List<TaskEntity> =
+        tasksCache ?: app.container.db.taskDao().getAllTasksOnce().also { tasksCache = it }
+
+    suspend fun getSubtasks(): List<SubtaskEntity> =
+        subtasksCache ?: app.container.db.taskDao().getAllSubtasksOnce().also { subtasksCache = it }
+
+    suspend fun getCompletedRecords(): List<CompletedTaskRecordEntity> =
+        completedRecordsCache ?: app.container.db.taskDao().getAllCompletedTaskRecordsOnce().also { completedRecordsCache = it }
+
+    suspend fun getEvents(): List<CalendarEventEntity> =
+        eventsCache ?: app.container.db.calendarDao().getAllEventsOnce().also { eventsCache = it }
+
+    suspend fun getHabits(): List<HabitEntity> =
+        habitsCache ?: app.container.db.habitDao().getAllHabitsOnce().also { habitsCache = it }
+
+    suspend fun getHabitLogs(): List<HabitLogEntity> =
+        habitLogsCache ?: app.container.db.habitDao().getAllLogsOnce().also { habitLogsCache = it }
+
+    suspend fun getHabitFreezes(): List<HabitFreezeEntity> =
+        habitFreezesCache ?: app.container.db.habitDao().getAllFreezesOnce().also { habitFreezesCache = it }
+
+    suspend fun getCountdowns(): List<CountdownEntity> =
+        countdownsCache ?: app.container.db.utilityDao().getAllCountdownsOnce().also { countdownsCache = it }
+
+    suspend fun getCourses(): List<CourseEntity> =
+        coursesCache ?: app.container.db.utilityDao().getAllCoursesOnce().also { coursesCache = it }
+
+    suspend fun getPeriodTimes(): List<PeriodTimeEntity> =
+        periodTimesCache ?: app.container.db.utilityDao().getPeriodTimesOnce().also { periodTimesCache = it }
+
+    suspend fun getFocusSessions(): List<FocusSessionEntity> =
+        focusSessionsCache ?: app.container.db.utilityDao().getFocusSessionsOnce().also { focusSessionsCache = it }
+
+    suspend fun getAchievementLocks(): List<AchievementLockEntity> =
+        achievementLocksCache ?: app.container.db.utilityDao().getAchievementLocksOnce().also { achievementLocksCache = it }
+}
+
 internal object WidgetListQueries {
     fun resolveCap(widgetDisplayCount: Int): Int? =
         if (widgetDisplayCount <= 0) null else widgetDisplayCount.coerceIn(3, 20)
@@ -57,12 +115,13 @@ internal object WidgetListQueries {
         app: ShichengApp,
         pref: AppPreferences,
         palette: WidgetPalette,
-        scope: WidgetTaskScope
+        scope: WidgetTaskScope,
+        snapshot: WidgetDataSnapshot? = null
     ): WidgetListSnapshot {
         val today = DateTimeUtil.today()
         val todayIso = today.toIsoString()
-        val allTasksRaw = app.container.db.taskDao().getAllTasksOnce()
-        val allSubtasksRaw = app.container.db.taskDao().getAllSubtasksOnce()
+        val allTasksRaw = snapshot?.getTasks() ?: app.container.db.taskDao().getAllTasksOnce()
+        val allSubtasksRaw = snapshot?.getSubtasks() ?: app.container.db.taskDao().getAllSubtasksOnce()
         val tasksById = allTasksRaw.associateBy { it.id }
         val subtasksById = allSubtasksRaw.associateBy { it.id }
         val subtasksByTask = allSubtasksRaw.groupBy { it.taskId }
@@ -167,7 +226,8 @@ internal object WidgetListQueries {
         app: ShichengApp,
         pref: AppPreferences,
         palette: WidgetPalette,
-        dayOffset: Int = 0
+        dayOffset: Int = 0,
+        snapshot: WidgetDataSnapshot? = null
     ): WidgetListSnapshot {
         val today = DateTimeUtil.today()
         val targetDate = today.plusDays(dayOffset)
@@ -177,7 +237,7 @@ internal object WidgetListQueries {
         val entries = mutableListOf<Pair<Int, WidgetListRowModel>>()
 
         // 1. Calendar Events (exclude Day View task-timebox blocks so tasks aren't duplicated in widget)
-        app.container.db.calendarDao().getAllEventsOnce()
+        (snapshot?.getEvents() ?: app.container.db.calendarDao().getAllEventsOnce())
             .filter { !it.isTrashed && !com.example.core.TimeboxEventUtil.isTaskTimeboxEvent(it) }
             .forEach { ev ->
             val occ = RecurrenceEngine.resolveEventOccurrenceOnDate(
@@ -246,7 +306,7 @@ internal object WidgetListQueries {
         }
 
         // 2. Tasks scheduled on target date
-        app.container.db.taskDao().getAllTasksOnce()
+        (snapshot?.getTasks() ?: app.container.db.taskDao().getAllTasksOnce())
             .filter { t ->
                 if (t.isNote) return@filter false
                 if (isToday) {
@@ -290,8 +350,8 @@ internal object WidgetListQueries {
 
         // 3. Overlaid Courses when calendarShowCourses is enabled
         if (pref.calendarShowCourses) {
-            val courses = app.container.db.utilityDao().getAllCoursesOnce().filter { !it.isTrashed }
-            val periodMap = CourseScheduleEngine.resolvePeriodMap(app.container.db.utilityDao().getPeriodTimesOnce())
+            val courses = (snapshot?.getCourses() ?: app.container.db.utilityDao().getAllCoursesOnce()).filter { !it.isTrashed }
+            val periodMap = CourseScheduleEngine.resolvePeriodMap(snapshot?.getPeriodTimes() ?: app.container.db.utilityDao().getPeriodTimesOnce())
             val (_, targetCourses) = CourseScheduleEngine.coursesForDate(courses, pref.semesterStartDateIso, targetDate)
             targetCourses.forEach { c ->
                 val startHmStr = periodMap[c.startPeriod]?.startHm.orEmpty()
@@ -355,14 +415,15 @@ internal object WidgetListQueries {
         app: ShichengApp,
         pref: AppPreferences,
         palette: WidgetPalette,
-        pendingOnly: Boolean = false
+        pendingOnly: Boolean = false,
+        snapshot: WidgetDataSnapshot? = null
     ): Triple<WidgetListSnapshot, Int, Int> {
         val today = DateTimeUtil.today()
-        val allActive = app.container.db.habitDao().getAllHabitsOnce()
+        val allActive = (snapshot?.getHabits() ?: app.container.db.habitDao().getAllHabitsOnce())
             .filter { !it.isArchived && !it.isTrashed }
         val scheduled = allActive.filter { HabitStatsEngine.isScheduledDay(it, today) }
-        val logsByHabit = app.container.db.habitDao().getAllLogsOnce().groupBy { it.habitId }
-        val freezesByHabit = app.container.db.habitDao().getAllFreezesOnce().groupBy { it.habitId }
+        val logsByHabit = (snapshot?.getHabitLogs() ?: app.container.db.habitDao().getAllLogsOnce()).groupBy { it.habitId }
+        val freezesByHabit = (snapshot?.getHabitFreezes() ?: app.container.db.habitDao().getAllFreezesOnce()).groupBy { it.habitId }
 
         val evaluated = scheduled
             .map { h ->
@@ -448,11 +509,12 @@ internal object WidgetListQueries {
     suspend fun loadTodayCourses(
         app: ShichengApp,
         pref: AppPreferences,
-        palette: WidgetPalette
+        palette: WidgetPalette,
+        snapshot: WidgetDataSnapshot? = null
     ): Pair<Int, WidgetListSnapshot> {
         val today = DateTimeUtil.today()
-        val courses = app.container.db.utilityDao().getAllCoursesOnce().filter { !it.isTrashed }
-        val periodMap = CourseScheduleEngine.resolvePeriodMap(app.container.db.utilityDao().getPeriodTimesOnce())
+        val courses = (snapshot?.getCourses() ?: app.container.db.utilityDao().getAllCoursesOnce()).filter { !it.isTrashed }
+        val periodMap = CourseScheduleEngine.resolvePeriodMap(snapshot?.getPeriodTimes() ?: app.container.db.utilityDao().getPeriodTimesOnce())
         val (week, todayCourses) = CourseScheduleEngine.coursesForDate(courses, pref.semesterStartDateIso, today)
 
         val cal = Calendar.getInstance()

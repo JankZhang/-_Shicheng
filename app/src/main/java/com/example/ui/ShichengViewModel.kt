@@ -253,10 +253,23 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
         _pendingBlockedTaskPrompt.value = null
     }
 
+    @Volatile
+    private var cachedPrereqJson: String? = null
+    @Volatile
+    private var cachedPrereqMap: Map<Long, List<Long>> = emptyMap()
+
+    private fun parsedPrereqMap(json: String = appPrefs.value.taskPrerequisitesJson): Map<Long, List<Long>> {
+        if (json == cachedPrereqJson) return cachedPrereqMap
+        val parsed = TaskDependencyEngine.parsePrerequisites(json)
+        cachedPrereqJson = json
+        cachedPrereqMap = parsed
+        return parsed
+    }
+
     fun findBlockingPrerequisitesForTask(rawNodeId: Long?): List<com.example.core.PrerequisiteNodeRef> {
         val nodeId = rawNodeId ?: return emptyList()
         if (!TaskDependencyEngine.isValidNodeId(nodeId)) return emptyList()
-        val prereqMap = TaskDependencyEngine.parsePrerequisites(appPrefs.value.taskPrerequisitesJson)
+        val prereqMap = parsedPrereqMap()
         if (prereqMap.isEmpty()) return emptyList()
         val tasksById = tasks.value.associateBy { it.id }
         val subtasksById = subtasks.value.associateBy { it.id }
@@ -274,10 +287,20 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
     fun checkTaskUnlockedOrPrompt(rawNodeId: Long?, actionLabel: String): Boolean {
         val nodeId = rawNodeId ?: return true
         if (!TaskDependencyEngine.isValidNodeId(nodeId)) return true
-        val blocking = findBlockingPrerequisitesForTask(nodeId)
-        if (blocking.isEmpty()) return true
+        val prereqMap = parsedPrereqMap()
+        if (prereqMap.isEmpty()) return true
         val tasksById = tasks.value.associateBy { it.id }
         val subtasksById = subtasks.value.associateBy { it.id }
+        val completedIds = TaskDependencyEngine.extractCompletedRecordIds(completedTaskRecords.value)
+        val blocking = TaskDependencyEngine.blockingPrerequisitesForNode(
+            nodeId = nodeId,
+            tasksById = tasksById,
+            subtasksById = subtasksById,
+            prerequisitesMap = prereqMap,
+            completedRecordIds = completedIds,
+            today = DateTimeUtil.today()
+        )
+        if (blocking.isEmpty()) return true
         val targetRef = TaskDependencyEngine.resolveNodeRef(nodeId, tasksById, subtasksById) ?: return true
         _pendingBlockedTaskPrompt.value = BlockedTaskPrompt(
             targetNodeId = nodeId,
@@ -297,7 +320,7 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
     ): Boolean {
         val nodeId = rawNodeId ?: return true
         if (!TaskDependencyEngine.isValidNodeId(nodeId)) return true
-        val prereqMap = TaskDependencyEngine.parsePrerequisites(appPrefs.value.taskPrerequisitesJson).toMutableMap()
+        val prereqMap = parsedPrereqMap().toMutableMap()
         val sanitizedDraft = draftDirectPrerequisiteIds.filter { TaskDependencyEngine.isValidNodeId(it) && it != nodeId }.distinct()
         if (sanitizedDraft.isEmpty()) {
             prereqMap.remove(nodeId)

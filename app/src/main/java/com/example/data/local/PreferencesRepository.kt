@@ -1083,6 +1083,25 @@ class PreferencesRepository(private val context: Context) {
         p[Keys.REWARD_SHOP_ITEMS_JSON] = json
     }
 
+    suspend fun addRewardShopItem(item: com.example.core.RewardShopItem) = ds.edit { p ->
+        val current = com.example.core.MotivationAdvancedEngine.parseRewardShopItems(
+            p[Keys.REWARD_SHOP_ITEMS_JSON].orEmpty()
+        )
+        p[Keys.REWARD_SHOP_ITEMS_JSON] =
+            com.example.core.MotivationAdvancedEngine.serializeRewardShopItems(current + item)
+    }
+
+    suspend fun deleteRewardShopItem(itemId: String) = ds.edit { p ->
+        val current = com.example.core.MotivationAdvancedEngine.parseRewardShopItems(
+            p[Keys.REWARD_SHOP_ITEMS_JSON].orEmpty()
+        )
+        val filtered = current.filterNot { it.id == itemId }
+        if (filtered.size != current.size) {
+            p[Keys.REWARD_SHOP_ITEMS_JSON] =
+                com.example.core.MotivationAdvancedEngine.serializeRewardShopItems(filtered)
+        }
+    }
+
     suspend fun addRewardRedemption(itemId: String, title: String, emoji: String, cost: Int) = ds.edit { p ->
         val arr = runCatching { org.json.JSONArray(p[Keys.REWARD_REDEMPTIONS_JSON] ?: "[]") }
             .getOrElse { org.json.JSONArray() }
@@ -1176,6 +1195,19 @@ class PreferencesRepository(private val context: Context) {
     suspend fun saveWeeklyBig3(weekIso: String, big3Json: String) = ds.edit { p ->
         p[Keys.WEEKLY_PLAN_WEEK_ISO] = weekIso
         p[Keys.WEEKLY_BIG3_JSON] = big3Json
+    }
+
+    suspend fun toggleWeeklyBig3Item(weekIso: String, itemId: String) = ds.edit { p ->
+        val storedWeek = p[Keys.WEEKLY_PLAN_WEEK_ISO].orEmpty()
+        val current = com.example.core.RetentionAndRitualEngine.parseWeeklyBig3(
+            storedWeekIso = storedWeek,
+            json = p[Keys.WEEKLY_BIG3_JSON].orEmpty(),
+            currentWeekIso = weekIso
+        )
+        if (current.isEmpty()) return@edit
+        val updated = current.map { if (it.id == itemId) it.copy(isDone = !it.isDone) else it }
+        p[Keys.WEEKLY_PLAN_WEEK_ISO] = weekIso
+        p[Keys.WEEKLY_BIG3_JSON] = com.example.core.RetentionAndRitualEngine.serializeWeeklyBig3(updated)
     }
 
     suspend fun incrementTaskPostponeCounts(taskIds: Collection<Long>) = ds.edit { p ->

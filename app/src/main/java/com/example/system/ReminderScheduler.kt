@@ -973,8 +973,7 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
             val stillValid = when (sourceType) {
                 "task" -> db.taskDao().getTaskById(sourceId)?.let { it.status == TaskStatus.TODO } == true
                 "subtask" -> {
-                    val allSubs = db.taskDao().getAllSubtasksOnce()
-                    val sub = allSubs.firstOrNull { it.id == sourceId }
+                    val sub = db.taskDao().getSubtaskById(sourceId)
                     if (sub != null) {
                         launchEntityId = sub.id
                     }

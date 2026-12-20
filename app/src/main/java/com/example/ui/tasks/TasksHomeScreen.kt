@@ -1390,12 +1390,8 @@ fun TasksHomeScreen(
                             weekRangeLabel = weekRangeLabel,
                             items = weeklyBig3,
                             onToggleItem = { item ->
-                                val updated = weeklyBig3.map { if (it.id == item.id) it.copy(isDone = !it.isDone) else it }
                                 scope.launch {
-                                    vm.prefs.saveWeeklyBig3(
-                                        currentWeekIso,
-                                        com.example.core.RetentionAndRitualEngine.serializeWeeklyBig3(updated)
-                                    )
+                                    vm.prefs.toggleWeeklyBig3Item(currentWeekIso, item.id)
                                 }
                             },
                             onOpenWeeklyPlan = { showWeeklyPlanningSheet = true }
@@ -3743,19 +3739,13 @@ fun TasksHomeScreen(
                         cost = cost,
                         isCustom = true
                     )
-                    val updated = rewardShopItems + newItem
-                    vm.prefs.saveRewardShopItemsJson(
-                        com.example.core.MotivationAdvancedEngine.serializeRewardShopItems(updated)
-                    )
+                    vm.prefs.addRewardShopItem(newItem)
                     vm.showMessage("已添加自定义犒劳「$emoji $title」")
                 }
             },
             onDeleteItem = { item ->
                 scope.launch {
-                    val updated = rewardShopItems.filterNot { it.id == item.id }
-                    vm.prefs.saveRewardShopItemsJson(
-                        com.example.core.MotivationAdvancedEngine.serializeRewardShopItems(updated)
-                    )
+                    vm.prefs.deleteRewardShopItem(item.id)
                     vm.showMessage("已删除「${item.title}」")
                 }
             },

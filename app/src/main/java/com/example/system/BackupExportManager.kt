@@ -16,6 +16,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
 
 data class LocalBackupFileInfo(
     val file: File,
@@ -76,11 +77,38 @@ class BackupExportManager(
         }
     }
 
+    private data class CachedBackupMeta(
+        val lastModified: Long,
+        val length: Long,
+        val schemaVersion: Int,
+        val itemCount: Int
+    )
+
+    private val backupMetaCache = ConcurrentHashMap<String, CachedBackupMeta>()
+
+    private fun writeFileAtomically(target: File, content: String) {
+        val parent = target.parentFile
+        if (parent != null && !parent.exists()) {
+            parent.mkdirs()
+        }
+        val tmp = File(parent, "${target.name}.tmp")
+        try {
+            tmp.writeText(content)
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+        } catch (t: Throwable) {
+            runCatching { tmp.delete() }
+            throw t
+        }
+    }
+
     suspend fun performAutoBackup(): Result<Int> = withContext(Dispatchers.IO) {
         try {
             val (json, activeCount) = buildBackupJson()
             val file = File(autoDir(), "auto-${DateTimeUtil.formatBackupStamp()}.json")
-            file.writeText(json.toString())
+            writeFileAtomically(file, json.toString())
             trimDir(autoDir(), 7)
             val totalFiles = autoDir().listFiles()?.size ?: 1
             prefs.recordBackupResult(System.currentTimeMillis(), totalFiles, "")
@@ -106,7 +134,7 @@ class BackupExportManager(
             runCatching {
                 val (json, _) = buildBackupJson()
                 val file = File(preUpgradeDir(), "upgrade-v${pref.lastVersionCode}-${DateTimeUtil.formatBackupStamp()}.json")
-                file.writeText(json.toString())
+                writeFileAtomically(file, json.toString())
                 trimDir(preUpgradeDir(), 3)
             }
         }
@@ -119,7 +147,7 @@ class BackupExportManager(
         runCatching {
             val (json, _) = buildBackupJson()
             val file = File(preImportDir(), "pre-import-${DateTimeUtil.formatBackupStamp()}.json")
-            file.writeText(json.toString())
+            writeFileAtomically(file, json.toString())
             trimDir(preImportDir(), 3)
             true
         }.getOrDefault(false)
@@ -127,19 +155,31 @@ class BackupExportManager(
 
     fun listRestorableBackups(): List<LocalBackupFileInfo> {
         val items = mutableListOf<LocalBackupFileInfo>()
+        val seenPaths = mutableSetOf<String>()
         fun scan(dir: File, kind: String) {
             dir.listFiles { f -> f.isFile && f.name.endsWith(".json") }?.forEach { file ->
-                val meta = runCatching {
-                    val obj = JSONObject(file.readText())
-                    val ver = obj.optInt("schemaVersion", 1)
-                    val count = obj.optInt("activeCount", obj.optJSONArray("tasks")?.length() ?: 0)
-                    ver to count
-                }.getOrDefault(1 to 0)
+                val path = file.absolutePath
+                seenPaths.add(path)
+                val lastMod = file.lastModified()
+                val fileLen = file.length()
+                val cached = backupMetaCache[path]
+                val meta = if (cached != null && cached.lastModified == lastMod && cached.length == fileLen) {
+                    cached.schemaVersion to cached.itemCount
+                } else {
+                    val parsed = runCatching {
+                        val obj = JSONObject(file.readText())
+                        val ver = obj.optInt("schemaVersion", 1)
+                        val count = obj.optInt("activeCount", obj.optJSONArray("tasks")?.length() ?: 0)
+                        ver to count
+                    }.getOrDefault(1 to 0)
+                    backupMetaCache[path] = CachedBackupMeta(lastMod, fileLen, parsed.first, parsed.second)
+                    parsed
+                }
                 items.add(
                     LocalBackupFileInfo(
                         file = file,
                         kind = kind,
-                        timestamp = file.lastModified(),
+                        timestamp = lastMod,
                         itemCount = meta.second,
                         schemaVersion = meta.first
                     )
@@ -149,6 +189,7 @@ class BackupExportManager(
         scan(autoDir(), "自动备份")
         scan(preImportDir(), "导入前快照")
         scan(preUpgradeDir(), "升级前快照")
+        backupMetaCache.keys.retainAll(seenPaths)
         return items.sortedByDescending { it.timestamp }
     }
 

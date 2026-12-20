@@ -291,9 +291,6 @@ fun StatsScreen(
     val totalFocusMinutesAllTime = remember(focusSessions) {
         focusSessions.filter { it.completed && it.effectiveSeconds >= 60 }.sumOf { it.effectiveSeconds } / 60
     }
-    val totalTasksDoneAllTime = remember(tasks, completedTaskRecords) {
-        com.example.core.CompletedTaskLedger.mergeCompletedTasks(tasks, completedTaskRecords).size
-    }
     val tasksById = remember(tasks) { tasks.associateBy { it.id } }
     val subtasksById = remember(allSubtasks) { allSubtasks.associateBy { it.id } }
 
@@ -402,6 +399,7 @@ fun StatsScreen(
             )
         }
     }
+    val totalTasksDoneAllTime = overall?.completedTasks ?: 0
 
     val growthProfile by produceState<com.example.core.GrowthRankProfile?>(initialValue = null, key1 = baseStatsKey) {
         value = withContext(Dispatchers.Default) {
@@ -1105,35 +1103,55 @@ fun StatsScreen(
                                 )
                             }
 
-                            val monthWallEntries = remember(
-                                tasks, completedTaskRecords, focusSessions, habits, habitLogs,
-                                prefs.eveningReflectionsJson, prefs.unplannedWinsJson, prefs.notToDoJson,
-                                journalYear, journalMonth, reflectionWallQuery
+                            val wallExpanded = expandedSections[StatsSectionId.REFLECTION_JOURNAL_WALL] == true
+                            val rawMonthWallEntries by produceState<List<com.example.core.ReflectionWallEntry>>(
+                                initialValue = emptyList(),
+                                key1 = wallExpanded,
+                                key2 = journalYear to journalMonth,
+                                key3 = Pair(baseStatsKey, Triple(prefs.eveningReflectionsJson, prefs.unplannedWinsJson, prefs.notToDoJson))
                             ) {
-                                com.example.core.DisciplinePlusEngine.buildReflectionJournalWall(
-                                    tasks = tasks,
-                                    completedRecords = completedTaskRecords,
-                                    focusSessions = focusSessions,
-                                    habits = habits,
-                                    habitLogs = habitLogs,
-                                    reflectionsJson = prefs.eveningReflectionsJson,
-                                    unplannedWinsJson = prefs.unplannedWinsJson,
-                                    notToDoJson = prefs.notToDoJson,
-                                    year = journalYear,
-                                    month = journalMonth,
-                                    query = reflectionWallQuery
-                                )
+                                value = if (!wallExpanded) {
+                                    emptyList()
+                                } else {
+                                    withContext(Dispatchers.Default) {
+                                        com.example.core.DisciplinePlusEngine.buildReflectionJournalWall(
+                                            tasks = tasks,
+                                            completedRecords = completedTaskRecords,
+                                            focusSessions = focusSessions,
+                                            habits = habits,
+                                            habitLogs = habitLogs,
+                                            reflectionsJson = prefs.eveningReflectionsJson,
+                                            unplannedWinsJson = prefs.unplannedWinsJson,
+                                            notToDoJson = prefs.notToDoJson,
+                                            year = journalYear,
+                                            month = journalMonth,
+                                            query = ""
+                                        )
+                                    }
+                                }
+                            }
+                            val monthWallEntries = remember(rawMonthWallEntries, reflectionWallQuery) {
+                                val cleanQuery = reflectionWallQuery.trim()
+                                if (cleanQuery.isEmpty()) {
+                                    rawMonthWallEntries
+                                } else {
+                                    rawMonthWallEntries.filter { entry ->
+                                        entry.dateIso.contains(cleanQuery, ignoreCase = true) ||
+                                            entry.note.contains(cleanQuery, ignoreCase = true) ||
+                                            entry.wins.any { it.contains(cleanQuery, ignoreCase = true) } ||
+                                            entry.keptNotToDo.any { it.contains(cleanQuery, ignoreCase = true) }
+                                    }
+                                }
                             }
                             CollapsibleStatsCard(
                                 id = StatsSectionId.REFLECTION_JOURNAL_WALL,
                                 title = "拾光复盘日记墙",
                                 icon = Icons.Default.MenuBook,
                                 accent = BrandTeal,
-                                summaryBadge = "${monthWallEntries.size} 篇",
-                                isExpanded = expandedSections[StatsSectionId.REFLECTION_JOURNAL_WALL] == true,
+                                summaryBadge = if (wallExpanded) "${monthWallEntries.size} 篇" else "点击展开",
+                                isExpanded = wallExpanded,
                                 onToggle = {
-                                    expandedSections[StatsSectionId.REFLECTION_JOURNAL_WALL] =
-                                        !(expandedSections[StatsSectionId.REFLECTION_JOURNAL_WALL] == true)
+                                    expandedSections[StatsSectionId.REFLECTION_JOURNAL_WALL] = !wallExpanded
                                 }
                             ) {
                                 ReflectionJournalWallCard(
@@ -1508,15 +1526,13 @@ fun StatsScreen(
                         cost = cost,
                         isCustom = true
                     )
-                    val updated = rewardShopItems + newItem
-                    vm.prefs.saveRewardShopItemsJson(MotivationAdvancedEngine.serializeRewardShopItems(updated))
+                    vm.prefs.addRewardShopItem(newItem)
                     vm.showMessage("已上架自定义犒劳「$title」")
                 }
             },
             onDeleteItem = { item ->
                 scope.launch {
-                    val updated = rewardShopItems.filterNot { it.id == item.id }
-                    vm.prefs.saveRewardShopItemsJson(MotivationAdvancedEngine.serializeRewardShopItems(updated))
+                    vm.prefs.deleteRewardShopItem(item.id)
                     vm.showMessage("已移除「${item.title}」")
                 }
             },

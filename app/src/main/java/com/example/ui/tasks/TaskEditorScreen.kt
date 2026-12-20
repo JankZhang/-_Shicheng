@@ -246,9 +246,16 @@ fun TaskEditorScreen(
     val listSections = remember(allSections, listId) {
         if (listId == null) emptyList() else allSections.filter { it.listId == listId }
     }
-    val savedTaskDirectPrereqs = remember(prefs.taskPrerequisitesJson, taskId) {
-        if (taskId == null) emptyList()
-        else com.example.core.TaskDependencyEngine.parsePrerequisites(prefs.taskPrerequisitesJson)[taskId].orEmpty()
+    val allTasksById = remember(allTasks) { allTasks.associateBy { it.id } }
+    val allSubtasksById = remember(allSubtasks) { allSubtasks.associateBy { it.id } }
+    val completedRecordIds = remember(completedRecords) {
+        com.example.core.TaskDependencyEngine.extractCompletedRecordIds(completedRecords)
+    }
+    val prereqMap = remember(prefs.taskPrerequisitesJson) {
+        com.example.core.TaskDependencyEngine.parsePrerequisites(prefs.taskPrerequisitesJson)
+    }
+    val savedTaskDirectPrereqs = remember(prereqMap, taskId) {
+        if (taskId == null) emptyList() else prereqMap[taskId].orEmpty()
     }
 
     fun guardTaskActionWithDraftPrereqs(actionLabel: String, onAllowed: () -> Unit) {
@@ -259,7 +266,7 @@ fun TaskEditorScreen(
         if (!vm.checkTaskUnlockedWithDraftPrerequisitesOrPrompt(taskId, prerequisiteIds, actionLabel)) return
         if (savedTaskDirectPrereqs != prerequisiteIds) {
             scope.launch {
-                vm.syncTaskPrerequisitesNow(taskId, prerequisiteIds, allSubtasks.associateBy { it.id })
+                vm.syncTaskPrerequisitesNow(taskId, prerequisiteIds, allSubtasksById)
                 onAllowed()
             }
             return
@@ -807,24 +814,16 @@ fun TaskEditorScreen(
 
             // Prerequisite lock / downstream unlock summary banner
             if (!isNote) {
-                val allTasksByIdBanner = remember(allTasks) { allTasks.associateBy { it.id } }
-                val allSubtasksByIdBanner = remember(allSubtasks) { allSubtasks.associateBy { it.id } }
-                val completedIdsBanner = remember(completedRecords) {
-                    com.example.core.TaskDependencyEngine.extractCompletedRecordIds(completedRecords)
-                }
-                val liveBlocking = remember(prerequisiteIds, allTasksByIdBanner, allSubtasksByIdBanner, completedIdsBanner, today) {
+                val liveBlocking = remember(prerequisiteIds, allTasksById, allSubtasksById, completedRecordIds, today) {
                     prerequisiteIds.mapNotNull { pid ->
-                        if (!com.example.core.TaskDependencyEngine.isNodeSatisfied(pid, allTasksByIdBanner, allSubtasksByIdBanner, completedIdsBanner, today)) {
-                            com.example.core.TaskDependencyEngine.resolveNodeRef(pid, allTasksByIdBanner, allSubtasksByIdBanner)
+                        if (!com.example.core.TaskDependencyEngine.isNodeSatisfied(pid, allTasksById, allSubtasksById, completedRecordIds, today)) {
+                            com.example.core.TaskDependencyEngine.resolveNodeRef(pid, allTasksById, allSubtasksById)
                         } else null
                     }
                 }
-                val livePrereqMap = remember(prefs.taskPrerequisitesJson) {
-                    com.example.core.TaskDependencyEngine.parsePrerequisites(prefs.taskPrerequisitesJson)
-                }
-                val downstreamNodes = remember(taskId, allTasks, allSubtasks, livePrereqMap) {
+                val downstreamNodes = remember(taskId, allTasks, allSubtasks, prereqMap) {
                     if (taskId != null) {
-                        com.example.core.TaskDependencyEngine.downstreamDependentNodes(taskId, allTasks, allSubtasks, livePrereqMap)
+                        com.example.core.TaskDependencyEngine.downstreamDependentNodes(taskId, allTasks, allSubtasks, prereqMap)
                     } else emptyList()
                 }
                 if (liveBlocking.isNotEmpty() && (existingTask == null || existingTask?.status == TaskStatus.TODO)) {
@@ -1199,20 +1198,16 @@ fun TaskEditorScreen(
                                             }
                                         }
                                         val subEncodedId = FocusGoalFilter.encodeSubtaskFocusId(sub.id)
-                                        val subBlocking = remember(sub.id, sub.isDone, allTasks, allSubtasks, prefs.taskPrerequisitesJson, completedRecords, today) {
-                                            if (sub.isDone) emptyList()
-                                            else {
-                                                val map = com.example.core.TaskDependencyEngine.parsePrerequisites(prefs.taskPrerequisitesJson)
-                                                if (map.isEmpty()) emptyList()
-                                                else com.example.core.TaskDependencyEngine.blockingPrerequisitesForNode(
-                                                    nodeId = subEncodedId,
-                                                    tasksById = allTasks.associateBy { it.id },
-                                                    subtasksById = allSubtasks.associateBy { it.id },
-                                                    prerequisitesMap = map,
-                                                    completedRecordIds = com.example.core.TaskDependencyEngine.extractCompletedRecordIds(completedRecords),
-                                                    today = today
-                                                )
-                                            }
+                                        val subBlocking = remember(sub.id, sub.isDone, allTasksById, allSubtasksById, prereqMap, completedRecordIds, today) {
+                                            if (sub.isDone || prereqMap.isEmpty()) emptyList()
+                                            else com.example.core.TaskDependencyEngine.blockingPrerequisitesForNode(
+                                                nodeId = subEncodedId,
+                                                tasksById = allTasksById,
+                                                subtasksById = allSubtasksById,
+                                                prerequisitesMap = prereqMap,
+                                                completedRecordIds = completedRecordIds,
+                                                today = today
+                                            )
                                         }
                                         val subLocked = !sub.isDone && subBlocking.isNotEmpty()
                                         if (subLocked) {
@@ -2159,15 +2154,12 @@ fun TaskEditorScreen(
     }
 
     if (showPrerequisiteSheet) {
-        val existingPrereqMap = remember(prefs.taskPrerequisitesJson) {
-            com.example.core.TaskDependencyEngine.parsePrerequisites(prefs.taskPrerequisitesJson)
-        }
         PrerequisitePickerSheet(
             currentNodeId = taskId ?: -1L,
             currentParentTaskId = null,
             allTasks = allTasks,
             allSubtasks = allSubtasks,
-            existingPrereqMap = existingPrereqMap,
+            existingPrereqMap = prereqMap,
             selectedPrereqIds = prerequisiteIds,
             onUpdateSelected = { prerequisiteIds = it },
             onDismiss = { showPrerequisiteSheet = false }

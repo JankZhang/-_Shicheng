@@ -21,6 +21,23 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.4.7",
+            versionCode = 201,
+            releaseTime = "2026-12-20 06:20",
+            headline = "第二轮全链路逻辑优化：共享小组件快照、精准查询、事务批处理、原子备份与依赖缓存",
+            items = listOf(
+                ChangelogItem("优化", "清单/分组/标签/看板/模板/附件/忙碌时段/置顶与命名计时器等不影响提醒的变更统一改用无闹钟重建回调，减少系统闹钟无谓刷新"),
+                ChangelogItem("优化", "桌面小组件刷新引入按需懒加载的共享数据快照，一次全量刷新及多实例渲染每张数据表最多查询一次"),
+                ChangelogItem("优化", "系统日历同步改为预加载本地映射与单事务批量写入，并在双向回写时复用快照且跳过刚被远端覆盖的记录"),
+                ChangelogItem("优化", "本地自动备份与导入/升级前快照改为临时文件写完后原子替换以防半截损坏，并为备份列表增加基于路径与文件信息的元数据缓存"),
+                ChangelogItem("优化", "统计页复用后台计算的累计完成数，并将「拾光复盘日记墙」改为展开后在后台线程聚合、搜索时仅做内存过滤"),
+                ChangelogItem("优化", "犒劳商店自定义项增删与周焦点三件事勾选全部改用原子化 DataStore 事务写入，消除并发状态覆盖风险"),
+                ChangelogItem("优化", "新增删除清单计数与各模块回收站专属 SQL 查询，提醒校验改按主键直查子任务，隐藏清理项删除合并为分表批量事务"),
+                ChangelogItem("优化", "任务完成解锁检测复用已加载的前置依赖快照，ViewModel 缓存前置关系解析结果，编辑页统一提升任务/子任务/依赖映射避免逐行重复解析"),
+                ChangelogItem("优化", "成就锁定与祝贺通知合并为单次事务写入，并移除无调用的旧版死代码方法")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.4.6",
             versionCode = 200,
             releaseTime = "2026-12-20 06:00",

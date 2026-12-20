@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.provider.CalendarContract
 import androidx.core.content.ContextCompat
+import androidx.room.withTransaction
 import com.example.core.DateTimeUtil
 import com.example.core.DateYmd
 import com.example.data.local.CalendarEventEntity
@@ -81,6 +82,15 @@ class SystemCalendarSyncManager(
                 val idxRrule = cursor.getColumnIndex(CalendarContract.Events.RRULE)
 
                 val now = System.currentTimeMillis()
+                val allLocalEvents = calDao.getAllEventsOnce()
+                val existingBySysId = allLocalEvents
+                    .filter { it.systemEventId != null }
+                    .associateBy { it.systemEventId!! }
+                    .toMutableMap()
+                val toInsert = mutableListOf<CalendarEventEntity>()
+                val toUpdate = mutableListOf<CalendarEventEntity>()
+                val overwrittenLocalIds = mutableSetOf<Long>()
+
                 while (cursor.moveToNext()) {
                     val sysId = cursor.getLong(idxId)
                     val sysCalId = cursor.getLong(idxCalId)
@@ -101,46 +111,91 @@ class SystemCalendarSyncManager(
                         isAllDay = allDay
                     )
 
-                    val existing = calDao.getEventBySystemId(sysId)
+                    val existing = existingBySysId[sysId]
                     if (existing == null) {
-                        calDao.insertEvent(
-                            CalendarEventEntity(
-                                title = title,
-                                startTime = startMs,
-                                endTime = endMs,
-                                isAllDay = allDay,
-                                location = loc,
-                                notes = desc,
-                                recurrenceRule = rrule,
-                                systemEventId = sysId,
-                                systemCalendarId = sysCalId,
-                                lastSyncedAt = now,
-                                createdAt = now,
-                                updatedAt = now
-                            )
+                        val newEvent = CalendarEventEntity(
+                            title = title,
+                            startTime = startMs,
+                            endTime = endMs,
+                            isAllDay = allDay,
+                            location = loc,
+                            notes = desc,
+                            recurrenceRule = rrule,
+                            systemEventId = sysId,
+                            systemCalendarId = sysCalId,
+                            lastSyncedAt = now,
+                            createdAt = now,
+                            updatedAt = now
                         )
+                        toInsert.add(newEvent)
+                        // Deduplicate repeated systemEventId rows within the same cursor scan
+                        existingBySysId[sysId] = newEvent
                         importedOrUpdated++
-                    } else if (!existing.isTrashed && existing.updatedAt <= existing.lastSyncedAt) {
+                    } else if (!existing.isTrashed && existing.id > 0L && existing.updatedAt <= existing.lastSyncedAt) {
                         // Local-first: only overwrite if active and not modified locally since last sync
-                        calDao.updateEvent(
-                            existing.copy(
-                                title = title,
-                                startTime = startMs,
-                                endTime = endMs,
-                                isAllDay = allDay,
-                                location = loc,
-                                notes = desc,
-                                recurrenceRule = rrule,
-                                lastSyncedAt = now,
-                                updatedAt = now
-                            )
+                        val updated = existing.copy(
+                            title = title,
+                            startTime = startMs,
+                            endTime = endMs,
+                            isAllDay = allDay,
+                            location = loc,
+                            notes = desc,
+                            recurrenceRule = rrule,
+                            lastSyncedAt = now,
+                            updatedAt = now
                         )
+                        toUpdate.add(updated)
+                        existingBySysId[sysId] = updated
+                        overwrittenLocalIds.add(existing.id)
                         importedOrUpdated++
                     }
                 }
+
+                if (toInsert.isNotEmpty() || toUpdate.isNotEmpty()) {
+                    db.withTransaction {
+                        toInsert.forEach { calDao.insertEvent(it) }
+                        toUpdate.forEach { calDao.updateEvent(it) }
+                    }
+                }
+
+                // Optional two-way write-back for linked locally-modified events
+                val pref = prefs.getSnapshot()
+                var writtenBack = 0
+                var writeErr: String? = null
+                if (pref.systemCalendarTwoWaySync) {
+                    if (!hasWritePermission()) {
+                        writeErr = "未授予日历写入权限"
+                    } else {
+                        val linkedModified = allLocalEvents.filter {
+                            it.id !in overwrittenLocalIds &&
+                                !it.isTrashed &&
+                                !com.example.core.TimeboxEventUtil.isTaskTimeboxEvent(it) &&
+                                it.systemEventId != null &&
+                                it.updatedAt > it.lastSyncedAt
+                        }
+                        val writeNow = System.currentTimeMillis()
+                        val updatedBack = mutableListOf<CalendarEventEntity>()
+                        linkedModified.forEach { ev ->
+                            val ok = writeBackSingleEvent(ev)
+                            if (ok) {
+                                updatedBack.add(ev.copy(lastSyncedAt = writeNow))
+                                writtenBack++
+                            }
+                        }
+                        if (updatedBack.isNotEmpty()) {
+                            db.withTransaction {
+                                updatedBack.forEach { calDao.updateEvent(it) }
+                            }
+                        }
+                    }
+                }
+                if (importedOrUpdated > 0 || writtenBack > 0) {
+                    onDataMutated()
+                }
+                return@withContext Result.success(SystemCalendarSyncResult(importedOrUpdated, writtenBack, writeErr))
             }
 
-            // Optional two-way write-back for linked locally-modified events
+            // Cursor was null: still run two-way write-back if enabled
             val pref = prefs.getSnapshot()
             var writtenBack = 0
             var writeErr: String? = null
@@ -148,19 +203,24 @@ class SystemCalendarSyncManager(
                 if (!hasWritePermission()) {
                     writeErr = "未授予日历写入权限"
                 } else {
-                    val allEvents = calDao.getAllEventsOnce()
-                    val linkedModified = allEvents.filter {
+                    val linkedModified = calDao.getAllEventsOnce().filter {
                         !it.isTrashed &&
                             !com.example.core.TimeboxEventUtil.isTaskTimeboxEvent(it) &&
                             it.systemEventId != null &&
                             it.updatedAt > it.lastSyncedAt
                     }
-                    val now = System.currentTimeMillis()
+                    val writeNow = System.currentTimeMillis()
+                    val updatedBack = mutableListOf<CalendarEventEntity>()
                     linkedModified.forEach { ev ->
                         val ok = writeBackSingleEvent(ev)
                         if (ok) {
-                            calDao.updateEvent(ev.copy(lastSyncedAt = now))
+                            updatedBack.add(ev.copy(lastSyncedAt = writeNow))
                             writtenBack++
+                        }
+                    }
+                    if (updatedBack.isNotEmpty()) {
+                        db.withTransaction {
+                            updatedBack.forEach { calDao.updateEvent(it) }
                         }
                     }
                 }

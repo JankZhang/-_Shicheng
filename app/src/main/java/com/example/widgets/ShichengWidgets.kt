@@ -85,19 +85,25 @@ class WidgetUpdateBus(private val context: Context) {
     }
 
     suspend fun refreshCoursesAndAgendaNow() {
+        val app = context.applicationContext as? ShichengApp ?: return
         val mgr = AppWidgetManager.getInstance(context)
         val courseIds = mgr.getAppWidgetIds(ComponentName(context, TodayCoursesWidgetProvider::class.java))
-        if (courseIds.isNotEmpty()) WidgetRenderer.updateTodayCourses(context, mgr, courseIds)
         val agendaIds = mgr.getAppWidgetIds(ComponentName(context, TodayAgendaWidgetProvider::class.java))
-        if (agendaIds.isNotEmpty()) WidgetRenderer.updateTodayAgenda(context, mgr, agendaIds)
+        if (courseIds.isEmpty() && agendaIds.isEmpty()) return
+        val snapshot = WidgetDataSnapshot(app, app.container.prefs.getSnapshot())
+        if (courseIds.isNotEmpty()) WidgetRenderer.updateTodayCourses(context, mgr, courseIds, snapshot)
+        if (agendaIds.isNotEmpty()) WidgetRenderer.updateTodayAgenda(context, mgr, agendaIds, snapshot)
     }
 
     suspend fun refreshFocusAndQuickAddNow() {
+        val app = context.applicationContext as? ShichengApp ?: return
         val mgr = AppWidgetManager.getInstance(context)
         val focusIds = mgr.getAppWidgetIds(ComponentName(context, FocusControlWidgetProvider::class.java))
-        if (focusIds.isNotEmpty()) WidgetRenderer.updateFocusControl(context, mgr, focusIds)
         val quickIds = mgr.getAppWidgetIds(ComponentName(context, QuickAddWidgetProvider::class.java))
-        if (quickIds.isNotEmpty()) WidgetRenderer.updateQuickAdd(context, mgr, quickIds)
+        if (focusIds.isEmpty() && quickIds.isEmpty()) return
+        val snapshot = WidgetDataSnapshot(app, app.container.prefs.getSnapshot())
+        if (focusIds.isNotEmpty()) WidgetRenderer.updateFocusControl(context, mgr, focusIds, snapshot)
+        if (quickIds.isNotEmpty()) WidgetRenderer.updateQuickAdd(context, mgr, quickIds, snapshot)
     }
 
     suspend fun refreshQuadHubNow() {
@@ -107,33 +113,33 @@ class WidgetUpdateBus(private val context: Context) {
     }
 
     suspend fun refreshAllNow() {
+        val app = context.applicationContext as? ShichengApp ?: return
         val mgr = AppWidgetManager.getInstance(context)
         fun idsOf(cls: Class<*>): IntArray = mgr.getAppWidgetIds(ComponentName(context, cls))
 
-        idsOf(TodayTasksWidgetProvider::class.java).takeIf { it.isNotEmpty() }?.let {
-            WidgetRenderer.updateTodayTasks(context, mgr, it)
-        }
-        idsOf(TodayAgendaWidgetProvider::class.java).takeIf { it.isNotEmpty() }?.let {
-            WidgetRenderer.updateTodayAgenda(context, mgr, it)
-        }
-        idsOf(QuickAddWidgetProvider::class.java).takeIf { it.isNotEmpty() }?.let {
-            WidgetRenderer.updateQuickAdd(context, mgr, it)
-        }
-        idsOf(TodayHabitsWidgetProvider::class.java).takeIf { it.isNotEmpty() }?.let {
-            WidgetRenderer.updateTodayHabits(context, mgr, it)
-        }
-        idsOf(FocusControlWidgetProvider::class.java).takeIf { it.isNotEmpty() }?.let {
-            WidgetRenderer.updateFocusControl(context, mgr, it)
-        }
-        idsOf(CountdownWidgetProvider::class.java).takeIf { it.isNotEmpty() }?.let {
-            WidgetRenderer.updateCountdown(context, mgr, it)
-        }
-        idsOf(TodayCoursesWidgetProvider::class.java).takeIf { it.isNotEmpty() }?.let {
-            WidgetRenderer.updateTodayCourses(context, mgr, it)
-        }
-        idsOf(QuadHubWidgetProvider::class.java).takeIf { it.isNotEmpty() }?.let {
-            WidgetRenderer.updateQuadHub(context, mgr, it)
-        }
+        val taskIds = idsOf(TodayTasksWidgetProvider::class.java)
+        val agendaIds = idsOf(TodayAgendaWidgetProvider::class.java)
+        val quickIds = idsOf(QuickAddWidgetProvider::class.java)
+        val habitIds = idsOf(TodayHabitsWidgetProvider::class.java)
+        val focusIds = idsOf(FocusControlWidgetProvider::class.java)
+        val countdownIds = idsOf(CountdownWidgetProvider::class.java)
+        val courseIds = idsOf(TodayCoursesWidgetProvider::class.java)
+        val quadIds = idsOf(QuadHubWidgetProvider::class.java)
+
+        if (taskIds.isEmpty() && agendaIds.isEmpty() && quickIds.isEmpty() &&
+            habitIds.isEmpty() && focusIds.isEmpty() && countdownIds.isEmpty() &&
+            courseIds.isEmpty() && quadIds.isEmpty()
+        ) return
+
+        val snapshot = WidgetDataSnapshot(app, app.container.prefs.getSnapshot())
+        if (taskIds.isNotEmpty()) WidgetRenderer.updateTodayTasks(context, mgr, taskIds, snapshot)
+        if (agendaIds.isNotEmpty()) WidgetRenderer.updateTodayAgenda(context, mgr, agendaIds, snapshot)
+        if (quickIds.isNotEmpty()) WidgetRenderer.updateQuickAdd(context, mgr, quickIds, snapshot)
+        if (habitIds.isNotEmpty()) WidgetRenderer.updateTodayHabits(context, mgr, habitIds, snapshot)
+        if (focusIds.isNotEmpty()) WidgetRenderer.updateFocusControl(context, mgr, focusIds, snapshot)
+        if (countdownIds.isNotEmpty()) WidgetRenderer.updateCountdown(context, mgr, countdownIds, snapshot)
+        if (courseIds.isNotEmpty()) WidgetRenderer.updateTodayCourses(context, mgr, courseIds, snapshot)
+        if (quadIds.isNotEmpty()) WidgetRenderer.updateQuadHub(context, mgr, quadIds, snapshot)
     }
 }
 
@@ -206,27 +212,33 @@ object WidgetRenderer {
         }
     }
 
-    suspend fun updateTodayTasks(context: Context, mgr: AppWidgetManager, ids: IntArray) {
+    internal suspend fun updateTodayTasks(
+        context: Context,
+        mgr: AppWidgetManager,
+        ids: IntArray,
+        snapshot: WidgetDataSnapshot? = null
+    ) {
         val app = context.applicationContext as? ShichengApp ?: return
-        val pref = app.container.prefs.getSnapshot()
+        val data = snapshot ?: WidgetDataSnapshot(app, app.container.prefs.getSnapshot())
+        val pref = data.pref
         val palette = WidgetThemeResolver.resolvePalette(context, pref.widgetThemeMode, pref.themeStyle, pref.widgetBgOpacity)
         val activeUndo = WidgetInstanceStore.peekActiveTaskUndo()
 
         val todayForStreak = DateTimeUtil.today()
         val disciplineStreakDays = MotivationEngine.computeDisciplineStreak(
-            tasks = app.container.db.taskDao().getAllTasksOnce(),
-            focusSessions = app.container.db.utilityDao().getFocusSessionsOnce(),
-            habitLogs = app.container.db.habitDao().getAllLogsOnce(),
+            tasks = data.getTasks(),
+            focusSessions = data.getFocusSessions(),
+            habitLogs = data.getHabitLogs(),
             shieldDatesCsv = pref.streakShieldDatesCsv,
             today = todayForStreak,
-            habits = app.container.db.habitDao().getAllHabitsOnce(),
-            completedRecords = app.container.db.taskDao().getAllCompletedTaskRecordsOnce()
+            habits = data.getHabits(),
+            completedRecords = data.getCompletedRecords()
         ).currentStreakDays
 
         ids.forEach { appWidgetId ->
             val size = WidgetThemeResolver.resolveSize(mgr, appWidgetId)
             val scope = WidgetInstanceStore.getTaskScopeOverride(context, appWidgetId) ?: pref.widgetTaskScope
-            val snap = WidgetListQueries.loadTodayTasks(app, pref, palette, scope)
+            val snap = WidgetListQueries.loadTodayTasks(app, pref, palette, scope, data)
             val rv = RemoteViews(context.packageName, R.layout.widget_list_card)
 
             rv.setInt(R.id.widget_root, "setBackgroundResource", palette.bgRes)
@@ -302,9 +314,15 @@ object WidgetRenderer {
         mgr.notifyAppWidgetViewDataChanged(ids, R.id.widget_list_view)
     }
 
-    suspend fun updateTodayAgenda(context: Context, mgr: AppWidgetManager, ids: IntArray) {
+    internal suspend fun updateTodayAgenda(
+        context: Context,
+        mgr: AppWidgetManager,
+        ids: IntArray,
+        snapshot: WidgetDataSnapshot? = null
+    ) {
         val app = context.applicationContext as? ShichengApp ?: return
-        val pref = app.container.prefs.getSnapshot()
+        val data = snapshot ?: WidgetDataSnapshot(app, app.container.prefs.getSnapshot())
+        val pref = data.pref
         val palette = WidgetThemeResolver.resolvePalette(context, pref.widgetThemeMode, pref.themeStyle, pref.widgetBgOpacity)
         val today = DateTimeUtil.today()
 
@@ -312,7 +330,7 @@ object WidgetRenderer {
             val size = WidgetThemeResolver.resolveSize(mgr, appWidgetId)
             val dayOffset = WidgetInstanceStore.getAgendaDayOffset(context, appWidgetId)
             val targetDate = today.plusDays(dayOffset)
-            val snap = WidgetListQueries.loadTodayAgenda(app, pref, palette, dayOffset)
+            val snap = WidgetListQueries.loadTodayAgenda(app, pref, palette, dayOffset, data)
             val rv = RemoteViews(context.packageName, R.layout.widget_list_card)
             rv.setInt(R.id.widget_root, "setBackgroundResource", palette.bgRes)
             rv.setImageViewResource(R.id.widget_icon, R.drawable.ic_widget_today_agenda)
@@ -366,9 +384,14 @@ object WidgetRenderer {
         mgr.notifyAppWidgetViewDataChanged(ids, R.id.widget_list_view)
     }
 
-    suspend fun updateQuickAdd(context: Context, mgr: AppWidgetManager, ids: IntArray) {
+    internal suspend fun updateQuickAdd(
+        context: Context,
+        mgr: AppWidgetManager,
+        ids: IntArray,
+        snapshot: WidgetDataSnapshot? = null
+    ) {
         val app = context.applicationContext as? ShichengApp ?: return
-        val pref = app.container.prefs.getSnapshot()
+        val pref = snapshot?.pref ?: app.container.prefs.getSnapshot()
         val palette = WidgetThemeResolver.resolvePalette(context, pref.widgetThemeMode, pref.themeStyle, pref.widgetBgOpacity)
         val focusRunning = app.container.focusEngine.state.value.phase != FocusPhase.IDLE
 
@@ -416,15 +439,21 @@ object WidgetRenderer {
         }
     }
 
-    suspend fun updateTodayHabits(context: Context, mgr: AppWidgetManager, ids: IntArray) {
+    internal suspend fun updateTodayHabits(
+        context: Context,
+        mgr: AppWidgetManager,
+        ids: IntArray,
+        snapshot: WidgetDataSnapshot? = null
+    ) {
         val app = context.applicationContext as? ShichengApp ?: return
-        val pref = app.container.prefs.getSnapshot()
+        val data = snapshot ?: WidgetDataSnapshot(app, app.container.prefs.getSnapshot())
+        val pref = data.pref
         val palette = WidgetThemeResolver.resolvePalette(context, pref.widgetThemeMode, pref.themeStyle, pref.widgetBgOpacity)
 
         ids.forEach { appWidgetId ->
             val size = WidgetThemeResolver.resolveSize(mgr, appWidgetId)
             val pendingOnly = WidgetInstanceStore.isHabitPendingOnly(context, appWidgetId)
-            val (snap, checkedCount, totalActive) = WidgetListQueries.loadTodayHabits(app, pref, palette, pendingOnly)
+            val (snap, checkedCount, totalActive) = WidgetListQueries.loadTodayHabits(app, pref, palette, pendingOnly, data)
             val rv = RemoteViews(context.packageName, R.layout.widget_list_card)
             rv.setInt(R.id.widget_root, "setBackgroundResource", palette.bgRes)
             rv.setImageViewResource(R.id.widget_icon, R.drawable.ic_widget_today_habits)
@@ -475,9 +504,15 @@ object WidgetRenderer {
         mgr.notifyAppWidgetViewDataChanged(ids, R.id.widget_list_view)
     }
 
-    suspend fun updateFocusControl(context: Context, mgr: AppWidgetManager, ids: IntArray) {
+    internal suspend fun updateFocusControl(
+        context: Context,
+        mgr: AppWidgetManager,
+        ids: IntArray,
+        snapshot: WidgetDataSnapshot? = null
+    ) {
         val app = context.applicationContext as? ShichengApp ?: return
-        val pref = app.container.prefs.getSnapshot()
+        val data = snapshot ?: WidgetDataSnapshot(app, app.container.prefs.getSnapshot())
+        val pref = data.pref
         val palette = WidgetThemeResolver.resolvePalette(context, pref.widgetThemeMode, pref.themeStyle, pref.widgetBgOpacity)
         val st = app.container.focusEngine.state.value
         val chronoBase = app.container.focusEngine.currentChronometerBaseElapsedMs()
@@ -485,10 +520,10 @@ object WidgetRenderer {
 
         val today = DateTimeUtil.today()
         val todayStart = today.toStartOfDayMillis()
-        val sessions = app.container.db.utilityDao().getFocusSessionsOnce()
+        val sessions = data.getFocusSessions()
         val todayPomos = sessions.count { it.completed && it.mode == 0 && it.finishedAt >= todayStart }
-        val tasksById = app.container.db.taskDao().getAllTasksOnce().associateBy { it.id }
-        val subtasksById = app.container.db.taskDao().getAllSubtasksOnce().associateBy { it.id }
+        val tasksById = data.getTasks().associateBy { it.id }
+        val subtasksById = data.getSubtasks().associateBy { it.id }
         val todayGoalMins = FocusGoalFilter.computeDayGoalBreakdown(
             sessions = sessions,
             date = today,
@@ -694,12 +729,18 @@ object WidgetRenderer {
         }
     }
 
-    suspend fun updateCountdown(context: Context, mgr: AppWidgetManager, ids: IntArray) {
+    internal suspend fun updateCountdown(
+        context: Context,
+        mgr: AppWidgetManager,
+        ids: IntArray,
+        snapshot: WidgetDataSnapshot? = null
+    ) {
         val app = context.applicationContext as? ShichengApp ?: return
-        val pref = app.container.prefs.getSnapshot()
+        val data = snapshot ?: WidgetDataSnapshot(app, app.container.prefs.getSnapshot())
+        val pref = data.pref
         val palette = WidgetThemeResolver.resolvePalette(context, pref.widgetThemeMode, pref.themeStyle, pref.widgetBgOpacity)
         val sorted = CountdownEngine.sortCountdowns(
-            app.container.db.utilityDao().getAllCountdownsOnce().filter { !it.isTrashed }
+            data.getCountdowns().filter { !it.isTrashed }
         )
 
         ids.forEach { appWidgetId ->
@@ -824,11 +865,17 @@ object WidgetRenderer {
         }
     }
 
-    suspend fun updateTodayCourses(context: Context, mgr: AppWidgetManager, ids: IntArray) {
+    internal suspend fun updateTodayCourses(
+        context: Context,
+        mgr: AppWidgetManager,
+        ids: IntArray,
+        snapshot: WidgetDataSnapshot? = null
+    ) {
         val app = context.applicationContext as? ShichengApp ?: return
-        val pref = app.container.prefs.getSnapshot()
+        val data = snapshot ?: WidgetDataSnapshot(app, app.container.prefs.getSnapshot())
+        val pref = data.pref
         val palette = WidgetThemeResolver.resolvePalette(context, pref.widgetThemeMode, pref.themeStyle, pref.widgetBgOpacity)
-        val (week, snap) = WidgetListQueries.loadTodayCourses(app, pref, palette)
+        val (week, snap) = WidgetListQueries.loadTodayCourses(app, pref, palette, data)
 
         ids.forEach { appWidgetId ->
             val size = WidgetThemeResolver.resolveSize(mgr, appWidgetId)
@@ -867,13 +914,19 @@ object WidgetRenderer {
         WidgetMidnightScheduler.scheduleNextCourseBoundaryRefresh(context)
     }
 
-    suspend fun updateQuadHub(context: Context, mgr: AppWidgetManager, ids: IntArray) {
+    internal suspend fun updateQuadHub(
+        context: Context,
+        mgr: AppWidgetManager,
+        ids: IntArray,
+        snapshot: WidgetDataSnapshot? = null
+    ) {
         val app = context.applicationContext as? ShichengApp ?: return
-        val pref = app.container.prefs.getSnapshot()
+        val data = snapshot ?: WidgetDataSnapshot(app, app.container.prefs.getSnapshot())
+        val pref = data.pref
         val palette = WidgetThemeResolver.resolvePalette(context, pref.widgetThemeMode, pref.themeStyle, pref.widgetBgOpacity)
         val today = DateTimeUtil.today()
 
-        val allTasks = app.container.db.taskDao().getAllTasksOnce().filter { !it.isNote }
+        val allTasks = data.getTasks().filter { !it.isNote }
         val todoTasks = allTasks.filter { it.status == TaskStatus.TODO }
         val totalTodoCount = todoTasks.size
         val todayDueTodoCount = todoTasks.count { t ->
@@ -881,7 +934,7 @@ object WidgetRenderer {
             DateTimeUtil.fromMillis(due) <= today
         }
         val todayTaskCount = allTasks.count { TaskScheduleEngine.isVisibleOnDate(it, today, today) }
-        val todayEventCount = app.container.db.calendarDao().getAllEventsOnce()
+        val todayEventCount = data.getEvents()
             .filter { !it.isTrashed && !com.example.core.TimeboxEventUtil.isTaskTimeboxEvent(it) }
             .count { ev ->
                 RecurrenceEngine.resolveEventOccurrenceOnDate(
@@ -894,15 +947,15 @@ object WidgetRenderer {
                 ) != null
             }
         val todayCourseCount = if (pref.calendarShowCourses) {
-            val courses = app.container.db.utilityDao().getAllCoursesOnce().filter { !it.isTrashed }
+            val courses = data.getCourses().filter { !it.isTrashed }
             CourseScheduleEngine.coursesForDate(courses, pref.semesterStartDateIso, today).second.size
         } else 0
 
-        val allHabits = app.container.db.habitDao().getAllHabitsOnce().filter { !it.isArchived && !it.isTrashed }
+        val allHabits = data.getHabits().filter { !it.isArchived && !it.isTrashed }
         val activeHabits = allHabits.filter { HabitStatsEngine.isScheduledDay(it, today) }
-        val allHabitLogs = app.container.db.habitDao().getAllLogsOnce()
+        val allHabitLogs = data.getHabitLogs()
         val logsByHabit = allHabitLogs.groupBy { it.habitId }
-        val allHabitFreezes = app.container.db.habitDao().getAllFreezesOnce()
+        val allHabitFreezes = data.getHabitFreezes()
         val freezesByHabit = allHabitFreezes.groupBy { it.habitId }
         var checkedHabits = 0
         var bestCurrentStreak = 0
@@ -912,9 +965,9 @@ object WidgetRenderer {
             if (HabitStatsEngine.isScheduledDay(h, today) && hs.isTodayChecked) checkedHabits++
         }
 
-        val sessions = app.container.db.utilityDao().getFocusSessionsOnce()
+        val sessions = data.getFocusSessions()
         val tasksById = allTasks.associateBy { it.id }
-        val subtasksById = app.container.db.taskDao().getAllSubtasksOnce().associateBy { it.id }
+        val subtasksById = data.getSubtasks().associateBy { it.id }
         val todayFocusMin = FocusGoalFilter.computeDayGoalBreakdown(
             sessions = sessions,
             date = today,
@@ -927,7 +980,7 @@ object WidgetRenderer {
         val focusProgress = ((todayFocusMin.toFloat() / goalMins.toFloat()) * 1000f).toInt().coerceIn(0, 1000)
 
         // Compute today's daily achievements for the bottom Stats/Achievement bar
-        val completedRecords = app.container.db.taskDao().getAllCompletedTaskRecordsOnce()
+        val completedRecords = data.getCompletedRecords()
         val dailyReport = AchievementEngine.computePeriodAchievementReport(
             range = StatsDateRange(
                 granularity = StatsPeriodGranularity.DAY,
@@ -951,7 +1004,7 @@ object WidgetRenderer {
         )
         val dailyDone = dailyReport.primaryCompletedCount
         val dailyTotal = dailyReport.primaryTotalCount
-        val unlockedLocks = app.container.db.utilityDao().getAchievementLocksOnce()
+        val unlockedLocks = data.getAchievementLocks()
             .count { !it.badgeKey.startsWith(AchievementEngine.PERIOD_LOCK_PREFIX) && !it.badgeKey.startsWith(AchievementEngine.BLESSING_LOCK_PREFIX) }
 
         val disciplineStreak = MotivationEngine.computeDisciplineStreak(

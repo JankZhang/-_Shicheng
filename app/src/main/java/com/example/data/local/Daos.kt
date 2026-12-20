@@ -42,6 +42,9 @@ interface TaskDao {
     @Query("DELETE FROM tasks WHERE status = 1 AND (recurrenceRule IS NULL OR recurrenceRule = '')")
     suspend fun clearNonRecurringCompletedTasks()
 
+    @Query("SELECT COUNT(*) FROM tasks WHERE listId = :listId")
+    suspend fun countTasksInList(listId: Long): Int
+
     @Query("UPDATE tasks SET listId = NULL, sectionId = NULL, updatedAt = :now WHERE listId = :listId")
     suspend fun moveListTasksToInbox(listId: Long, now: Long)
 
@@ -329,6 +332,9 @@ interface CalendarDao {
     @Query("DELETE FROM calendar_events WHERE id = :id")
     suspend fun deleteEventById(id: Long)
 
+    @Query("SELECT * FROM calendar_events WHERE isTrashed = 1 AND purgedAt IS NULL")
+    suspend fun getTrashedEventsOnce(): List<CalendarEventEntity>
+
     @Query("DELETE FROM calendar_events WHERE isTrashed = 1 AND purgedAt IS NULL")
     suspend fun deleteAllTrashedEvents()
 
@@ -380,6 +386,9 @@ interface HabitDao {
 
     @Query("DELETE FROM habits WHERE id = :id")
     suspend fun deleteHabitById(id: Long)
+
+    @Query("SELECT * FROM habits WHERE isTrashed = 1 AND purgedAt IS NULL")
+    suspend fun getTrashedHabitsOnce(): List<HabitEntity>
 
     @Query("DELETE FROM habits WHERE isTrashed = 1 AND purgedAt IS NULL")
     suspend fun deleteAllTrashedHabits()
@@ -481,6 +490,9 @@ interface UtilityDao {
     @Query("DELETE FROM countdowns WHERE id = :id")
     suspend fun deleteCountdownById(id: Long)
 
+    @Query("SELECT * FROM countdowns WHERE isTrashed = 1 AND purgedAt IS NULL")
+    suspend fun getTrashedCountdownsOnce(): List<CountdownEntity>
+
     @Query("DELETE FROM countdowns WHERE isTrashed = 1 AND purgedAt IS NULL")
     suspend fun deleteAllTrashedCountdowns()
 
@@ -511,6 +523,9 @@ interface UtilityDao {
 
     @Query("DELETE FROM courses WHERE id = :id")
     suspend fun deleteCourseById(id: Long)
+
+    @Query("SELECT * FROM courses WHERE isTrashed = 1 AND purgedAt IS NULL")
+    suspend fun getTrashedCoursesOnce(): List<CourseEntity>
 
     @Query("DELETE FROM courses WHERE isTrashed = 1 AND purgedAt IS NULL")
     suspend fun deleteAllTrashedCourses()
