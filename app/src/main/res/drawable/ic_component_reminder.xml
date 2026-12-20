@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="96dp"
+    android:height="96dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Base Porcelain Squircle (Brand Burnished Amber Gold) -->
+    <path
+        android:fillColor="#D97706"
+        android:pathData="M13,2h22a11,11 0,0 1,11 11v22a11,11 0,0 1,-11 11H13A11,11 0,0 1,2 35V13A11,11 0,0 1,13 2z" />
+    <path
+        android:fillColor="#22FFFFFF"
+        android:pathData="M13,2h22a11,11 0,0 1,11 11v4c-8,-5 -18,-6 -30,-3C10,15.5 5,18.5 2,21V13A11,11 0,0 1,13 2z" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M13,3h22a10,10 0,0 1,10 10v22a10,10 0,0 1,-10 10H13A10,10 0,0 1,3 35V13A10,10 0,0 1,13 3z"
+        android:strokeWidth="1"
+        android:strokeColor="#33FFFFFF" />
+    <!-- Bell Body -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M24,11.2a2,2 0,0 1,2 2v0.7c4.3,0.9 7.2,4.5 7.2,9.1v5.5l2.2,2.4c0.6,0.6 0.2,1.6 -0.7,1.6H13.3c-0.9,0 -1.3,-1 -0.7,-1.6l2.2,-2.4V23c0,-4.6 2.9,-8.2 7.2,-9.1v-0.7a2,2 0,0 1,2 -2z" />
+    <!-- Bell Clapper -->
+    <path
+        android:fillColor="#FDE4B4"
+        android:pathData="M20.8,34.2h6.4c-0.3,1.7 -1.6,3 -3.2,3s-2.9,-1.3 -3.2,-3z" />
+    <!-- Side Ring Waves -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M11.6,17.2c-1.5,1.8 -2.1,4.1 -1.8,6.3M36.4,17.2c1.5,1.8 2.1,4.1 1.8,6.3"
+        android:strokeWidth="2.2"
+        android:strokeColor="#FDE4B4"
+        android:strokeLineCap="round" />
+</vector>

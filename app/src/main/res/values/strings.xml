@@ -1,0 +1,35 @@
+<resources>
+    <string name="app_name">拾程</string>
+    <string name="accessibility_service_label">拾程 · 专注应用屏蔽</string>
+    <string name="accessibility_service_description">仅在拾程专注计时期间识别前台应用包名并提示返回专注，不读取任何屏幕内容，不记录使用时长。</string>
+    <string name="shortcut_new_task_short">新建任务</string>
+    <string name="shortcut_new_task_long">快速新建任务</string>
+    <string name="shortcut_today_short">今天</string>
+    <string name="shortcut_today_long">查看今日任务</string>
+    <string name="shortcut_focus_short">开始专注</string>
+    <string name="shortcut_focus_long">进入专注计时</string>
+    <string name="shortcut_habits_short">习惯打卡</string>
+    <string name="shortcut_habits_long">查看今日习惯打卡</string>
+    <string name="qs_tile_focus">快速专注</string>
+    <string name="qs_tile_quick_add">速记任务</string>
+    <string name="widget_today_tasks">今日任务</string>
+    <string name="widget_today_agenda">今日议程</string>
+    <string name="widget_quick_add">快速新建任务</string>
+    <string name="widget_today_habits">今日习惯</string>
+    <string name="widget_focus_control">番茄钟控制</string>
+    <string name="widget_countdown">倒计时卡片</string>
+    <string name="widget_today_courses">今日课程</string>
+    <string name="widget_quad_hub">四宫格总览</string>
+    <string name="widget_desc_today_tasks">桌面查看与勾选今日待办任务，支持一键新建</string>
+    <string name="widget_desc_today_agenda">一览今日日程与到期任务安排</string>
+    <string name="widget_desc_quick_add">桌面一键直达新建任务页面</string>
+    <string name="widget_desc_today_habits">桌面直接完成每日习惯打卡</string>
+    <string name="widget_desc_focus_control">快速开始、暂停或结束番茄专注计时</string>
+    <string name="widget_desc_countdown">展示最重要倒数日剩余天数与日期</string>
+    <string name="widget_desc_today_courses">展示本周今日课程节次、时间与教室</string>
+    <string name="widget_desc_quad_hub">一屏总览待办、议程、习惯与今日专注</string>
+    <string name="intake_share_task">存为拾程任务</string>
+    <string name="intake_text_task">拾程建任务</string>
+    <string name="service_focus_timer">拾程 · 专注计时</string>
+    <string name="activity_focus_blocked">拾程 · 专注防干扰</string>
+</resources>

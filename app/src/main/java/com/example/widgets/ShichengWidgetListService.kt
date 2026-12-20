@@ -1,0 +1,647 @@
+package com.example.widgets
+
+import android.appwidget.AppWidgetManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Typeface
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.StyleSpan
+import android.util.TypedValue
+import android.view.View
+import android.widget.RemoteViews
+import android.widget.RemoteViewsService
+import com.example.R
+import com.example.ShichengApp
+import com.example.core.*
+import com.example.data.local.*
+import kotlinx.coroutines.runBlocking
+import java.util.Calendar
+
+internal data class WidgetListRowModel(
+    val stableId: Long,
+    val actionGlyph: String,
+    val actionColor: Int,
+    val actionIntent: Intent,
+    val bodyText: CharSequence,
+    val bodyColor: Int,
+    val bodyIntent: Intent,
+    val metaText: String?,
+    val metaColor: Int
+)
+
+internal data class WidgetListSnapshot(
+    val totalCount: Int,
+    val shownCount: Int,
+    val subtitleHint: String? = null,
+    val rows: List<WidgetListRowModel>,
+    val filteredTotalCount: Int = totalCount
+)
+
+internal object WidgetListQueries {
+    fun resolveCap(widgetDisplayCount: Int): Int? =
+        if (widgetDisplayCount <= 0) null else widgetDisplayCount.coerceIn(3, 20)
+
+    private fun openRouteFillIn(route: String, entityId: Long? = null): Intent = Intent().apply {
+        action = WidgetActionReceiver.ACTION_OPEN_ROUTE
+        putExtra(WidgetActionReceiver.EXTRA_ROUTE, route)
+        if (entityId != null) putExtra(WidgetActionReceiver.EXTRA_ID, entityId)
+    }
+
+    private fun actionFillIn(actionName: String, entityId: Long): Intent = Intent().apply {
+        action = actionName
+        putExtra(WidgetActionReceiver.EXTRA_ID, entityId)
+    }
+
+    suspend fun loadTodayTasks(
+        app: ShichengApp,
+        pref: AppPreferences,
+        palette: WidgetPalette,
+        scope: WidgetTaskScope
+    ): WidgetListSnapshot {
+        val today = DateTimeUtil.today()
+        val todayIso = today.toIsoString()
+        val allTasksRaw = app.container.db.taskDao().getAllTasksOnce()
+        val allSubtasksRaw = app.container.db.taskDao().getAllSubtasksOnce()
+        val tasksById = allTasksRaw.associateBy { it.id }
+        val subtasksById = allSubtasksRaw.associateBy { it.id }
+        val subtasksByTask = allSubtasksRaw.groupBy { it.taskId }
+        val mitDoneSnapIds = com.example.core.CompletedTaskLedger.parseMitDoneSnapshots(
+            pref.dailyMitDoneSnapshotsJson,
+            todayIso
+        ).map { it.taskId }.toSet()
+        val mitItemsToday = if (pref.dailyMitDateIso == todayIso) {
+            com.example.core.CompletedTaskLedger.resolveMitItems(
+                mitIds = pref.dailyMitTaskIds,
+                tasksById = tasksById,
+                subtasksById = subtasksById,
+                doneSnapshotIds = mitDoneSnapIds
+            )
+        } else emptyList()
+        val activeMitItems = mitItemsToday.filter { !it.isDone }
+        val mitDirectTaskIds = activeMitItems.filter { !it.isSubtask }.map { it.taskId }.toSet()
+        val mitSubtasksByParent = activeMitItems.filter { it.isSubtask }.groupBy { it.taskId }
+        val mitParentTaskIdsToday = activeMitItems.map { it.taskId }.toSet()
+        val end7 = today.plusDays(6)
+        val all = allTasksRaw
+            .filter { t ->
+                if (t.status != TaskStatus.TODO || t.isNote) return@filter false
+                when (scope) {
+                    WidgetTaskScope.TODAY_AND_OVERDUE -> {
+                        if (t.id in mitParentTaskIdsToday) return@filter true
+                        val dueAt = t.dueAt ?: return@filter false
+                        DateTimeUtil.fromMillis(dueAt) <= today
+                    }
+                    WidgetTaskScope.NEXT_7_DAYS -> {
+                        if (t.id in mitParentTaskIdsToday) return@filter true
+                        val dueAt = t.dueAt ?: return@filter false
+                        DateTimeUtil.fromMillis(dueAt) <= end7
+                    }
+                    WidgetTaskScope.ALL_DATED -> true // Includes both dated and undated TODO tasks
+                }
+            }
+            .sortedWith(
+                compareByDescending<TaskEntity> { it.id in mitParentTaskIdsToday }
+                    .thenByDescending { it.isPinned }
+                    .thenBy { it.dueAt == null }
+                    .thenBy { it.dueAt ?: Long.MAX_VALUE }
+                    .thenByDescending { it.priority }
+                    .thenByDescending { it.createdAt }
+            )
+        val cap = resolveCap(pref.widgetDisplayCount)
+        val visible = if (cap != null) all.take(cap) else all
+        val rows = visible.map { t ->
+            val dueAt = t.dueAt
+            val dueDate = dueAt?.let { DateTimeUtil.fromMillis(it) }
+            val dateMeta = when {
+                dueAt == null || dueDate == null -> "无日期"
+                dueDate < today -> "逾期"
+                dueDate > today -> "${dueDate.toMmDd()}止"
+                !t.isAllDay -> DateTimeUtil.timeFromMillis(dueAt).toHmString()
+                else -> "全天"
+            }
+            val subs = subtasksByTask[t.id].orEmpty()
+            val subProgress = if (subs.isNotEmpty()) "${subs.count { it.isDone }}/${subs.size}" else null
+            val meta = when {
+                subProgress != null && (dateMeta == "全天" || dateMeta == "无日期") -> subProgress
+                subProgress != null -> "$subProgress · $dateMeta"
+                else -> dateMeta
+            }
+            val isOverdue = dueDate != null && dueDate < today
+            val metaColor = when {
+                isOverdue -> palette.focusAccent
+                subProgress != null -> palette.accentText
+                else -> palette.secondaryText
+            }
+            val baseTitle = t.title.ifBlank { "(无标题)" }
+            val focusSubs = mitSubtasksByParent[t.id].orEmpty()
+            val isMit = t.id in mitParentTaskIdsToday
+            val displayTitle = if (t.id !in mitDirectTaskIds && focusSubs.isNotEmpty()) {
+                val subTitle = focusSubs.first().title.ifBlank { "(无标题子任务)" }
+                if (focusSubs.size > 1) "$subTitle (+${focusSubs.size - 1}) · $baseTitle" else "$subTitle · $baseTitle"
+            } else {
+                baseTitle
+            }
+            val body: CharSequence = when {
+                isMit -> WidgetThemeResolver.buildPinnedText("", "⭐ ", displayTitle, palette.accentText)
+                t.isPinned -> WidgetThemeResolver.buildPinnedText("", "[置顶] ", displayTitle, palette.pinnedText)
+                else -> displayTitle
+            }
+            val prioColor = WidgetThemeResolver.priorityColor(t.priority, palette.isDark, palette.secondaryText)
+            WidgetListRowModel(
+                stableId = t.id,
+                actionGlyph = "☐",
+                actionColor = prioColor,
+                actionIntent = actionFillIn(WidgetActionReceiver.ACTION_TOGGLE_TASK, t.id),
+                bodyText = body,
+                bodyColor = palette.primaryText,
+                bodyIntent = openRouteFillIn(DeepLinkRouter.ROUTE_TASK_EDITOR, t.id),
+                metaText = meta,
+                metaColor = metaColor
+            )
+        }
+        return WidgetListSnapshot(totalCount = all.size, shownCount = rows.size, rows = rows)
+    }
+
+    suspend fun loadTodayAgenda(
+        app: ShichengApp,
+        pref: AppPreferences,
+        palette: WidgetPalette,
+        dayOffset: Int = 0
+    ): WidgetListSnapshot {
+        val today = DateTimeUtil.today()
+        val targetDate = today.plusDays(dayOffset)
+        val isToday = dayOffset == 0
+        val cal = Calendar.getInstance()
+        val nowMin = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        val entries = mutableListOf<Pair<Int, WidgetListRowModel>>()
+
+        // 1. Calendar Events (exclude Day View task-timebox blocks so tasks aren't duplicated in widget)
+        app.container.db.calendarDao().getAllEventsOnce()
+            .filter { !it.isTrashed && !com.example.core.TimeboxEventUtil.isTaskTimeboxEvent(it) }
+            .forEach { ev ->
+            val occ = RecurrenceEngine.resolveEventOccurrenceOnDate(
+                startTime = ev.startTime,
+                endTime = ev.endTime,
+                isAllDay = ev.isAllDay,
+                recurrenceRule = ev.recurrenceRule,
+                exceptionDatesCsv = ev.exceptionDatesCsv,
+                targetDate = targetDate
+            )
+            if (occ != null) {
+                val (occStartMs, occEndMs) = occ
+                val occStartDate = DateTimeUtil.fromMillis(occStartMs)
+                val occEndDate = DateTimeUtil.fromMillis(occEndMs).let { if (it < occStartDate) occStartDate else it }
+                val isOngoingMultiDay = targetDate > occStartDate
+                val startHm = DateTimeUtil.timeFromMillis(occStartMs)
+                val startMin = startHm.hour * 60 + startHm.minute
+                val nowMs = System.currentTimeMillis()
+
+                val isOngoingNow = isToday && !ev.isAllDay && nowMs in occStartMs..occEndMs
+                val isEndedNow = isToday && !ev.isAllDay && nowMs > occEndMs
+
+                val meta = when {
+                    ev.isAllDay -> "全天"
+                    isOngoingNow -> "进行中"
+                    isEndedNow -> "已结束"
+                    isOngoingMultiDay -> if (targetDate == occEndDate) "${DateTimeUtil.timeFromMillis(occEndMs).toHmString()}止" else "进行中"
+                    else -> startHm.toHmString()
+                }
+                val sortKey = if (ev.isAllDay || isOngoingMultiDay) 10 else (100 + startMin)
+                val openEv = openRouteFillIn(DeepLinkRouter.ROUTE_EVENT_EDITOR, ev.id)
+                val rawTitle = ev.title.ifBlank { "(无标题日程)" }
+                val body: CharSequence = if (isOngoingNow) {
+                    SpannableString(rawTitle).apply {
+                        setSpan(StyleSpan(Typeface.BOLD), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    }
+                } else {
+                    rawTitle
+                }
+                entries.add(
+                    sortKey to WidgetListRowModel(
+                        stableId = 1_000_000L + ev.id,
+                        actionGlyph = if (isEndedNow) "○" else "●",
+                        actionColor = when {
+                            isOngoingNow -> palette.accentText
+                            isEndedNow -> palette.mutedText
+                            else -> palette.accentText
+                        },
+                        actionIntent = openEv,
+                        bodyText = body,
+                        bodyColor = when {
+                            isOngoingNow -> palette.accentText
+                            isEndedNow -> palette.mutedText
+                            else -> palette.primaryText
+                        },
+                        bodyIntent = openEv,
+                        metaText = meta,
+                        metaColor = when {
+                            isOngoingNow -> palette.accentText
+                            isEndedNow -> palette.mutedText
+                            else -> palette.secondaryText
+                        }
+                    )
+                )
+            }
+        }
+
+        // 2. Tasks scheduled on target date
+        app.container.db.taskDao().getAllTasksOnce()
+            .filter { t ->
+                if (t.isNote) return@filter false
+                if (isToday) {
+                    TaskScheduleEngine.isVisibleOnDate(t, today, today)
+                } else {
+                    val dueAt = t.dueAt ?: return@filter false
+                    DateTimeUtil.fromMillis(dueAt) == targetDate && t.status != TaskStatus.TRASHED && t.status != TaskStatus.ARCHIVED
+                }
+            }
+            .forEach { t ->
+                val due = t.dueAt!!
+                val dueDate = DateTimeUtil.fromMillis(due)
+                val dueHm = DateTimeUtil.timeFromMillis(due)
+                val meta = when {
+                    dueDate > targetDate -> "${dueDate.toMmDd()}止"
+                    dueDate < today -> "已逾期"
+                    t.isAllDay -> "全天"
+                    else -> dueHm.toHmString()
+                }
+                val sortKey = when {
+                    dueDate < today -> 1
+                    t.isAllDay || dueDate > targetDate -> 12
+                    else -> 100 + dueHm.hour * 60 + dueHm.minute
+                }
+                val isDone = t.status == TaskStatus.DONE
+                val prioColor = if (isDone) palette.mutedText else WidgetThemeResolver.priorityColor(t.priority, palette.isDark, palette.secondaryText)
+                entries.add(
+                    sortKey to WidgetListRowModel(
+                        stableId = 2_000_000L + t.id,
+                        actionGlyph = if (isDone) "✓" else "☐",
+                        actionColor = prioColor,
+                        actionIntent = actionFillIn(WidgetActionReceiver.ACTION_TOGGLE_TASK, t.id),
+                        bodyText = t.title.ifBlank { "(无标题)" },
+                        bodyColor = if (isDone) palette.mutedText else palette.primaryText,
+                        bodyIntent = openRouteFillIn(DeepLinkRouter.ROUTE_TASK_EDITOR, t.id),
+                        metaText = meta,
+                        metaColor = if (dueDate < today && !isDone) palette.focusAccent else palette.secondaryText
+                    )
+                )
+            }
+
+        // 3. Overlaid Courses when calendarShowCourses is enabled
+        if (pref.calendarShowCourses) {
+            val courses = app.container.db.utilityDao().getAllCoursesOnce().filter { !it.isTrashed }
+            val periodMap = CourseScheduleEngine.resolvePeriodMap(app.container.db.utilityDao().getPeriodTimesOnce())
+            val (_, targetCourses) = CourseScheduleEngine.coursesForDate(courses, pref.semesterStartDateIso, targetDate)
+            targetCourses.forEach { c ->
+                val startHmStr = periodMap[c.startPeriod]?.startHm.orEmpty()
+                val endHmStr = periodMap[c.endPeriod]?.endHm.orEmpty()
+                val startHm = TimeHm.parse(startHmStr)
+                val endHm = TimeHm.parse(endHmStr)
+                val startMin = startHm?.let { it.hour * 60 + it.minute }
+                val endMin = endHm?.let { it.hour * 60 + it.minute }
+                val isOngoing = isToday && startMin != null && endMin != null && nowMin in startMin..endMin
+                val isEnded = isToday && endMin != null && nowMin > endMin
+
+                val sortKey = if (startMin != null) 100 + startMin else 15
+                val loc = if (c.location.isNotBlank()) " · ${c.location}" else ""
+                val rawBody = "${c.name}$loc"
+                val body: CharSequence = if (isOngoing) {
+                    SpannableString(rawBody).apply {
+                        setSpan(StyleSpan(Typeface.BOLD), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    }
+                } else rawBody
+                val openCourses = openRouteFillIn(DeepLinkRouter.ROUTE_COURSES)
+                val meta = when {
+                    isOngoing -> "上课中"
+                    isEnded -> "已下课"
+                    else -> startHmStr.ifBlank { "${c.startPeriod}-${c.endPeriod}节" }
+                }
+                entries.add(
+                    sortKey to WidgetListRowModel(
+                        stableId = 3_000_000L + c.id,
+                        actionGlyph = "课",
+                        actionColor = when {
+                            isOngoing -> palette.accentText
+                            isEnded -> palette.mutedText
+                            else -> palette.secondaryAccent
+                        },
+                        actionIntent = openCourses,
+                        bodyText = body,
+                        bodyColor = when {
+                            isOngoing -> palette.accentText
+                            isEnded -> palette.mutedText
+                            else -> palette.primaryText
+                        },
+                        bodyIntent = openCourses,
+                        metaText = meta,
+                        metaColor = when {
+                            isOngoing -> palette.accentText
+                            isEnded -> palette.mutedText
+                            else -> palette.secondaryAccent
+                        }
+                    )
+                )
+            }
+        }
+
+        val sorted = entries.sortedBy { it.first }.map { it.second }
+        val cap = resolveCap(pref.widgetDisplayCount)
+        val visible = if (cap != null) sorted.take(cap) else sorted
+        return WidgetListSnapshot(totalCount = sorted.size, shownCount = visible.size, rows = visible)
+    }
+
+    suspend fun loadTodayHabits(
+        app: ShichengApp,
+        pref: AppPreferences,
+        palette: WidgetPalette,
+        pendingOnly: Boolean = false
+    ): Triple<WidgetListSnapshot, Int, Int> {
+        val today = DateTimeUtil.today()
+        val allActive = app.container.db.habitDao().getAllHabitsOnce()
+            .filter { !it.isArchived && !it.isTrashed }
+        val scheduled = allActive.filter { HabitStatsEngine.isScheduledDay(it, today) }
+        val logsByHabit = app.container.db.habitDao().getAllLogsOnce().groupBy { it.habitId }
+        val freezesByHabit = app.container.db.habitDao().getAllFreezesOnce().groupBy { it.habitId }
+
+        val evaluated = scheduled
+            .map { h ->
+                h to HabitStatsEngine.computeStats(h, logsByHabit[h.id].orEmpty(), freezesByHabit[h.id].orEmpty(), today)
+            }
+            .sortedWith(
+                // Unchecked first so actionable habits always float to the top!
+                compareBy(
+                    { (_, st) ->
+                        when {
+                            !st.isTodayChecked && !st.isTodayFrozen -> 0
+                            st.isTodayFrozen -> 1
+                            else -> 2
+                        }
+                    },
+                    { (h, _) -> if (h.isPinned) 0 else 1 },
+                    { (h, _) -> h.sortOrder },
+                    { (h, _) -> h.id }
+                )
+            )
+
+        val checkedCount = evaluated.count { it.second.isTodayChecked }
+        val filtered = if (pendingOnly) {
+            evaluated.filter { !it.second.isTodayChecked && !it.second.isTodayFrozen }
+        } else {
+            evaluated
+        }
+        val cap = resolveCap(pref.widgetDisplayCount)
+        val visible = if (cap != null) filtered.take(cap) else filtered
+
+        val rows = visible.map { (h, st) ->
+            val mark = when {
+                st.isTodayFrozen -> "❄"
+                st.isTodayChecked -> "✓"
+                else -> "☐"
+            }
+            val markColor = when {
+                st.isTodayFrozen -> palette.accentText
+                st.isTodayChecked -> palette.secondaryAccent
+                else -> palette.primaryText
+            }
+            val meta = when {
+                h.isNumeric -> "${st.todayValue}/${h.targetValue}${h.unit}"
+                st.currentStreak > 0 -> "🔥${st.currentStreak}天"
+                else -> null
+            }
+            val bodyBase = "${h.icon} ${h.name}"
+            val body: CharSequence = if (h.isPinned) {
+                WidgetThemeResolver.buildPinnedText("", "[置顶] ", bodyBase, palette.pinnedText)
+            } else {
+                bodyBase
+            }
+            WidgetListRowModel(
+                stableId = h.id,
+                actionGlyph = mark,
+                actionColor = markColor,
+                actionIntent = actionFillIn(WidgetActionReceiver.ACTION_CHECKIN_HABIT, h.id),
+                bodyText = body,
+                bodyColor = if (st.isTodayChecked) palette.mutedText else palette.primaryText,
+                bodyIntent = openRouteFillIn(DeepLinkRouter.ROUTE_HABIT_DETAIL, h.id),
+                metaText = meta,
+                metaColor = if (st.isTodayChecked) palette.secondaryAccent else palette.secondaryText
+            )
+        }
+        val hint = when {
+            allActive.isNotEmpty() && scheduled.isEmpty() -> "今天是习惯休息日 🌿"
+            pendingOnly && evaluated.isNotEmpty() && rows.isEmpty() -> "今日习惯已全部打卡 🎉"
+            else -> null
+        }
+        return Triple(
+            WidgetListSnapshot(
+                totalCount = evaluated.size,
+                shownCount = rows.size,
+                subtitleHint = hint,
+                rows = rows,
+                filteredTotalCount = filtered.size
+            ),
+            checkedCount,
+            allActive.size
+        )
+    }
+
+    suspend fun loadTodayCourses(
+        app: ShichengApp,
+        pref: AppPreferences,
+        palette: WidgetPalette
+    ): Pair<Int, WidgetListSnapshot> {
+        val today = DateTimeUtil.today()
+        val courses = app.container.db.utilityDao().getAllCoursesOnce().filter { !it.isTrashed }
+        val periodMap = CourseScheduleEngine.resolvePeriodMap(app.container.db.utilityDao().getPeriodTimesOnce())
+        val (week, todayCourses) = CourseScheduleEngine.coursesForDate(courses, pref.semesterStartDateIso, today)
+
+        val cal = Calendar.getInstance()
+        val nowMin = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+
+        // Identify the first upcoming course for "下节" highlight
+        var nextUpcomingId: Long? = null
+        todayCourses.forEach { c ->
+            if (nextUpcomingId == null) {
+                val startHm = periodMap[c.startPeriod]?.startHm?.let { TimeHm.parse(it) }
+                if (startHm != null && nowMin < startHm.hour * 60 + startHm.minute) {
+                    nextUpcomingId = c.id
+                }
+            }
+        }
+
+        val cap = resolveCap(pref.widgetDisplayCount)
+        val visible = if (cap != null) todayCourses.take(cap) else todayCourses
+        val openCourses = openRouteFillIn(DeepLinkRouter.ROUTE_COURSES)
+
+        val rows = visible.map { c ->
+            val startStr = periodMap[c.startPeriod]?.startHm.orEmpty()
+            val endStr = periodMap[c.endPeriod]?.endHm.orEmpty()
+            val startHm = TimeHm.parse(startStr)
+            val endHm = TimeHm.parse(endStr)
+            val startMin = startHm?.let { it.hour * 60 + it.minute }
+            val endMin = endHm?.let { it.hour * 60 + it.minute }
+
+            val isOngoing = startMin != null && endMin != null && nowMin in startMin..endMin
+            val isDone = endMin != null && nowMin > endMin
+            val isNext = !isOngoing && !isDone && c.id == nextUpcomingId
+
+            val glyph = "${c.startPeriod}-${c.endPeriod}"
+            val glyphColor = when {
+                isOngoing -> palette.accentText
+                isNext -> palette.secondaryAccent
+                isDone -> palette.mutedText
+                else -> palette.secondaryText
+            }
+            val loc = if (c.location.isNotBlank()) " · ${c.location}" else ""
+            val rawBody = "${c.name}$loc"
+            val body: CharSequence = if (isOngoing) {
+                SpannableString(rawBody).apply {
+                    setSpan(StyleSpan(Typeface.BOLD), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+            } else {
+                rawBody
+            }
+            val bodyColor = when {
+                isOngoing -> palette.accentText
+                isDone -> palette.mutedText
+                else -> palette.primaryText
+            }
+            val meta = when {
+                isOngoing -> "上课中"
+                isNext -> "下节 $startStr"
+                isDone -> "已下课"
+                else -> startStr
+            }
+            val metaColor = when {
+                isOngoing -> palette.accentText
+                isNext -> palette.secondaryAccent
+                isDone -> palette.mutedText
+                else -> palette.secondaryText
+            }
+
+            WidgetListRowModel(
+                stableId = c.id,
+                actionGlyph = glyph,
+                actionColor = glyphColor,
+                actionIntent = openCourses,
+                bodyText = body,
+                bodyColor = bodyColor,
+                bodyIntent = openCourses,
+                metaText = meta,
+                metaColor = metaColor
+            )
+        }
+
+        // Friendly tomorrow preview when today has no courses
+        val emptyHint = if (todayCourses.isEmpty()) {
+            val tomorrow = today.plusDays(1)
+            val (_, tomorrowCourses) = CourseScheduleEngine.coursesForDate(courses, pref.semesterStartDateIso, tomorrow)
+            val first = tomorrowCourses.firstOrNull()
+            if (first != null) {
+                val firstTime = periodMap[first.startPeriod]?.startHm?.takeIf { it.isNotBlank() }?.let { " $it" }.orEmpty()
+                "今天没有课 🎉\n明天第${first.startPeriod}节$firstTime 起共 ${tomorrowCourses.size} 节（${first.name}）"
+            } else {
+                "今天没有课 🎉\n明天也无排课，自由安排"
+            }
+        } else null
+
+        return week to WidgetListSnapshot(
+            totalCount = todayCourses.size,
+            shownCount = rows.size,
+            subtitleHint = emptyHint,
+            rows = rows
+        )
+    }
+}
+
+class ShichengWidgetListService : RemoteViewsService() {
+    override fun onGetViewFactory(intent: Intent): RemoteViewsFactory {
+        val type = intent.getIntExtra(EXTRA_WIDGET_TYPE, TYPE_TASKS)
+        val appWidgetId = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+        return ShichengWidgetListFactory(applicationContext, type, appWidgetId)
+    }
+
+    companion object {
+        const val EXTRA_WIDGET_TYPE = "shicheng_widget_list_type"
+        const val TYPE_TASKS = 1
+        const val TYPE_AGENDA = 2
+        const val TYPE_HABITS = 3
+        const val TYPE_COURSES = 4
+    }
+}
+
+private class ShichengWidgetListFactory(
+    private val context: Context,
+    private val widgetType: Int,
+    private val appWidgetId: Int
+) : RemoteViewsService.RemoteViewsFactory {
+
+    private var rows: List<WidgetListRowModel> = emptyList()
+    private var isNarrow: Boolean = false
+
+    override fun onCreate() = Unit
+
+    override fun onDataSetChanged() {
+        val app = context.applicationContext as? ShichengApp ?: return
+        val mgr = AppWidgetManager.getInstance(context)
+        isNarrow = WidgetThemeResolver.resolveSize(mgr, appWidgetId).isNarrow
+        runBlocking {
+            val pref = app.container.prefs.getSnapshot()
+            val palette = WidgetThemeResolver.resolvePalette(context, pref.widgetThemeMode, pref.themeStyle, pref.widgetBgOpacity)
+            rows = when (widgetType) {
+                ShichengWidgetListService.TYPE_TASKS -> {
+                    val scope = WidgetInstanceStore.getTaskScopeOverride(context, appWidgetId) ?: pref.widgetTaskScope
+                    WidgetListQueries.loadTodayTasks(app, pref, palette, scope).rows
+                }
+                ShichengWidgetListService.TYPE_AGENDA -> {
+                    val dayOffset = WidgetInstanceStore.getAgendaDayOffset(context, appWidgetId)
+                    WidgetListQueries.loadTodayAgenda(app, pref, palette, dayOffset).rows
+                }
+                ShichengWidgetListService.TYPE_HABITS -> {
+                    val pendingOnly = WidgetInstanceStore.isHabitPendingOnly(context, appWidgetId)
+                    WidgetListQueries.loadTodayHabits(app, pref, palette, pendingOnly).first.rows
+                }
+                ShichengWidgetListService.TYPE_COURSES -> {
+                    WidgetListQueries.loadTodayCourses(app, pref, palette).second.rows
+                }
+                else -> emptyList()
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        rows = emptyList()
+    }
+
+    override fun getCount(): Int = rows.size
+
+    override fun getViewAt(position: Int): RemoteViews {
+        val item = rows.getOrNull(position) ?: return RemoteViews(context.packageName, R.layout.widget_list_row_item)
+        val rv = RemoteViews(context.packageName, R.layout.widget_list_row_item)
+        rv.setTextViewText(R.id.widget_row_action, item.actionGlyph)
+        rv.setTextColor(R.id.widget_row_action, item.actionColor)
+        rv.setTextViewTextSize(R.id.widget_row_action, TypedValue.COMPLEX_UNIT_SP, if (isNarrow) 13f else 14.5f)
+        rv.setOnClickFillInIntent(R.id.widget_row_action, item.actionIntent)
+
+        rv.setTextViewText(R.id.widget_row_body, item.bodyText)
+        rv.setTextColor(R.id.widget_row_body, item.bodyColor)
+        rv.setTextViewTextSize(R.id.widget_row_body, TypedValue.COMPLEX_UNIT_SP, if (isNarrow) 12f else 13f)
+        rv.setOnClickFillInIntent(R.id.widget_row_body, item.bodyIntent)
+
+        if (!item.metaText.isNullOrBlank()) {
+            rv.setViewVisibility(R.id.widget_row_meta, View.VISIBLE)
+            rv.setTextViewText(R.id.widget_row_meta, item.metaText)
+            rv.setTextColor(R.id.widget_row_meta, item.metaColor)
+            rv.setTextViewTextSize(R.id.widget_row_meta, TypedValue.COMPLEX_UNIT_SP, if (isNarrow) 10f else 11f)
+            rv.setOnClickFillInIntent(R.id.widget_row_meta, item.bodyIntent)
+        } else {
+            rv.setViewVisibility(R.id.widget_row_meta, View.GONE)
+        }
+        return rv
+    }
+
+    override fun getLoadingView(): RemoteViews? = null
+    override fun getViewTypeCount(): Int = 1
+    override fun getItemId(position: Int): Long = rows.getOrNull(position)?.stableId ?: position.toLong()
+    override fun hasStableIds(): Boolean = true
+}

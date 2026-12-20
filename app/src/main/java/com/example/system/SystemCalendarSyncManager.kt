@@ -1,0 +1,324 @@
+package com.example.system
+
+import android.Manifest
+import android.content.ContentUris
+import android.content.ContentValues
+import android.content.Context
+import android.content.pm.PackageManager
+import android.provider.CalendarContract
+import androidx.core.content.ContextCompat
+import com.example.core.DateTimeUtil
+import com.example.core.DateYmd
+import com.example.data.local.CalendarEventEntity
+import com.example.data.local.NotificationCategory
+import com.example.data.local.NotificationRecordEntity
+import com.example.data.local.PreferencesRepository
+import com.example.data.local.ShichengDatabase
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.Calendar
+import java.util.TimeZone
+
+data class SystemCalendarSyncResult(
+    val importedOrUpdated: Int,
+    val writtenBack: Int,
+    val writeBackError: String? = null
+)
+
+/**
+ * F-17 System Calendar Import & Optional Two-Way Write-back (Local-First conflict resolution).
+ */
+class SystemCalendarSyncManager(
+    private val context: Context,
+    private val db: ShichengDatabase,
+    private val prefs: PreferencesRepository,
+    private val onDataMutated: () -> Unit = {}
+) {
+    fun hasReadPermission(): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
+
+    fun hasWritePermission(): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED
+
+    suspend fun syncNow(): Result<SystemCalendarSyncResult> = withContext(Dispatchers.IO) {
+        if (!hasReadPermission()) {
+            return@withContext Result.failure(
+                SecurityException("未授予日历权限：请先授权（OriginOS 等机型可能需在系统设置中手动开启）")
+            )
+        }
+        val calDao = db.calendarDao()
+        var importedOrUpdated = 0
+        try {
+            val projection = arrayOf(
+                CalendarContract.Events._ID,
+                CalendarContract.Events.CALENDAR_ID,
+                CalendarContract.Events.TITLE,
+                CalendarContract.Events.DESCRIPTION,
+                CalendarContract.Events.EVENT_LOCATION,
+                CalendarContract.Events.DTSTART,
+                CalendarContract.Events.DTEND,
+                CalendarContract.Events.DURATION,
+                CalendarContract.Events.ALL_DAY,
+                CalendarContract.Events.RRULE,
+                CalendarContract.Events.DELETED
+            )
+            context.contentResolver.query(
+                CalendarContract.Events.CONTENT_URI,
+                projection,
+                "${CalendarContract.Events.DELETED} != 1",
+                null,
+                "${CalendarContract.Events.DTSTART} ASC"
+            )?.use { cursor ->
+                val idxId = cursor.getColumnIndex(CalendarContract.Events._ID)
+                val idxCalId = cursor.getColumnIndex(CalendarContract.Events.CALENDAR_ID)
+                val idxTitle = cursor.getColumnIndex(CalendarContract.Events.TITLE)
+                val idxDesc = cursor.getColumnIndex(CalendarContract.Events.DESCRIPTION)
+                val idxLoc = cursor.getColumnIndex(CalendarContract.Events.EVENT_LOCATION)
+                val idxStart = cursor.getColumnIndex(CalendarContract.Events.DTSTART)
+                val idxEnd = cursor.getColumnIndex(CalendarContract.Events.DTEND)
+                val idxDuration = cursor.getColumnIndex(CalendarContract.Events.DURATION)
+                val idxAllDay = cursor.getColumnIndex(CalendarContract.Events.ALL_DAY)
+                val idxRrule = cursor.getColumnIndex(CalendarContract.Events.RRULE)
+
+                val now = System.currentTimeMillis()
+                while (cursor.moveToNext()) {
+                    val sysId = cursor.getLong(idxId)
+                    val sysCalId = cursor.getLong(idxCalId)
+                    val title = cursor.getString(idxTitle)?.takeIf { it.isNotBlank() } ?: "(无标题)"
+                    val desc = cursor.getString(idxDesc).orEmpty()
+                    val loc = cursor.getString(idxLoc).orEmpty()
+                    val rawStartMs = cursor.getLong(idxStart)
+                    if (rawStartMs <= 0L) continue
+                    val rawEndMs = if (idxEnd >= 0 && !cursor.isNull(idxEnd)) cursor.getLong(idxEnd) else 0L
+                    val durationStr = if (idxDuration >= 0 && !cursor.isNull(idxDuration)) cursor.getString(idxDuration) else null
+                    val allDay = cursor.getInt(idxAllDay) == 1
+                    val rrule = cursor.getString(idxRrule)?.takeIf { it.isNotBlank() }
+
+                    val (startMs, endMs) = resolveImportedBounds(
+                        rawStartMs = rawStartMs,
+                        rawEndMs = rawEndMs,
+                        durationStr = durationStr,
+                        isAllDay = allDay
+                    )
+
+                    val existing = calDao.getEventBySystemId(sysId)
+                    if (existing == null) {
+                        calDao.insertEvent(
+                            CalendarEventEntity(
+                                title = title,
+                                startTime = startMs,
+                                endTime = endMs,
+                                isAllDay = allDay,
+                                location = loc,
+                                notes = desc,
+                                recurrenceRule = rrule,
+                                systemEventId = sysId,
+                                systemCalendarId = sysCalId,
+                                lastSyncedAt = now,
+                                createdAt = now,
+                                updatedAt = now
+                            )
+                        )
+                        importedOrUpdated++
+                    } else if (!existing.isTrashed && existing.updatedAt <= existing.lastSyncedAt) {
+                        // Local-first: only overwrite if active and not modified locally since last sync
+                        calDao.updateEvent(
+                            existing.copy(
+                                title = title,
+                                startTime = startMs,
+                                endTime = endMs,
+                                isAllDay = allDay,
+                                location = loc,
+                                notes = desc,
+                                recurrenceRule = rrule,
+                                lastSyncedAt = now,
+                                updatedAt = now
+                            )
+                        )
+                        importedOrUpdated++
+                    }
+                }
+            }
+
+            // Optional two-way write-back for linked locally-modified events
+            val pref = prefs.getSnapshot()
+            var writtenBack = 0
+            var writeErr: String? = null
+            if (pref.systemCalendarTwoWaySync) {
+                if (!hasWritePermission()) {
+                    writeErr = "未授予日历写入权限"
+                } else {
+                    val allEvents = calDao.getAllEventsOnce()
+                    val linkedModified = allEvents.filter {
+                        !it.isTrashed &&
+                            !com.example.core.TimeboxEventUtil.isTaskTimeboxEvent(it) &&
+                            it.systemEventId != null &&
+                            it.updatedAt > it.lastSyncedAt
+                    }
+                    val now = System.currentTimeMillis()
+                    linkedModified.forEach { ev ->
+                        val ok = writeBackSingleEvent(ev)
+                        if (ok) {
+                            calDao.updateEvent(ev.copy(lastSyncedAt = now))
+                            writtenBack++
+                        }
+                    }
+                }
+            }
+            if (importedOrUpdated > 0 || writtenBack > 0) {
+                onDataMutated()
+            }
+            Result.success(SystemCalendarSyncResult(importedOrUpdated, writtenBack, writeErr))
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    suspend fun writeBackIfEnabled(event: CalendarEventEntity) = withContext(Dispatchers.IO) {
+        val pref = prefs.getSnapshot()
+        val latest = if (event.id > 0L) db.calendarDao().getEventById(event.id) ?: event else event
+        if (!pref.systemCalendarTwoWaySync || latest.isTrashed || latest.systemEventId == null || com.example.core.TimeboxEventUtil.isTaskTimeboxEvent(latest)) return@withContext
+        if (!hasWritePermission()) return@withContext
+        val ok = writeBackSingleEvent(latest)
+        if (ok) {
+            val syncedAt = maxOf(System.currentTimeMillis(), latest.updatedAt)
+            db.calendarDao().updateEvent(latest.copy(lastSyncedAt = syncedAt))
+        } else {
+            db.utilityDao().insertNotification(
+                NotificationRecordEntity(
+                    category = NotificationCategory.SYSTEM,
+                    title = "系统日历回写失败",
+                    body = "日程「${latest.title}」未能回写到系统日历，请检查日历权限。"
+                )
+            )
+        }
+    }
+
+    private fun writeBackSingleEvent(ev: CalendarEventEntity): Boolean {
+        val sysId = ev.systemEventId ?: return false
+        return try {
+            val solarRule = ev.recurrenceRule?.takeIf { it.isNotBlank() && !it.startsWith("LUNAR:") }
+            val values = ContentValues().apply {
+                put(CalendarContract.Events.TITLE, ev.title)
+                put(CalendarContract.Events.DESCRIPTION, ev.notes)
+                put(CalendarContract.Events.EVENT_LOCATION, ev.location)
+                if (ev.isAllDay) {
+                    val startDate = DateTimeUtil.fromMillis(ev.startTime)
+                    val endDate = DateTimeUtil.fromMillis(ev.endTime).let { if (it < startDate) startDate else it }
+                    val spanDays = (DateTimeUtil.daysBetween(startDate, endDate) + 1).coerceAtLeast(1)
+                    put(CalendarContract.Events.DTSTART, dateYmdToUtcMidnightMillis(startDate))
+                    put(CalendarContract.Events.ALL_DAY, 1)
+                    put(CalendarContract.Events.EVENT_TIMEZONE, "UTC")
+                    if (solarRule != null) {
+                        put(CalendarContract.Events.RRULE, solarRule)
+                        put(CalendarContract.Events.DURATION, "P${spanDays}D")
+                        putNull(CalendarContract.Events.DTEND)
+                    } else {
+                        putNull(CalendarContract.Events.RRULE)
+                        putNull(CalendarContract.Events.DURATION)
+                        put(CalendarContract.Events.DTEND, dateYmdToUtcMidnightMillis(endDate.plusDays(1)))
+                    }
+                } else {
+                    val safeEnd = ev.endTime.coerceAtLeast(ev.startTime)
+                    put(CalendarContract.Events.DTSTART, ev.startTime)
+                    put(CalendarContract.Events.ALL_DAY, 0)
+                    put(CalendarContract.Events.EVENT_TIMEZONE, TimeZone.getDefault().id)
+                    if (solarRule != null) {
+                        val durSecs = ((safeEnd - ev.startTime) / 1000L).coerceAtLeast(60L)
+                        put(CalendarContract.Events.RRULE, solarRule)
+                        put(CalendarContract.Events.DURATION, "PT${durSecs}S")
+                        putNull(CalendarContract.Events.DTEND)
+                    } else {
+                        putNull(CalendarContract.Events.RRULE)
+                        putNull(CalendarContract.Events.DURATION)
+                        put(CalendarContract.Events.DTEND, safeEnd)
+                    }
+                }
+            }
+            val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, sysId)
+            context.contentResolver.update(uri, values, null, null) > 0
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    companion object {
+        private val ISO_DURATION_REGEX = Regex(
+            """^[+-]?P(?:(\d+)W)?(?:(\d+)D)?(?:T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$""",
+            RegexOption.IGNORE_CASE
+        )
+
+        /**
+         * Parses RFC 2445 / ISO-8601 duration strings used by Android CalendarProvider
+         * (e.g. "P3600S", "PT1H30M", "P1D", "P1W") into milliseconds.
+         */
+        internal fun parseIsoDurationMillis(raw: String?): Long? {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty() || trimmed.equals("P", ignoreCase = true) || trimmed.equals("PT", ignoreCase = true)) {
+                return null
+            }
+            val match = ISO_DURATION_REGEX.matchEntire(trimmed) ?: return null
+            val weeks = match.groupValues[1].toLongOrNull() ?: 0L
+            val days = match.groupValues[2].toLongOrNull() ?: 0L
+            val hours = match.groupValues[3].toLongOrNull() ?: 0L
+            val mins = match.groupValues[4].toLongOrNull() ?: 0L
+            val secs = match.groupValues[5].toLongOrNull() ?: 0L
+            val totalMs = (weeks * 7L + days) * 86_400_000L +
+                hours * 3_600_000L +
+                mins * 60_000L +
+                secs * 1_000L
+            return totalMs.takeIf { it > 0L }
+        }
+
+        internal fun utcMillisToDateYmd(utcMillis: Long): DateYmd {
+            val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                timeInMillis = utcMillis
+            }
+            return DateYmd(
+                year = cal.get(Calendar.YEAR),
+                month = cal.get(Calendar.MONTH) + 1,
+                day = cal.get(Calendar.DAY_OF_MONTH)
+            )
+        }
+
+        internal fun dateYmdToUtcMidnightMillis(date: DateYmd): Long {
+            return Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                clear()
+                set(date.year, date.month - 1, date.day, 0, 0, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+        }
+
+        /**
+         * Resolves CalendarContract raw DTSTART/DTEND/DURATION into local CalendarEventEntity bounds:
+         * - All-day events are converted from UTC midnight (with exclusive DTEND) to local inclusive start/end of day.
+         * - Timed events fall back to RFC 2445 DURATION when DTEND is omitted (standard for recurring system events).
+         */
+        internal fun resolveImportedBounds(
+            rawStartMs: Long,
+            rawEndMs: Long,
+            durationStr: String?,
+            isAllDay: Boolean
+        ): Pair<Long, Long> {
+            val parsedDurationMs = parseIsoDurationMillis(durationStr)
+            if (isAllDay) {
+                val startDate = utcMillisToDateYmd(rawStartMs)
+                val exclusiveEndUtcMs = when {
+                    rawEndMs > rawStartMs -> rawEndMs
+                    parsedDurationMs != null -> rawStartMs + parsedDurationMs
+                    else -> rawStartMs + 86_400_000L
+                }
+                val endDateInclusive = utcMillisToDateYmd(exclusiveEndUtcMs - 1L).let {
+                    if (it < startDate) startDate else it
+                }
+                return startDate.toStartOfDayMillis() to endDateInclusive.toEndOfDayMillis()
+            }
+            val endMs = when {
+                rawEndMs >= rawStartMs && rawEndMs > 0L -> rawEndMs
+                parsedDurationMs != null -> rawStartMs + parsedDurationMs
+                else -> rawStartMs
+            }
+            return rawStartMs to endMs
+        }
+    }
+}

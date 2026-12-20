@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="96dp"
+    android:height="96dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Base Porcelain Circle (Brand Deep Cobalt) -->
+    <path
+        android:fillColor="#1E4ED8"
+        android:pathData="M24,2A22,22 0,1 0,46 24A22,22 0,0 0,24 2z" />
+    <!-- Subtle Top Glaze Sheen -->
+    <path
+        android:fillColor="#24FFFFFF"
+        android:pathData="M24,2A22,22 0,0 1,44.2 15.2c-6,-3.2 -13.5,-4.4 -21.2,-3.2C14.8,13.2 8.2,16.8 3.6,21.8A22,22 0,0 1,24 2z" />
+    <!-- Crisp Hairline Rim -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M24,3A21,21 0,1 0,45 24A21,21 0,0 0,24 3z"
+        android:strokeWidth="1"
+        android:strokeColor="#33FFFFFF" />
+    <!-- Bold Rounded Plus -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M24,13.5a2.1,2.1 0,0 1,2.1 2.1v6.3h6.3a2.1,2.1 0,0 1,0 4.2h-6.3v6.3a2.1,2.1 0,0 1,-4.2 0v-6.3h-6.3a2.1,2.1 0,0 1,0 -4.2h6.3v-6.3A2.1,2.1 0,0 1,24 13.5z" />
+    <!-- Warm Gold Spark -->
+    <path
+        android:fillColor="#F3C677"
+        android:pathData="M34.5,11.5a1.9,1.9 0,1 0,0 3.8a1.9,1.9 0,1 0,0 -3.8z" />
+</vector>

@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="96dp"
+    android:height="96dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Base Porcelain Circle (Brand Vermilion) -->
+    <path
+        android:fillColor="#D93838"
+        android:pathData="M24,2A22,22 0,1 0,46 24A22,22 0,0 0,24 2z" />
+    <path
+        android:fillColor="#24FFFFFF"
+        android:pathData="M24,2A22,22 0,0 1,44.2 15.2c-6,-3.2 -13.5,-4.4 -21.2,-3.2C14.8,13.2 8.2,16.8 3.6,21.8A22,22 0,0 1,24 2z" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M24,3A21,21 0,1 0,45 24A21,21 0,0 0,24 3z"
+        android:strokeWidth="1"
+        android:strokeColor="#33FFFFFF" />
+    <!-- Top Crown -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M20.2,11h7.6a1.4,1.4 0,0 1,0 2.8h-7.6a1.4,1.4 0,0 1,0 -2.8z" />
+    <!-- Active Focus Quadrant -->
+    <path
+        android:fillColor="#66FECACA"
+        android:pathData="M24,18.4A7.1,7.1 0,0 1,31.1 25.5H24V18.4z" />
+    <!-- Outer Dial -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M24,15.5A10,10 0,1 0,34 25.5A10,10 0,0 0,24 15.5zM24,32.7A7.2,7.2 0,1 1,31.2 25.5A7.2,7.2 0,0 1,24 32.7z" />
+    <!-- Clock Hands -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M24,20.8V25.5L27.5,27.6"
+        android:strokeWidth="2.5"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="96dp"
+    android:height="96dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Base Porcelain Squircle (Brand Deep Cobalt) -->
+    <path
+        android:fillColor="#1E4ED8"
+        android:pathData="M13,2h22a11,11 0,0 1,11 11v22a11,11 0,0 1,-11 11H13A11,11 0,0 1,2 35V13A11,11 0,0 1,13 2z" />
+    <path
+        android:fillColor="#22FFFFFF"
+        android:pathData="M13,2h22a11,11 0,0 1,11 11v4c-8,-5 -18,-6 -30,-3C10,15.5 5,18.5 2,21V13A11,11 0,0 1,13 2z" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M13,3h22a10,10 0,0 1,10 10v22a10,10 0,0 1,-10 10H13A10,10 0,0 1,3 35V13A10,10 0,0 1,13 3z"
+        android:strokeWidth="1"
+        android:strokeColor="#33FFFFFF" />
+    <!-- Translucent Center Medallion -->
+    <path
+        android:fillColor="#26FFFFFF"
+        android:pathData="M24,10A14,14 0,1 0,38 24A14,14 0,0 0,24 10z" />
+    <!-- Crisp Rounded Plus -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M24,14.5a2.1,2.1 0,0 1,2.1 2.1v5.3h5.3a2.1,2.1 0,0 1,0 4.2h-5.3v5.3a2.1,2.1 0,0 1,-4.2 0v-5.3h-5.3a2.1,2.1 0,0 1,0 -4.2h5.3v-5.3A2.1,2.1 0,0 1,24 14.5z" />
+    <!-- Luminous Gold Spark Accent -->
+    <path
+        android:fillColor="#F3C677"
+        android:pathData="M35.5,11a2,2 0,1 0,0 4a2,2 0,1 0,0 -4z" />
+</vector>

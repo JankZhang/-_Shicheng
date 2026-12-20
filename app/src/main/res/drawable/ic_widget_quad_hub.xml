@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="96dp"
+    android:height="96dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Base Porcelain Squircle (Brand Deep Midnight Cobalt) -->
+    <path
+        android:fillColor="#132D63"
+        android:pathData="M13,2h22a11,11 0,0 1,11 11v22a11,11 0,0 1,-11 11H13A11,11 0,0 1,2 35V13A11,11 0,0 1,13 2z" />
+    <path
+        android:fillColor="#1EFFFFFF"
+        android:pathData="M13,2h22a11,11 0,0 1,11 11v4c-8,-5 -18,-6 -30,-3C10,15.5 5,18.5 2,21V13A11,11 0,0 1,13 2z" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M13,3h22a10,10 0,0 1,10 10v22a10,10 0,0 1,-10 10H13A10,10 0,0 1,3 35V13A10,10 0,0 1,13 3z"
+        android:strokeWidth="1"
+        android:strokeColor="#38FFFFFF" />
+    <!-- Top-Left: Tasks (Luminous Cobalt) -->
+    <path
+        android:fillColor="#7AA2F7"
+        android:pathData="M14.5,11.5h5.5a2.8,2.8 0,0 1,2.8 2.8v5.5a2.8,2.8 0,0 1,-2.8 2.8h-5.5a2.8,2.8 0,0 1,-2.8 -2.8v-5.5a2.8,2.8 0,0 1,2.8 -2.8z" />
+    <!-- Top-Right: Agenda (Luminous Jade) -->
+    <path
+        android:fillColor="#56D4C4"
+        android:pathData="M28,11.5h5.5a2.8,2.8 0,0 1,2.8 2.8v5.5a2.8,2.8 0,0 1,-2.8 2.8H28a2.8,2.8 0,0 1,-2.8 -2.8v-5.5a2.8,2.8 0,0 1,2.8 -2.8z" />
+    <!-- Bottom-Left: Habits (Hero Warm Gold) -->
+    <path
+        android:fillColor="#F3C677"
+        android:pathData="M14.5,25.4h5.5a2.8,2.8 0,0 1,2.8 2.8v5.5a2.8,2.8 0,0 1,-2.8 2.8h-5.5a2.8,2.8 0,0 1,-2.8 -2.8v-5.5a2.8,2.8 0,0 1,2.8 -2.8z" />
+    <!-- Bottom-Right: Focus (Soft Coral Vermilion) -->
+    <path
+        android:fillColor="#FF7B7B"
+        android:pathData="M28,25.4h5.5a2.8,2.8 0,0 1,2.8 2.8v5.5a2.8,2.8 0,0 1,-2.8 2.8H28a2.8,2.8 0,0 1,-2.8 -2.8v-5.5a2.8,2.8 0,0 1,2.8 -2.8z" />
+    <!-- Crisp Porcelain Center Dots inside Tiles -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M17.25,15.6a1.5,1.5 0,1 0,0 3a1.5,1.5 0,1 0,0 -3zM30.75,15.6a1.5,1.5 0,1 0,0 3a1.5,1.5 0,1 0,0 -3zM17.25,29.5a1.5,1.5 0,1 0,0 3a1.5,1.5 0,1 0,0 -3zM30.75,29.5a1.5,1.5 0,1 0,0 3a1.5,1.5 0,1 0,0 -3z" />
+</vector>

@@ -1,0 +1,1135 @@
+package com.example.system
+
+import android.Manifest
+import android.app.AlarmManager
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import com.example.R
+import com.example.ShichengApp
+import com.example.core.*
+import com.example.data.local.*
+import android.os.Handler
+import android.os.Looper
+import android.widget.Toast
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+
+/**
+ * Rolling 30-day / nearest-5 AlarmManager scheduler + exact cancellation registry (Fixes B-01)
+ * + 2-hour WorkManager self-check + Boot/Time rebuild.
+ */
+class ReminderScheduler(
+    private val context: Context,
+    private val db: ShichengDatabase,
+    private val prefs: PreferencesRepository
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val rebuildMutex = Mutex()
+    private var rescheduleJob: kotlinx.coroutines.Job? = null
+
+    fun scheduleDebouncedRebuild() {
+        rescheduleJob?.cancel()
+        rescheduleJob = scope.launch {
+            delay(400)
+            rebuildAllAlarms(logIfRebuilt = false)
+        }
+    }
+
+    fun canScheduleExactAlarms(): Boolean {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return true
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) am.canScheduleExactAlarms() else true
+    }
+
+    fun hasNotificationPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        } else true
+    }
+
+    /**
+     * Fixes B-01: Revokes EVERY scheduled alarm, snooze alarm, AND active status-bar notification
+     * associated with a deleted/completed/archived entity.
+     */
+    fun cancelForSourceAsync(sourceType: String, sourceId: Long) {
+        scope.launch {
+            cancelForSource(sourceType, sourceId)
+        }
+    }
+
+    suspend fun cancelForSource(sourceType: String, sourceId: Long) {
+        val utilDao = db.utilityDao()
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        val records = utilDao.getAlarmsForSource(sourceType, sourceId)
+        records.forEach { rec ->
+            val pi = buildAlarmPendingIntent(
+                requestCode = rec.requestCode,
+                sourceType = rec.sourceType,
+                sourceId = rec.sourceId,
+                channelId = NotificationChannels.TASK,
+                title = "",
+                body = "",
+                route = DeepLinkRouter.ROUTE_TASKS,
+                retryCount = rec.retryCount,
+                createIfMissing = false
+            )
+            if (pi != null) {
+                am?.cancel(pi)
+                pi.cancel()
+            }
+            nm?.cancel(rec.notificationId)
+        }
+        // Also cancel deterministic notification id just in case
+        nm?.cancel(stableNotificationId(sourceType, sourceId))
+        utilDao.deleteAlarmsForSource(sourceType, sourceId)
+        if (sourceType == "habit") {
+            HabitReminderWorkManager.cancelForHabit(context, sourceId)
+        }
+    }
+
+    /**
+     * Cancels ONLY pending 10-minute follow-up retry alarms (retryCount > 0) for a source,
+     * preserving any future scheduled primary reminders (retryCount == 0) on the same item.
+     */
+    fun cancelRetryAlarmsForSourceAsync(
+        sourceType: String,
+        sourceId: Long,
+        cancelNotification: Boolean = false
+    ) {
+        scope.launch {
+            cancelRetryAlarmsForSource(sourceType, sourceId, cancelNotification)
+        }
+    }
+
+    suspend fun cancelRetryAlarmsForSource(
+        sourceType: String,
+        sourceId: Long,
+        cancelNotification: Boolean = false
+    ) {
+        val utilDao = db.utilityDao()
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        val records = if (sourceId > 0L) {
+            utilDao.getAlarmsForSource(sourceType, sourceId).filter { it.retryCount > 0 }
+        } else {
+            utilDao.getAllScheduledAlarms().filter { it.sourceType == sourceType && it.retryCount > 0 }
+        }
+        records.forEach { rec ->
+            val pi = buildAlarmPendingIntent(
+                requestCode = rec.requestCode,
+                sourceType = rec.sourceType,
+                sourceId = rec.sourceId,
+                channelId = NotificationChannels.TASK,
+                title = "",
+                body = "",
+                route = DeepLinkRouter.ROUTE_TASKS,
+                retryCount = rec.retryCount,
+                createIfMissing = false
+            )
+            if (pi != null) {
+                am?.cancel(pi)
+                pi.cancel()
+            }
+            if (cancelNotification) {
+                nm?.cancel(rec.notificationId)
+            }
+            utilDao.deleteScheduledAlarm(rec.requestCode)
+        }
+        if (cancelNotification && sourceId > 0L) {
+            nm?.cancel(stableNotificationId(sourceType, sourceId))
+        }
+    }
+
+    fun cancelAllRetryAlarmsAsync() {
+        scope.launch {
+            cancelAllRetryAlarms()
+        }
+    }
+
+    suspend fun cancelAllRetryAlarms() {
+        val utilDao = db.utilityDao()
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        val records = utilDao.getAllScheduledAlarms().filter { it.retryCount > 0 }
+        records.forEach { rec ->
+            val pi = buildAlarmPendingIntent(
+                requestCode = rec.requestCode,
+                sourceType = rec.sourceType,
+                sourceId = rec.sourceId,
+                channelId = NotificationChannels.TASK,
+                title = "",
+                body = "",
+                route = DeepLinkRouter.ROUTE_TASKS,
+                retryCount = rec.retryCount,
+                createIfMissing = false
+            )
+            if (pi != null) {
+                am?.cancel(pi)
+                pi.cancel()
+            }
+            utilDao.deleteScheduledAlarm(rec.requestCode)
+        }
+    }
+
+    suspend fun syncHabitReminder(habitId: Long): Long? {
+        NotificationChannels.ensureAll(context)
+        return HabitReminderWorkManager.syncHabit(context, db, habitId)
+    }
+
+    suspend fun cancelAllScheduledAlarmsAndWork() = rebuildMutex.withLock {
+        val utilDao = db.utilityDao()
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        val records = utilDao.getAllScheduledAlarms()
+        records.forEach { rec ->
+            val pi = buildAlarmPendingIntent(
+                requestCode = rec.requestCode,
+                sourceType = rec.sourceType,
+                sourceId = rec.sourceId,
+                channelId = NotificationChannels.TASK,
+                title = "",
+                body = "",
+                route = DeepLinkRouter.ROUTE_TASKS,
+                retryCount = rec.retryCount,
+                createIfMissing = false
+            )
+            if (pi != null) {
+                am?.cancel(pi)
+                pi.cancel()
+            }
+            nm?.cancel(rec.notificationId)
+            utilDao.deleteScheduledAlarm(rec.requestCode)
+        }
+        HabitReminderWorkManager.cancelAll(context)
+    }
+
+    suspend fun rebuildAllAlarms(
+        logIfRebuilt: Boolean = false,
+        justFiredSourceType: String? = null,
+        justFiredSourceId: Long = -1L,
+        justFiredTriggerAt: Long = 0L
+    ): Int = rebuildMutex.withLock {
+        NotificationChannels.ensureAll(context)
+        val now = System.currentTimeMillis()
+        val minTrigger = now + 1_000L
+        val windowEnd = now + 30L * 86_400_000L
+        val pref = prefs.getSnapshot()
+        val utilDao = db.utilityDao()
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return@withLock 0
+
+        // Cancel existing non-snooze alarms cleanly
+        val oldAlarms = utilDao.getAllScheduledAlarms()
+        oldAlarms.forEach { rec ->
+            if (rec.retryCount == 0) {
+                val pi = buildAlarmPendingIntent(
+                    requestCode = rec.requestCode,
+                    sourceType = rec.sourceType,
+                    sourceId = rec.sourceId,
+                    channelId = NotificationChannels.TASK,
+                    title = "",
+                    body = "",
+                    route = DeepLinkRouter.ROUTE_TASKS,
+                    retryCount = 0,
+                    createIfMissing = false
+                )
+                if (pi != null) {
+                    am.cancel(pi)
+                    pi.cancel()
+                }
+                utilDao.deleteScheduledAlarm(rec.requestCode)
+            }
+        }
+
+        data class Candidate(
+            val sourceType: String,
+            val sourceId: Long,
+            val triggerAt: Long,
+            val channelId: String,
+            val title: String,
+            val body: String,
+            val route: String
+        )
+
+        val candidates = mutableListOf<Candidate>()
+
+        // 1. Tasks & Subtasks
+        val tasks = db.taskDao().getAllTasksOnce().filter { it.status == TaskStatus.TODO && !it.isNote }
+        val remindersByTask = db.taskDao().getAllRemindersOnce().groupBy { it.taskId }
+        val subtasksByTask = db.taskDao().getAllSubtasksOnce().groupBy { it.taskId }
+
+        tasks.forEach { task ->
+            val rems = remindersByTask[task.id].orEmpty()
+            rems.forEach { r ->
+                val triggers = TaskReminderEngine.computeTriggerTimes(task, r, now, windowEnd)
+                triggers.forEach { trig ->
+                    candidates.add(
+                        Candidate(
+                            sourceType = "task",
+                            sourceId = task.id,
+                            triggerAt = trig,
+                            channelId = NotificationChannels.TASK,
+                            title = if (TaskReminderEngine.isDailyBeforeDue(r)) "每日截止提醒" else "任务提醒",
+                            body = task.title.ifBlank { "(无标题)" },
+                            route = DeepLinkRouter.ROUTE_TASK_EDITOR
+                        )
+                    )
+                }
+            }
+            subtasksByTask[task.id].orEmpty().filter { !it.isDone }.forEach { sub ->
+                val subRems = TaskReminderEngine.decodeRemindersCsv(
+                    csv = sub.remindersCsv,
+                    legacyReminderHm = sub.reminderTimeHm,
+                    taskId = task.id
+                )
+                subRems.forEach { sr ->
+                    val triggers = TaskReminderEngine.computeSubtaskTriggerTimes(
+                        subtask = sub,
+                        parentDueAt = task.dueAt,
+                        reminder = sr,
+                        nowMillis = now,
+                        windowEndMillis = windowEnd,
+                        parentIsAllDay = task.isAllDay
+                    )
+                    triggers.forEach { trig ->
+                        candidates.add(
+                            Candidate(
+                                sourceType = "subtask",
+                                sourceId = sub.id,
+                                triggerAt = trig,
+                                channelId = NotificationChannels.SUBTASK,
+                                title = if (TaskReminderEngine.isDailyBeforeDue(sr)) "子任务每日提醒" else "子任务提醒",
+                                body = sub.title.ifBlank { "(未命名)" },
+                                route = DeepLinkRouter.ROUTE_SUBTASK_EDITOR
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Calendar Events
+        val events = db.calendarDao().getAllEventsOnce().filter { !it.isTrashed }
+        val today = DateTimeUtil.today()
+        val endDate = today.plusDays(30)
+        events.forEach { ev ->
+            val offsets = ev.reminderOffsetsCsv.split(",").mapNotNull { it.trim().toIntOrNull() }
+            if (offsets.isNotEmpty()) {
+                val anchorDate = DateTimeUtil.fromMillis(ev.startTime)
+                val startHm = DateTimeUtil.timeFromMillis(ev.startTime)
+                val maxOffsetDays = ((offsets.maxOrNull()?.coerceAtLeast(0) ?: 0) / 1440 + 1).coerceAtMost(30)
+                val occDates = if (ev.recurrenceRule.isNullOrBlank()) {
+                    listOf(anchorDate)
+                } else {
+                    RecurrenceEngine.expand(
+                        anchorDate = anchorDate,
+                        rawRule = ev.recurrenceRule,
+                        exceptionDates = RecurrenceEngine.parseExceptions(ev.exceptionDatesCsv).toSet(),
+                        windowStart = today,
+                        windowEnd = endDate.plusDays(maxOffsetDays)
+                    )
+                }
+                var scheduledOccs = 0
+                for (d in occDates) {
+                    val baseMs = if (ev.isAllDay) d.toMillisAt(9, 0) else d.toMillisAt(startHm.hour, startHm.minute)
+                    var addedForOcc = false
+                    offsets.forEach { off ->
+                        val trig = baseMs - off * 60_000L
+                        if (trig in minTrigger..windowEnd) {
+                            candidates.add(
+                                Candidate(
+                                    sourceType = "event",
+                                    sourceId = ev.id,
+                                    triggerAt = trig,
+                                    channelId = NotificationChannels.EVENT,
+                                    title = "日程提醒",
+                                    body = ev.title.ifBlank { "(无标题)" },
+                                    route = DeepLinkRouter.ROUTE_EVENT_EDITOR
+                                )
+                            )
+                            addedForOcc = true
+                        }
+                    }
+                    if (addedForOcc) {
+                        scheduledOccs++
+                        if (scheduledOccs >= 5) break
+                    }
+                }
+            }
+            // Custom absolute date-time reminders on event ("yyyy-MM-dd HH:mm")
+            parseCustomDateTimeReminders(ev.customRemindersCsv).forEach { trig ->
+                if (trig in minTrigger..windowEnd) {
+                    candidates.add(
+                        Candidate(
+                            sourceType = "event",
+                            sourceId = ev.id,
+                            triggerAt = trig,
+                            channelId = NotificationChannels.EVENT,
+                            title = "日程提醒",
+                            body = ev.title.ifBlank { "(无标题)" },
+                            route = DeepLinkRouter.ROUTE_EVENT_EDITOR
+                        )
+                    )
+                }
+            }
+        }
+
+        // 3. Habits (scheduled independently via WorkManager for exact per-habit persistence)
+        val habitWorkCount = HabitReminderWorkManager.syncAll(context, db)
+
+        // 4. Countdowns (09:00 on selected days-before offsets: 0, 1, 3, 7)
+        db.utilityDao().getAllCountdownsOnce().filter { !it.isTrashed }.forEach { cd ->
+            val daysOffsets = CountdownEngine.parseReminderDays(cd)
+            if (daysOffsets.isEmpty()) return@forEach
+            val info = CountdownEngine.evaluate(cd, today)
+            daysOffsets.forEach { daysBefore ->
+                val remindDate = info.nextSolarDate.plusDays(-daysBefore)
+                val trig = remindDate.toMillisAt(9, 0)
+                if (trig in minTrigger..windowEnd) {
+                    val bodyText = if (daysBefore == 0) {
+                        "就是今天：${cd.name}"
+                    } else {
+                        "还有 $daysBefore 天：${cd.name}"
+                    }
+                    candidates.add(
+                        Candidate(
+                            sourceType = "countdown",
+                            sourceId = cd.id,
+                            triggerAt = trig,
+                            channelId = NotificationChannels.COUNTDOWN,
+                            title = "倒计时提醒",
+                            body = bodyText,
+                            route = DeepLinkRouter.ROUTE_COUNTDOWN
+                        )
+                    )
+                }
+            }
+        }
+
+        // 5. Courses (only when semester has started)
+        val courses = db.utilityDao().getAllCoursesOnce().filter { !it.isTrashed && it.reminderMinutes >= 0 }
+        if (courses.isNotEmpty()) {
+            val periodMap = CourseScheduleEngine.resolvePeriodMap(db.utilityDao().getPeriodTimesOnce())
+            for (dOff in 0..14) {
+                val d = today.plusDays(dOff)
+                val (_, dayCourses) = CourseScheduleEngine.coursesForDate(courses, pref.semesterStartDateIso, d)
+                dayCourses.forEach { c ->
+                    val startSlot = periodMap[c.startPeriod] ?: return@forEach
+                    val endSlot = periodMap[c.endPeriod] ?: startSlot
+                    val hm = TimeHm.parse(startSlot.startHm) ?: return@forEach
+                    val trig = d.toMillisAt(hm.hour, hm.minute) - c.reminderMinutes * 60_000L
+                    if (trig in minTrigger..windowEnd) {
+                        val loc = if (c.location.isNotBlank()) " · ${c.location}" else ""
+                        val periodLabel = if (c.startPeriod == c.endPeriod) {
+                            "第${c.startPeriod}节"
+                        } else {
+                            "第${c.startPeriod}-${c.endPeriod}节"
+                        }
+                        candidates.add(
+                            Candidate(
+                                sourceType = "course",
+                                sourceId = c.id,
+                                triggerAt = trig,
+                                channelId = NotificationChannels.COURSE,
+                                title = c.name.ifBlank { "课程提醒" },
+                                body = "$periodLabel ${startSlot.startHm}-${endSlot.endHm}$loc",
+                                route = DeepLinkRouter.ROUTE_COURSES
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        // 6. Daily Digest
+        if (pref.dailyDigestEnabled) {
+            val hm = TimeHm.parse(pref.dailyDigestTimeHm)
+            if (hm != null) {
+                var trig = today.toMillisAt(hm.hour, hm.minute)
+                if (trig < minTrigger) trig = today.plusDays(1).toMillisAt(hm.hour, hm.minute)
+                candidates.add(
+                    Candidate(
+                        sourceType = "digest",
+                        sourceId = 1L,
+                        triggerAt = trig,
+                        channelId = NotificationChannels.DAILY_DIGEST,
+                        title = "拾程 · 每日日报",
+                        body = "",
+                        route = DeepLinkRouter.ROUTE_TASKS
+                    )
+                )
+            }
+        }
+
+        // Guard against early-wake OS delivery re-scheduling the exact same trigger that just fired
+        val filteredCandidates = if (justFiredSourceType != null && justFiredTriggerAt > 0L) {
+            candidates.filterNot { cand ->
+                cand.sourceType == justFiredSourceType &&
+                    cand.sourceId == justFiredSourceId &&
+                    cand.triggerAt <= justFiredTriggerAt + 2_000L
+            }
+        } else {
+            candidates
+        }
+
+        // Rolling schedule: nearest 20 non-digest + digest (always kept) for high reliability under Doze
+        val digestList = filteredCandidates.filter { it.sourceType == "digest" }
+        val topUpcoming = filteredCandidates.filter { it.sourceType != "digest" }.sortedBy { it.triggerAt }.take(20)
+        val toSchedule = topUpcoming + digestList
+
+        var scheduledCount = 0
+        val usedPrimaryReqCodes = HashSet<Int>(toSchedule.size * 2)
+        toSchedule.forEachIndexed { idx, cand ->
+            var reqCode = stableRequestCode(cand.sourceType, cand.sourceId, idx)
+            while (!usedPrimaryReqCodes.add(reqCode)) {
+                reqCode = if (reqCode >= 10_019_999) 20_000 else reqCode + 1
+            }
+            val notifId = stableNotificationId(cand.sourceType, cand.sourceId)
+            val pi = buildAlarmPendingIntent(
+                requestCode = reqCode,
+                sourceType = cand.sourceType,
+                sourceId = cand.sourceId,
+                channelId = cand.channelId,
+                title = cand.title,
+                body = cand.body,
+                route = cand.route,
+                retryCount = 0,
+                createIfMissing = true,
+                triggerAtMillis = cand.triggerAt
+            ) ?: return@forEachIndexed
+            setAlarmCompat(am, cand.triggerAt, pi)
+            utilDao.insertScheduledAlarm(
+                ScheduledAlarmEntity(
+                    requestCode = reqCode,
+                    sourceType = cand.sourceType,
+                    sourceId = cand.sourceId,
+                    triggerAtMillis = cand.triggerAt,
+                    notificationId = notifId,
+                    retryCount = 0
+                )
+            )
+            scheduledCount++
+        }
+
+        val totalScheduled = scheduledCount + habitWorkCount
+        if (logIfRebuilt && totalScheduled > 0) {
+            db.utilityDao().insertNotification(
+                NotificationRecordEntity(
+                    category = NotificationCategory.SYSTEM,
+                    title = "提醒计划已重建",
+                    body = "定期自检发现提醒需要同步，已重建 $totalScheduled 条提醒。"
+                )
+            )
+        }
+        return@withLock totalScheduled
+    }
+
+    fun scheduleSnoozeOrRetry(
+        sourceType: String,
+        sourceId: Long,
+        channelId: String,
+        title: String,
+        body: String,
+        route: String,
+        retryCount: Int
+    ) {
+        scope.launch {
+            scheduleSnoozeOrRetrySuspend(
+                sourceType = sourceType,
+                sourceId = sourceId,
+                channelId = channelId,
+                title = title,
+                body = body,
+                route = route,
+                retryCount = retryCount
+            )
+        }
+    }
+
+    suspend fun scheduleSnoozeOrRetrySuspend(
+        sourceType: String,
+        sourceId: Long,
+        channelId: String,
+        title: String,
+        body: String,
+        route: String,
+        retryCount: Int
+    ) {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val triggerAt = System.currentTimeMillis() + 10 * 60_000L
+        val reqCode = stableRequestCode(sourceType, sourceId, 100 + retryCount)
+        val notifId = stableNotificationId(sourceType, sourceId)
+        val pi = buildAlarmPendingIntent(
+            requestCode = reqCode,
+            sourceType = sourceType,
+            sourceId = sourceId,
+            channelId = channelId,
+            title = title,
+            body = body,
+            route = route,
+            retryCount = retryCount,
+            createIfMissing = true
+        ) ?: return
+        setAlarmCompat(am, triggerAt, pi)
+        db.utilityDao().insertScheduledAlarm(
+            ScheduledAlarmEntity(
+                requestCode = reqCode,
+                sourceType = sourceType,
+                sourceId = sourceId,
+                triggerAtMillis = triggerAt,
+                notificationId = notifId,
+                retryCount = retryCount
+            )
+        )
+    }
+
+    private fun setAlarmCompat(am: AlarmManager, triggerAt: Long, pi: PendingIntent) {
+        try {
+            if (canScheduleExactAlarms()) {
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+            } else {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+            }
+        } catch (_: SecurityException) {
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+        }
+    }
+
+    fun buildAlarmPendingIntent(
+        requestCode: Int,
+        sourceType: String,
+        sourceId: Long,
+        channelId: String,
+        title: String,
+        body: String,
+        route: String,
+        retryCount: Int,
+        createIfMissing: Boolean,
+        triggerAtMillis: Long = 0L
+    ): PendingIntent? {
+        val intent = Intent(context, ReminderAlarmReceiver::class.java).apply {
+            action = ReminderAlarmReceiver.ACTION_FIRE
+            putExtra(ReminderAlarmReceiver.EXTRA_SOURCE_TYPE, sourceType)
+            putExtra(ReminderAlarmReceiver.EXTRA_SOURCE_ID, sourceId)
+            putExtra(ReminderAlarmReceiver.EXTRA_CHANNEL_ID, channelId)
+            putExtra(ReminderAlarmReceiver.EXTRA_TITLE, title)
+            putExtra(ReminderAlarmReceiver.EXTRA_BODY, body)
+            putExtra(ReminderAlarmReceiver.EXTRA_ROUTE, route)
+            putExtra(ReminderAlarmReceiver.EXTRA_RETRY_COUNT, retryCount)
+            putExtra(ReminderAlarmReceiver.EXTRA_REQ_CODE, requestCode)
+            if (triggerAtMillis > 0L) {
+                putExtra(ReminderAlarmReceiver.EXTRA_TRIGGER_AT, triggerAtMillis)
+            }
+        }
+        val flags = if (createIfMissing) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        }
+        return PendingIntent.getBroadcast(context, requestCode, intent, flags)
+    }
+
+    fun ensureSelfCheckWorker() {
+        val req = PeriodicWorkRequestBuilder<ReminderSelfCheckWorker>(2, TimeUnit.HOURS).build()
+        WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+            "shicheng_reminder_self_check",
+            ExistingPeriodicWorkPolicy.KEEP,
+            req
+        )
+    }
+
+    companion object {
+        private fun mixHash(sourceType: String, sourceId: Long, salt: Int): Int {
+            var h = sourceType.hashCode()
+            h = h * 31 + (sourceId xor (sourceId ushr 32)).toInt()
+            h = h * 31 + salt
+            h = h xor (h ushr 16)
+            h *= 0x45d9f3b
+            h = h xor (h ushr 16)
+            return h and 0x7fffffff
+        }
+
+        fun stableNotificationId(sourceType: String, sourceId: Long): Int =
+            abs((sourceType.hashCode() * 31 + sourceId.hashCode())) % 800000 + 10000
+
+        /**
+         * Partitioned requestCode bands to prevent collisions:
+         * - Primary reminders (salt < 100): [20_000 .. 10_019_999]
+         * - Snooze / 10-min retry reminders (salt >= 100): [21_000_000 .. 29_899_999], split by retryCount
+         */
+        fun stableRequestCode(sourceType: String, sourceId: Long, salt: Int): Int {
+            return if (salt >= 100) {
+                val retrySlot = (salt - 100).coerceIn(1, 9)
+                20_000_000 + retrySlot * 1_000_000 + (mixHash(sourceType, sourceId, salt) % 900_000)
+            } else {
+                20_000 + (mixHash(sourceType, sourceId, salt) % 10_000_000)
+            }
+        }
+
+        /**
+         * Partitioned requestCode for notification actions (complete/snooze/dismiss/delete),
+         * strictly disjoint from alarm and notification IDs.
+         */
+        fun stableActionRequestCode(sourceType: String, sourceId: Long, actionSlot: Int): Int {
+            val slot = actionSlot.coerceIn(1, 9)
+            return 30_000_000 + slot * 1_000_000 + (mixHash(sourceType, sourceId, slot * 97) % 900_000)
+        }
+
+        /**
+         * Parses comma-separated custom event date-time reminder tokens ("yyyy-MM-dd HH:mm").
+         */
+        fun parseCustomDateTimeTokens(csv: String): List<String> =
+            csv.split(",")
+                .map { it.trim() }
+                .filter { token -> parseSingleDateTimeMillis(token) != null }
+                .distinct()
+                .sorted()
+
+        fun parseCustomDateTimeReminders(csv: String): List<Long> =
+            parseCustomDateTimeTokens(csv).mapNotNull { parseSingleDateTimeMillis(it) }
+
+        fun parseSingleDateTimeMillis(token: String): Long? {
+            val parts = token.trim().split(Regex("""\s+"""))
+            if (parts.size != 2) return null
+            val d = DateYmd.parse(parts[0]) ?: return null
+            val hm = TimeHm.parse(parts[1]) ?: return null
+            return d.toMillisAt(hm.hour, hm.minute)
+        }
+
+        fun formatCustomDateTimeToken(date: DateYmd, hm: TimeHm): String =
+            "${date.toIsoString()} ${hm.toHmString()}"
+    }
+}
+
+class ReminderAlarmReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val app = context.applicationContext as? ShichengApp ?: return
+        val pendingResult = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                when (intent.action) {
+                    ACTION_SNOOZE -> {
+                        val sourceType = intent.getStringExtra(EXTRA_SOURCE_TYPE) ?: return@launch
+                        val sourceId = intent.getLongExtra(EXTRA_SOURCE_ID, -1L)
+                        val channelId = intent.getStringExtra(EXTRA_CHANNEL_ID) ?: NotificationChannels.TASK
+                        val title = intent.getStringExtra(EXTRA_TITLE) ?: "提醒"
+                        val body = intent.getStringExtra(EXTRA_BODY) ?: ""
+                        val route = intent.getStringExtra(EXTRA_ROUTE) ?: DeepLinkRouter.ROUTE_TASKS
+                        // Cancel any pending persistent retry alarm first so snooze never causes duplicate rings
+                        app.container.reminderScheduler.cancelRetryAlarmsForSource(
+                            sourceType = sourceType,
+                            sourceId = sourceId,
+                            cancelNotification = true
+                        )
+                        app.container.reminderScheduler.scheduleSnoozeOrRetrySuspend(
+                            sourceType, sourceId, channelId, title, body, route, retryCount = 1
+                        )
+                    }
+                    ACTION_DISMISS -> {
+                        val sourceType = intent.getStringExtra(EXTRA_SOURCE_TYPE) ?: return@launch
+                        val sourceId = intent.getLongExtra(EXTRA_SOURCE_ID, -1L)
+                        app.container.reminderScheduler.cancelRetryAlarmsForSource(
+                            sourceType = sourceType,
+                            sourceId = sourceId,
+                            cancelNotification = true
+                        )
+                    }
+                    ACTION_TASK_COMPLETE -> {
+                        val taskId = intent.getLongExtra(EXTRA_SOURCE_ID, -1L)
+                        if (taskId > 0L) {
+                            val task = app.container.db.taskDao().getTaskById(taskId)
+                            if (task != null && !task.isNote && task.status == TaskStatus.TODO) {
+                                val lockMsg = app.container.repository.getBlockingPrerequisitesMessage(taskId)
+                                if (lockMsg != null) {
+                                    Handler(Looper.getMainLooper()).post {
+                                        Toast.makeText(context.applicationContext, lockMsg, Toast.LENGTH_SHORT).show()
+                                    }
+                                } else {
+                                    // Cancel current notification & old alarms BEFORE completion so recurring tasks keep their newly scheduled next-cycle alarm
+                                    app.container.reminderScheduler.cancelForSource("task", taskId)
+                                    app.container.repository.toggleTaskCompletion(taskId)
+                                    app.container.widgetUpdateBus.refreshTasksWidgetNow()
+                                    app.container.widgetUpdateBus.refreshAgendaWidgetNow()
+                                    app.container.widgetUpdateBus.refreshQuadHubNow()
+                                }
+                            } else {
+                                app.container.reminderScheduler.cancelForSource("task", taskId)
+                            }
+                        }
+                    }
+                    ACTION_SUBTASK_COMPLETE -> {
+                        val subtaskId = intent.getLongExtra(EXTRA_SOURCE_ID, -1L)
+                        if (subtaskId > 0L) {
+                            val sub = app.container.repository.getSubtaskById(subtaskId)
+                            if (sub != null && !sub.isDone) {
+                                val lockMsg = app.container.repository.getBlockingPrerequisitesMessage(
+                                    FocusGoalFilter.encodeSubtaskFocusId(subtaskId)
+                                )
+                                if (lockMsg != null) {
+                                    Handler(Looper.getMainLooper()).post {
+                                        Toast.makeText(context.applicationContext, lockMsg, Toast.LENGTH_SHORT).show()
+                                    }
+                                } else {
+                                    // Cancel current notification & old alarms BEFORE completion so recurring subtasks keep their newly scheduled next-cycle alarm
+                                    app.container.reminderScheduler.cancelForSource("subtask", subtaskId)
+                                    app.container.repository.updateSubtask(sub.copy(isDone = true))
+                                    app.container.widgetUpdateBus.refreshTasksWidgetNow()
+                                    app.container.widgetUpdateBus.refreshAgendaWidgetNow()
+                                    app.container.widgetUpdateBus.refreshQuadHubNow()
+                                }
+                            } else {
+                                app.container.reminderScheduler.cancelForSource("subtask", subtaskId)
+                            }
+                        }
+                    }
+                    ACTION_HABIT_CHECKIN -> {
+                        val habitId = intent.getLongExtra(EXTRA_SOURCE_ID, -1L)
+                        if (habitId > 0L) {
+                            val pref = app.container.prefs.getSnapshot()
+                            if (pref.habitHapticsEnabled) {
+                                com.example.ui.habits.HabitHaptics.triggerHabitComplete(
+                                    context = context.applicationContext,
+                                    view = null,
+                                    isMilestone = false,
+                                    enabled = true
+                                )
+                            }
+                            app.container.repository.checkInHabit(habitId, DateTimeUtil.today(), forceFull = true, allowResetWhenDone = false)
+                            val notifId = ReminderScheduler.stableNotificationId("habit", habitId)
+                            (context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.cancel(notifId)
+                            app.container.widgetUpdateBus.refreshHabitsWidgetNow()
+                            app.container.widgetUpdateBus.refreshQuadHubNow()
+                            app.container.widgetUpdateBus.refreshTasksWidgetNow()
+                            if (pref.habitHapticsEnabled) {
+                                kotlinx.coroutines.delay(420L)
+                            }
+                        }
+                    }
+                    ACTION_HABIT_SNOOZE -> {
+                        val habitId = intent.getLongExtra(EXTRA_SOURCE_ID, -1L)
+                        if (habitId > 0L) {
+                            val notifId = ReminderScheduler.stableNotificationId("habit", habitId)
+                            (context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.cancel(notifId)
+                            HabitReminderWorkManager.scheduleSnooze(context, habitId, delayMinutes = 10)
+                        }
+                    }
+                    ACTION_FIRE -> handleFire(context, app, intent)
+                }
+            } finally {
+                pendingResult.finish()
+            }
+        }
+    }
+
+    private suspend fun handleFire(context: Context, app: ShichengApp, intent: Intent) {
+        val sourceType = intent.getStringExtra(EXTRA_SOURCE_TYPE) ?: return
+        val sourceId = intent.getLongExtra(EXTRA_SOURCE_ID, -1L)
+        val channelId = intent.getStringExtra(EXTRA_CHANNEL_ID) ?: NotificationChannels.TASK
+        var title = intent.getStringExtra(EXTRA_TITLE) ?: "提醒"
+        var body = intent.getStringExtra(EXTRA_BODY) ?: ""
+        val route = intent.getStringExtra(EXTRA_ROUTE) ?: DeepLinkRouter.ROUTE_TASKS
+        val retryCount = intent.getIntExtra(EXTRA_RETRY_COUNT, 0)
+        val reqCode = intent.getIntExtra(EXTRA_REQ_CODE, 0)
+        val firedTriggerAt = intent.getLongExtra(EXTRA_TRIGGER_AT, 0L)
+
+        val db = app.container.db
+        db.utilityDao().deleteScheduledAlarm(reqCode)
+
+        // Deduplicate exact same primary alarm firing within 90 seconds (guards duplicate OS deliveries)
+        if (retryCount == 0 && firedTriggerAt > 0L) {
+            val nowMs = System.currentTimeMillis()
+            val dedupKey = "$sourceType:$sourceId:$firedTriggerAt"
+            val prevFired = recentPrimaryFires.put(dedupKey, nowMs)
+            recentPrimaryFires.entries.removeIf { nowMs - it.value > 120_000L }
+            if (prevFired != null && nowMs - prevFired < 90_000L) {
+                return
+            }
+        }
+
+        // Validate source is still active and resolve the exact launch target entity ID!
+        var launchEntityId: Long? = sourceId.takeIf { it > 0 }
+        if (sourceType == "digest") {
+            val pref = app.container.prefs.getSnapshot()
+            if (!pref.dailyDigestEnabled) return
+            val today = DateTimeUtil.today()
+            val todayStart = today.toStartOfDayMillis()
+            val todayEnd = today.toEndOfDayMillis()
+            val allTasksRaw = db.taskDao().getAllTasksOnce()
+            val completedRecords = db.taskDao().getAllCompletedTaskRecordsOnce()
+            val nonNotes = allTasksRaw.filter { !it.isNote && it.status != TaskStatus.TRASHED }
+            val dueToday = nonNotes.count { it.status == TaskStatus.TODO && it.dueAt != null && it.dueAt in todayStart..todayEnd }
+            val overdue = nonNotes.count { it.status == TaskStatus.TODO && it.dueAt != null && it.dueAt < todayStart }
+            val doneToday = com.example.core.CompletedTaskLedger.mergeCompletedTasks(allTasksRaw, completedRecords)
+                .count { it.completedAt != null && it.completedAt in todayStart..todayEnd }
+
+            val todayEvents = db.calendarDao().getAllEventsOnce()
+                .filter { !it.isTrashed && !com.example.core.TimeboxEventUtil.isTaskTimeboxEvent(it) }
+                .count { ev ->
+                    RecurrenceEngine.resolveEventOccurrenceOnDate(
+                        startTime = ev.startTime,
+                        endTime = ev.endTime,
+                        isAllDay = ev.isAllDay,
+                        recurrenceRule = ev.recurrenceRule,
+                        exceptionDatesCsv = ev.exceptionDatesCsv,
+                        targetDate = today
+                    ) != null
+                }
+
+            val allHabits = db.habitDao().getAllHabitsOnce().filter { !it.isArchived && !it.isTrashed }
+            val logsByHabit = db.habitDao().getAllLogsOnce().groupBy { it.habitId }
+            val freezesByHabit = db.habitDao().getAllFreezesOnce().groupBy { it.habitId }
+            val pendingHabitsToday = allHabits.count { h ->
+                val scheduledToday = HabitStatsEngine.isScheduledDay(h, today)
+                if (!scheduledToday) false else {
+                    val st = HabitStatsEngine.computeStats(h, logsByHabit[h.id].orEmpty(), freezesByHabit[h.id].orEmpty(), today)
+                    !st.isTodayChecked && !st.isTodaySkipped && !st.isTodayFrozen
+                }
+            }
+
+            val allCourses = db.utilityDao().getAllCoursesOnce().filter { !it.isTrashed }
+            val todayCourses = CourseScheduleEngine.coursesForDate(allCourses, pref.semesterStartDateIso, today).second.size
+
+            val parts = listOfNotNull(
+                if (dueToday > 0) "今日到期 $dueToday 件" else null,
+                if (overdue > 0) "已逾期 $overdue 件" else null,
+                if (todayEvents > 0) "日程 $todayEvents 项" else null,
+                if (pendingHabitsToday > 0) "待打卡习惯 $pendingHabitsToday 项" else null,
+                if (todayCourses > 0) "课程 $todayCourses 节" else null,
+                if (doneToday > 0) "已完成 $doneToday 件" else null
+            )
+            body = if (parts.isEmpty()) {
+                "今天暂无待办与日程安排，保持好节奏"
+            } else {
+                parts.joinToString(" · ")
+            }
+            title = "拾程 · 每日日报"
+        } else {
+            val stillValid = when (sourceType) {
+                "task" -> db.taskDao().getTaskById(sourceId)?.let { it.status == TaskStatus.TODO } == true
+                "subtask" -> {
+                    val allSubs = db.taskDao().getAllSubtasksOnce()
+                    val sub = allSubs.firstOrNull { it.id == sourceId }
+                    if (sub != null) {
+                        launchEntityId = sub.id
+                    }
+                    sub != null && !sub.isDone && db.taskDao().getTaskById(sub.taskId)?.status == TaskStatus.TODO
+                }
+                "event" -> db.calendarDao().getEventById(sourceId)?.let { !it.isTrashed } == true
+                "habit" -> db.habitDao().getHabitById(sourceId)?.let { !it.isArchived && !it.isTrashed } == true
+                "countdown" -> db.utilityDao().getCountdownById(sourceId)?.let {
+                    !it.isTrashed && CountdownEngine.parseReminderDays(it).isNotEmpty()
+                } == true
+                "course" -> db.utilityDao().getCourseById(sourceId)?.let { !it.isTrashed && it.reminderMinutes >= 0 } == true
+                else -> true
+            }
+            if (!stillValid) return
+        }
+
+        val displayBody = if (retryCount > 0) "（第 ${retryCount + 1} 次提醒）$body" else body
+
+        // Log into Notification Center on first fire (including Daily Digest per confirmed rule!)
+        if (retryCount == 0) {
+            app.container.repository.logNotification(
+                category = NotificationCategory.REMINDER,
+                title = title,
+                body = displayBody,
+                route = route,
+                entityId = launchEntityId
+            )
+        }
+
+        val pref = app.container.prefs.getSnapshot()
+
+        // Send Android notification if permission granted
+        if (app.container.reminderScheduler.hasNotificationPermission()) {
+            val notifId = ReminderScheduler.stableNotificationId(sourceType, sourceId)
+            val contentIntent = PendingIntent.getActivity(
+                context,
+                notifId,
+                DeepLinkRouter.createLaunchIntent(context, route, launchEntityId),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val smallIconRes = if (sourceType == "digest") R.drawable.ic_notif_digest else R.drawable.ic_notif_reminder
+            val publicVersion = if (pref.lockScreenHideContent) {
+                NotificationCompat.Builder(context, channelId)
+                    .setSmallIcon(smallIconRes)
+                    .setContentTitle("拾程")
+                    .setContentText("你有一条新提醒，解锁后查看详情")
+                    .build()
+            } else null
+
+            val builder = NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(smallIconRes)
+                .setContentTitle(title)
+                .setContentText(displayBody)
+                .setAutoCancel(true)
+                .setContentIntent(contentIntent)
+                .setPriority(if (sourceType == "digest") NotificationCompat.PRIORITY_DEFAULT else NotificationCompat.PRIORITY_HIGH)
+                .setCategory(if (sourceType == "digest") NotificationCompat.CATEGORY_STATUS else NotificationCompat.CATEGORY_ALARM)
+                .setVisibility(
+                    if (pref.lockScreenHideContent) NotificationCompat.VISIBILITY_PRIVATE
+                    else NotificationCompat.VISIBILITY_PUBLIC
+                )
+            if (publicVersion != null) {
+                builder.setPublicVersion(publicVersion)
+            }
+
+            if (sourceType != "digest") {
+                if (sourceType == "task" || sourceType == "subtask") {
+                    val completeIntent = Intent(context, ReminderAlarmReceiver::class.java).apply {
+                        action = if (sourceType == "task") ACTION_TASK_COMPLETE else ACTION_SUBTASK_COMPLETE
+                        data = Uri.parse("shicheng://reminder-action/$sourceType/$sourceId/complete")
+                        putExtra(EXTRA_SOURCE_TYPE, sourceType)
+                        putExtra(EXTRA_SOURCE_ID, sourceId)
+                    }
+                    val completePi = PendingIntent.getBroadcast(
+                        context,
+                        ReminderScheduler.stableActionRequestCode(sourceType, sourceId, 3),
+                        completeIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                    builder.addAction(0, "标记完成", completePi)
+                }
+                val snoozeIntent = Intent(context, ReminderAlarmReceiver::class.java).apply {
+                    action = ACTION_SNOOZE
+                    data = Uri.parse("shicheng://reminder-action/$sourceType/$sourceId/snooze")
+                    putExtra(EXTRA_SOURCE_TYPE, sourceType)
+                    putExtra(EXTRA_SOURCE_ID, sourceId)
+                    putExtra(EXTRA_CHANNEL_ID, channelId)
+                    putExtra(EXTRA_TITLE, title)
+                    putExtra(EXTRA_BODY, body)
+                    putExtra(EXTRA_ROUTE, route)
+                }
+                val snoozePi = PendingIntent.getBroadcast(
+                    context,
+                    ReminderScheduler.stableActionRequestCode(sourceType, sourceId, 1),
+                    snoozeIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                val dismissIntent = Intent(context, ReminderAlarmReceiver::class.java).apply {
+                    action = ACTION_DISMISS
+                    data = Uri.parse("shicheng://reminder-action/$sourceType/$sourceId/dismiss")
+                    putExtra(EXTRA_SOURCE_TYPE, sourceType)
+                    putExtra(EXTRA_SOURCE_ID, sourceId)
+                }
+                val dismissPi = PendingIntent.getBroadcast(
+                    context,
+                    ReminderScheduler.stableActionRequestCode(sourceType, sourceId, 2),
+                    dismissIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                val deleteIntent = Intent(context, ReminderAlarmReceiver::class.java).apply {
+                    action = ACTION_DISMISS
+                    data = Uri.parse("shicheng://reminder-action/$sourceType/$sourceId/delete")
+                    putExtra(EXTRA_SOURCE_TYPE, sourceType)
+                    putExtra(EXTRA_SOURCE_ID, sourceId)
+                }
+                val deletePi = PendingIntent.getBroadcast(
+                    context,
+                    ReminderScheduler.stableActionRequestCode(sourceType, sourceId, 4),
+                    deleteIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                builder.setDeleteIntent(deletePi)
+                builder.addAction(0, "稍后提醒", snoozePi)
+                builder.addAction(0, "忽略", dismissPi)
+            }
+
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.notify(notifId, builder.build())
+            if (sourceType != "digest" && pref.silentModeForceVibrate) {
+                com.example.ui.habits.HabitHaptics.triggerHabitReminder(context.applicationContext)
+                kotlinx.coroutines.delay(500L)
+            }
+        }
+
+        // Optional persistent follow-up reminder up to 3 total fires (10-minute interval) when enabled
+        if (sourceType != "digest" && pref.reminderPersistentRetryEnabled && retryCount < 2) {
+            app.container.reminderScheduler.scheduleSnoozeOrRetrySuspend(
+                sourceType, sourceId, channelId, title, body, route, retryCount = retryCount + 1
+            )
+        }
+
+        // Roll forward next reminders (excluding the exact trigger that just fired)
+        app.container.reminderScheduler.rebuildAllAlarms(
+            logIfRebuilt = false,
+            justFiredSourceType = if (retryCount == 0) sourceType else null,
+            justFiredSourceId = sourceId,
+            justFiredTriggerAt = if (firedTriggerAt > 0L) firedTriggerAt else System.currentTimeMillis()
+        )
+    }
+
+    companion object {
+        private val recentPrimaryFires = ConcurrentHashMap<String, Long>()
+        const val ACTION_FIRE = "com.example.shicheng.ACTION_REMINDER_FIRE"
+        const val ACTION_SNOOZE = "com.example.shicheng.ACTION_REMINDER_SNOOZE"
+        const val ACTION_DISMISS = "com.example.shicheng.ACTION_REMINDER_DISMISS"
+        const val ACTION_TASK_COMPLETE = "com.example.shicheng.ACTION_REMINDER_TASK_COMPLETE"
+        const val ACTION_SUBTASK_COMPLETE = "com.example.shicheng.ACTION_REMINDER_SUBTASK_COMPLETE"
+        const val ACTION_HABIT_CHECKIN = "com.example.shicheng.ACTION_HABIT_CHECKIN"
+        const val ACTION_HABIT_SNOOZE = "com.example.shicheng.ACTION_HABIT_SNOOZE"
+        const val EXTRA_SOURCE_TYPE = "source_type"
+        const val EXTRA_SOURCE_ID = "source_id"
+        const val EXTRA_CHANNEL_ID = "channel_id"
+        const val EXTRA_TITLE = "title"
+        const val EXTRA_BODY = "body"
+        const val EXTRA_ROUTE = "route"
+        const val EXTRA_RETRY_COUNT = "retry_count"
+        const val EXTRA_REQ_CODE = "req_code"
+        const val EXTRA_TRIGGER_AT = "trigger_at"
+    }
+}
+
+class BootAndTimeReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val app = context.applicationContext as? ShichengApp ?: return
+        val pendingResult = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                app.container.reminderScheduler.rebuildAllAlarms(logIfRebuilt = false)
+                RitualReminderScheduler.syncAll(app, app.container.prefs.getSnapshot())
+                com.example.widgets.WidgetMidnightScheduler.scheduleNextMidnightRefresh(app)
+                com.example.widgets.WidgetMidnightScheduler.scheduleNextCourseBoundaryRefresh(app)
+                app.container.widgetUpdateBus.requestRefresh(immediate = true)
+            } finally {
+                pendingResult.finish()
+            }
+        }
+    }
+}
+
+class ReminderSelfCheckWorker(
+    appContext: Context,
+    params: WorkerParameters
+) : CoroutineWorker(appContext, params) {
+    override suspend fun doWork(): Result {
+        val app = applicationContext as? ShichengApp ?: return Result.success()
+        app.container.repository.purgeExpiredHiddenItems()
+        app.container.reminderScheduler.rebuildAllAlarms(logIfRebuilt = false)
+        RitualReminderScheduler.syncAll(app, app.container.prefs.getSnapshot())
+        com.example.widgets.WidgetMidnightScheduler.scheduleNextMidnightRefresh(app)
+        com.example.widgets.WidgetMidnightScheduler.scheduleNextCourseBoundaryRefresh(app)
+        app.container.widgetUpdateBus.refreshAllNow()
+        return Result.success()
+    }
+}

@@ -1,0 +1,1984 @@
+package com.example.system
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.os.Build
+import android.os.IBinder
+import android.os.SystemClock
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.example.R
+import com.example.ShichengApp
+import com.example.core.DeepLinkRouter
+import com.example.data.local.FocusSessionEntity
+import com.example.data.local.PreferencesRepository
+import com.example.data.repository.ShichengRepository
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+enum class FocusPhase(val label: String) {
+    IDLE("准备就绪"),
+    FOCUSING("专注中"),
+    SHORT_BREAK("短休息"),
+    LONG_BREAK("长休息"),
+    STOPWATCH("正计时"),
+    COUNTDOWN("倒计时"),
+    FLOW_OVERTIME("心流顺延")
+}
+
+enum class TaskFocusLaunchMode {
+    POMODORO,
+    STOPWATCH,
+    COUNTDOWN,
+    MICRO_5_MIN
+}
+
+data class TaskFocusLaunchRequest(
+    val taskId: Long? = null,
+    val taskTitle: String,
+    val mode: TaskFocusLaunchMode,
+    val countdownMinutes: Int = 25
+)
+
+data class SprintQueueItem(
+    val taskId: Long,
+    val taskTitle: String
+)
+
+data class FocusPhaseCompletion(
+    val completedPhase: FocusPhase,
+    val suggestedNextPhase: FocusPhase?,
+    val suggestedNextDurationSeconds: Int,
+    val isMicroStart: Boolean = false,
+    val hasNextSprintTask: Boolean = false,
+    val nextSprintTaskTitle: String? = null,
+    val completedAtMillis: Long = System.currentTimeMillis(),
+    val lastCompletedEffectiveSeconds: Int = 0
+)
+
+data class FocusUiState(
+    val phase: FocusPhase = FocusPhase.IDLE,
+    val isPaused: Boolean = false,
+    val displaySeconds: Int = 25 * 60,
+    val totalPhaseSeconds: Int = 25 * 60,
+    val sessionPomodoros: Int = 0,
+    val boundTaskId: Long? = null,
+    val boundTaskTitle: String? = null,
+    val isMicroStart: Boolean = false,
+    val sessionMicroGoal: String = "",
+    val sprintQueue: List<SprintQueueItem> = emptyList(),
+    val sprintIndex: Int = 0,
+    val isWhiteNoisePlaying: Boolean = false,
+    val soundTrack: FocusSoundTrack = FocusSoundTrack.PIANO_NIGHT,
+    val soundVolume: Float = 0.72f,
+    val secondarySoundTrack: FocusSoundTrack? = null,
+    val secondarySoundVolume: Float = 0.45f,
+    val continueSoundOutsideFullscreen: Boolean = false,
+    val breakKeepBlocking: Boolean = false,
+    val activeStakeBeans: Int = 0,
+    val lastStakeOutcomeMessage: String? = null,
+    val pendingCompletion: FocusPhaseCompletion? = null,
+    val flowBaseSeconds: Int = 0
+) {
+    val isInSprintQueue: Boolean
+        get() = sprintQueue.size >= 2 && sprintIndex in sprintQueue.indices
+
+    val hasNextSprintItem: Boolean
+        get() = isInSprintQueue && (sprintIndex + 1) < sprintQueue.size
+
+    val nextSprintItem: SprintQueueItem?
+        get() = if (hasNextSprintItem) sprintQueue[sprintIndex + 1] else null
+
+    /**
+     * App blocking is active while Focusing / Stopwatch / Countdown / Flowtime Overtime, and optionally during
+     * ShortBreak / LongBreak when user explicitly enables breakKeepBlocking to prevent short-video drift.
+     */
+    val isBlockingEligible: Boolean
+        get() = !isPaused && pendingCompletion == null && (
+            phase == FocusPhase.FOCUSING ||
+                phase == FocusPhase.STOPWATCH ||
+                phase == FocusPhase.COUNTDOWN ||
+                phase == FocusPhase.FLOW_OVERTIME ||
+                (breakKeepBlocking && (phase == FocusPhase.SHORT_BREAK || phase == FocusPhase.LONG_BREAK))
+            )
+
+    fun formattedTime(): String {
+        val s = displaySeconds.coerceAtLeast(0)
+        val hrs = s / 3600
+        val mins = (s % 3600) / 60
+        val secs = s % 60
+        val body = if (hrs > 0) String.format("%d:%02d:%02d", hrs, mins, secs)
+        else String.format("%02d:%02d", mins, secs)
+        return if (phase == FocusPhase.FLOW_OVERTIME && pendingCompletion == null) "+$body" else body
+    }
+}
+
+/**
+ * Real-clock (SystemClock.elapsedRealtime + wall-clock snapshot persistence) Focus Engine:
+ * - Accurate across 60Hz–144Hz (iQOO Z10 Turbo), never frame-count based.
+ * - Persists active/paused runtime progress across process kills ("清后台") and reboots.
+ * - Coordinates persistent UsageStats foreground blocker monitor off the Main thread.
+ */
+class FocusEngine(
+    private val context: Context,
+    private val repository: ShichengRepository,
+    private val prefs: PreferencesRepository,
+    private val onWidgetTick: () -> Unit
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val runtimePrefs = context.getSharedPreferences(RUNTIME_PREFS_NAME, Context.MODE_PRIVATE)
+    private val soundPrefs = context.getSharedPreferences(SOUND_PREFS_NAME, Context.MODE_PRIVATE)
+    private val _state = MutableStateFlow(
+        FocusUiState(
+            soundTrack = loadSavedSoundTrack(),
+            soundVolume = loadSavedSoundVolume(),
+            continueSoundOutsideFullscreen = loadSavedContinueOutside()
+        )
+    )
+    val state: StateFlow<FocusUiState> = _state.asStateFlow()
+
+    private var tickJob: Job? = null
+    private var blockerMonitorJob: Job? = null
+
+    private var phaseStartedWallMs: Long = 0L
+    private var accumulatedActiveMs: Long = 0L
+    private var lastResumeElapsedMs: Long = 0L
+    private var lastResumeWallMs: Long = 0L
+    private var targetDurationMs: Long = 25 * 60_000L
+    private var lastCompletedSessionEntity: FocusSessionEntity? = null
+    private val sessionGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+    private var phaseCompleting: Boolean = false
+
+    @Volatile
+    private var cachedBlockerEnabled: Boolean = false
+
+    @Volatile
+    private var cachedAutoDndEnabled: Boolean = false
+
+    @Volatile
+    private var cachedFlowtimeAutoOvertime: Boolean = false
+
+    @Volatile
+    private var cachedEffectiveWhitelist: Set<String> = FocusBlockerAccessibilityService.DEFAULT_SYSTEM_WHITELIST
+
+    private val soundscape = FocusSoundscapeEngine()
+    private val secondarySoundscape = FocusSoundscapeEngine()
+
+    init {
+        soundscape.setVolume(loadSavedSoundVolume())
+        // Restore any in-progress or paused focus session synchronously before preferencesFlow collects
+        restoreRuntimeSnapshot()
+
+        scope.launch {
+            prefs.preferencesFlow.collect { p ->
+                cachedBlockerEnabled = p.appBlockerEnabled
+                cachedAutoDndEnabled = p.focusAutoDndEnabled
+                cachedFlowtimeAutoOvertime = p.focusFlowtimeAutoOvertime
+                cachedEffectiveWhitelist = if (p.blockerWhitelistInitialized) {
+                    p.blockerWhitelist
+                } else {
+                    FocusBlockerAccessibilityService.DEFAULT_SYSTEM_WHITELIST
+                }
+                val rawSecTrack = FocusSoundTrack.entries.firstOrNull { it.name == p.focusSecondarySoundTrack }
+                val secTrack = rawSecTrack?.takeIf { it != _state.value.soundTrack }
+                if (rawSecTrack != null && secTrack == null) {
+                    secondarySoundscape.stop()
+                }
+                secondarySoundscape.setVolume(p.focusSecondarySoundVolume)
+                val base = _state.value.copy(
+                    breakKeepBlocking = p.breakKeepBlockingEnabled,
+                    secondarySoundTrack = secTrack,
+                    secondarySoundVolume = p.focusSecondarySoundVolume
+                )
+                _state.value = if (base.phase == FocusPhase.IDLE) {
+                    base.copy(
+                        displaySeconds = p.focusPomodoroMinutes * 60,
+                        totalPhaseSeconds = p.focusPomodoroMinutes * 60
+                    )
+                } else {
+                    base
+                }
+                syncBlockerMonitor()
+            }
+        }
+    }
+
+    fun currentChronometerBaseElapsedMs(): Long {
+        val cur = _state.value
+        if (cur.phase == FocusPhase.IDLE || cur.isPaused || cur.pendingCompletion != null) return 0L
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val elapsedMs = accumulatedActiveMs + (nowElapsed - lastResumeElapsedMs).coerceAtLeast(0L)
+        return if (cur.phase == FocusPhase.STOPWATCH || cur.phase == FocusPhase.FLOW_OVERTIME) {
+            nowElapsed - elapsedMs
+        } else {
+            val remMs = (targetDurationMs - elapsedMs).coerceAtLeast(0L)
+            nowElapsed + remMs
+        }
+    }
+
+    fun bindTask(taskId: Long?, taskTitle: String?) {
+        _state.value = _state.value.copy(
+            boundTaskId = taskId,
+            boundTaskTitle = taskTitle?.takeIf { it.isNotBlank() }
+        )
+        if (_state.value.phase != FocusPhase.IDLE) {
+            persistRuntimeSnapshot()
+        }
+        onWidgetTick()
+    }
+
+    fun setSessionMicroGoal(goal: String) {
+        val clean = goal.trim().take(60)
+        _state.value = _state.value.copy(sessionMicroGoal = clean)
+        if (_state.value.phase != FocusPhase.IDLE) {
+            persistRuntimeSnapshot()
+        }
+    }
+
+    fun setSessionStakeBeans(amount: Int) {
+        if (_state.value.phase != FocusPhase.IDLE) return
+        _state.value = _state.value.copy(activeStakeBeans = amount.coerceIn(0, 50))
+    }
+
+    fun clearStakeOutcomeMessage() {
+        _state.value = _state.value.copy(lastStakeOutcomeMessage = null)
+    }
+
+    fun startSprintQueue(items: List<SprintQueueItem>) {
+        if (items.isEmpty()) return
+        val first = items.first()
+        _state.value = _state.value.copy(
+            sprintQueue = items,
+            sprintIndex = 0,
+            sessionMicroGoal = ""
+        )
+        startPomodoro(taskId = first.taskId, taskTitle = first.taskTitle)
+    }
+
+    fun advanceSprintToNext(expectedCompletedAtMillis: Long? = null) {
+        val cur = _state.value
+        val pending = cur.pendingCompletion ?: return
+        if (phaseCompleting) return
+        if (expectedCompletedAtMillis != null && pending.completedAtMillis != expectedCompletedAtMillis) return
+        val next = cur.nextSprintItem ?: run {
+            clearSprintQueue()
+            return
+        }
+        val nextIdx = cur.sprintIndex + 1
+        _state.value = cur.copy(
+            sprintIndex = nextIdx,
+            sessionMicroGoal = "",
+            pendingCompletion = null
+        )
+        startPomodoro(taskId = next.taskId, taskTitle = next.taskTitle)
+    }
+
+    fun clearSprintQueue() {
+        val cur = _state.value
+        _state.value = cur.copy(
+            sprintQueue = emptyList(),
+            sprintIndex = 0,
+            pendingCompletion = cur.pendingCompletion?.copy(
+                hasNextSprintTask = false,
+                nextSprintTaskTitle = null
+            )
+        )
+        if (_state.value.phase != FocusPhase.IDLE) {
+            persistRuntimeSnapshot()
+        }
+    }
+
+    fun startPomodoro(
+        taskId: Long? = _state.value.boundTaskId,
+        taskTitle: String? = _state.value.boundTaskTitle
+    ) {
+        scope.launch {
+            val p = prefs.getSnapshot()
+            startTimedPhase(
+                phase = FocusPhase.FOCUSING,
+                durationSeconds = p.focusPomodoroMinutes * 60,
+                taskId = taskId,
+                taskTitle = taskTitle,
+                resetSessionCount = _state.value.phase == FocusPhase.IDLE
+            )
+        }
+    }
+
+    fun startStopwatch(
+        taskId: Long? = _state.value.boundTaskId,
+        taskTitle: String? = _state.value.boundTaskTitle
+    ) {
+        sessionGeneration.incrementAndGet()
+        phaseCompleting = false
+        cancelCompletionAlert()
+        val nowWall = System.currentTimeMillis()
+        phaseStartedWallMs = nowWall
+        accumulatedActiveMs = 0L
+        lastResumeElapsedMs = SystemClock.elapsedRealtime()
+        lastResumeWallMs = nowWall
+        targetDurationMs = 0L
+        _state.value = _state.value.copy(
+            phase = FocusPhase.STOPWATCH,
+            isPaused = false,
+            displaySeconds = 0,
+            totalPhaseSeconds = 0,
+            boundTaskId = taskId,
+            boundTaskTitle = taskTitle?.takeIf { it.isNotBlank() },
+            isMicroStart = false,
+            activeStakeBeans = 0,
+            pendingCompletion = null
+        )
+        persistRuntimeSnapshot()
+        startForegroundAndTick()
+    }
+
+    fun startCountdown(
+        minutes: Int,
+        taskId: Long? = _state.value.boundTaskId,
+        taskTitle: String? = _state.value.boundTaskTitle
+    ) {
+        if (minutes <= 0) return
+        startTimedPhase(
+            phase = FocusPhase.COUNTDOWN,
+            durationSeconds = minutes * 60,
+            taskId = taskId,
+            taskTitle = taskTitle?.takeIf { it.isNotBlank() },
+            resetSessionCount = false,
+            isMicroStart = false
+        )
+    }
+
+    /**
+     * Anti-procrastination 5-minute micro-start: low-pressure countdown that seamlessly invites
+     * the user to roll into a full Pomodoro once they overcome activation inertia.
+     */
+    fun startMicroFocus(
+        minutes: Int = 5,
+        taskId: Long? = _state.value.boundTaskId,
+        taskTitle: String? = _state.value.boundTaskTitle
+    ) {
+        val safeMins = minutes.coerceIn(1, 30)
+        startTimedPhase(
+            phase = FocusPhase.COUNTDOWN,
+            durationSeconds = safeMins * 60,
+            taskId = taskId,
+            taskTitle = taskTitle?.takeIf { it.isNotBlank() },
+            resetSessionCount = false,
+            isMicroStart = true
+        )
+    }
+
+    private fun startTimedPhase(
+        phase: FocusPhase,
+        durationSeconds: Int,
+        taskId: Long?,
+        taskTitle: String?,
+        resetSessionCount: Boolean,
+        isMicroStart: Boolean = false
+    ) {
+        sessionGeneration.incrementAndGet()
+        phaseCompleting = false
+        cancelCompletionAlert()
+        val nowWall = System.currentTimeMillis()
+        phaseStartedWallMs = nowWall
+        accumulatedActiveMs = 0L
+        lastResumeElapsedMs = SystemClock.elapsedRealtime()
+        lastResumeWallMs = nowWall
+        targetDurationMs = durationSeconds * 1000L
+        _state.value = _state.value.copy(
+            phase = phase,
+            isPaused = false,
+            displaySeconds = durationSeconds,
+            totalPhaseSeconds = durationSeconds,
+            sessionPomodoros = if (resetSessionCount) 0 else _state.value.sessionPomodoros,
+            boundTaskId = taskId,
+            boundTaskTitle = taskTitle,
+            isMicroStart = isMicroStart,
+            activeStakeBeans = if (isMicroStart || (phase != FocusPhase.FOCUSING && phase != FocusPhase.COUNTDOWN)) 0 else _state.value.activeStakeBeans,
+            pendingCompletion = null
+        )
+        if (!_state.value.isBlockingEligible) {
+            FocusBlockerDispatcher.cancelBlockAlert(context)
+        }
+        persistRuntimeSnapshot()
+        startForegroundAndTick()
+    }
+
+    fun pause() {
+        val cur = _state.value
+        if (cur.phase == FocusPhase.IDLE || cur.isPaused || cur.pendingCompletion != null || phaseCompleting) return
+        accumulatedActiveMs += (SystemClock.elapsedRealtime() - lastResumeElapsedMs).coerceAtLeast(0L)
+        lastResumeWallMs = 0L
+        val frozenDisplay = computeDisplaySeconds(cur.phase, accumulatedActiveMs, targetDurationMs)
+        _state.value = cur.copy(isPaused = true, displaySeconds = frozenDisplay)
+        tickJob?.cancel()
+        stopBlockerMonitor()
+        FocusDndController.syncDndState(context, shouldEngage = false)
+        FocusBlockerDispatcher.cancelBlockAlert(context)
+        persistRuntimeSnapshot(synchronous = true)
+        updateServiceNotification()
+        onWidgetTick()
+    }
+
+    fun resume() {
+        val cur = _state.value
+        if (cur.phase == FocusPhase.IDLE || !cur.isPaused || cur.pendingCompletion != null || phaseCompleting) return
+        lastResumeElapsedMs = SystemClock.elapsedRealtime()
+        lastResumeWallMs = System.currentTimeMillis()
+        _state.value = cur.copy(isPaused = false)
+        persistRuntimeSnapshot()
+        startForegroundAndTick()
+    }
+
+    fun skipBreak() {
+        val cur = _state.value
+        if ((cur.phase != FocusPhase.SHORT_BREAK && cur.phase != FocusPhase.LONG_BREAK) || cur.pendingCompletion != null || phaseCompleting) return
+        val skipGen = sessionGeneration.incrementAndGet()
+        scope.launch {
+            val p = prefs.getSnapshot()
+            if (sessionGeneration.get() != skipGen) return@launch
+            if (p.focusAutoStartPomodoro) {
+                startTimedPhase(FocusPhase.FOCUSING, p.focusPomodoroMinutes * 60, cur.boundTaskId, cur.boundTaskTitle, false)
+            } else {
+                stopAndReset(recordAsCompleted = false)
+            }
+        }
+    }
+
+    fun confirmStartNextPhase() {
+        val cur = _state.value
+        val comp = cur.pendingCompletion ?: return
+        cancelCompletionAlert()
+        val nextPhase = comp.suggestedNextPhase
+        if (nextPhase == null || comp.suggestedNextDurationSeconds <= 0) {
+            stopAndReset(recordAsCompleted = false)
+            return
+        }
+        startTimedPhase(
+            phase = nextPhase,
+            durationSeconds = comp.suggestedNextDurationSeconds,
+            taskId = cur.boundTaskId,
+            taskTitle = cur.boundTaskTitle,
+            resetSessionCount = false
+        )
+    }
+
+    fun dismissCompletionAndReset() {
+        cancelCompletionAlert()
+        lastCompletedSessionEntity = null
+        stopAndReset(recordAsCompleted = false)
+    }
+
+    /**
+     * Flowtime Overtime ("心流顺延模式"):
+     * When a Pomodoro or Countdown finishes while the user is deep in flow, continue silently
+     * counting upward (+MM:SS) without breaking flow, keeping app blocker & DND engaged.
+     */
+    fun enterFlowtimeOvertime() {
+        val cur = _state.value
+        val comp = cur.pendingCompletion ?: return
+        if (comp.completedPhase != FocusPhase.FOCUSING && comp.completedPhase != FocusPhase.COUNTDOWN) return
+        sessionGeneration.incrementAndGet()
+        phaseCompleting = false
+        cancelCompletionAlert()
+        val nowWall = System.currentTimeMillis()
+        phaseStartedWallMs = nowWall
+        accumulatedActiveMs = 0L
+        lastResumeElapsedMs = SystemClock.elapsedRealtime()
+        lastResumeWallMs = nowWall
+        targetDurationMs = 0L
+        val baseSecs = comp.lastCompletedEffectiveSeconds.coerceAtLeast(cur.totalPhaseSeconds)
+        _state.value = cur.copy(
+            phase = FocusPhase.FLOW_OVERTIME,
+            isPaused = false,
+            displaySeconds = 0,
+            totalPhaseSeconds = 0,
+            flowBaseSeconds = baseSecs,
+            isMicroStart = false,
+            pendingCompletion = null
+        )
+        persistRuntimeSnapshot()
+        startForegroundAndTick()
+    }
+
+    /**
+     * Ends Flowtime Overtime, merges the overtime seconds into the just-completed focus session
+     * (so total focus time is accurate without inflating session/combo count), and suggests a
+     * proportional break = (totalMinutes / 5).coerceIn(3, 20) minutes.
+     */
+    fun finishFlowtimeOvertime() {
+        val cur = _state.value
+        if (cur.phase != FocusPhase.FLOW_OVERTIME || cur.pendingCompletion != null || phaseCompleting) return
+        val activeMs = if (cur.isPaused) accumulatedActiveMs
+        else accumulatedActiveMs + (SystemClock.elapsedRealtime() - lastResumeElapsedMs).coerceAtLeast(0L)
+        val overtimeSecs = (activeMs / 1000L).toInt().coerceAtLeast(0)
+        val totalSecs = (cur.flowBaseSeconds + overtimeSecs).coerceAtLeast(overtimeSecs)
+        val now = System.currentTimeMillis()
+        val overtimeStartedWall = phaseStartedWallMs
+
+        sessionGeneration.incrementAndGet()
+        tickJob?.cancel()
+        stopBlockerMonitor()
+        FocusDndController.syncDndState(context, shouldEngage = false)
+        FocusBlockerDispatcher.cancelBlockAlert(context)
+        cancelCompletionAlert()
+        clearRuntimeSnapshot()
+
+        val savedSession = lastCompletedSessionEntity
+        lastCompletedSessionEntity = null
+
+        val totalMins = (totalSecs / 60).coerceAtLeast(1)
+        val suggestedBreakMins = (totalMins / 5).coerceIn(3, 20)
+        val suggestedBreakPhase = if (suggestedBreakMins >= 12) FocusPhase.LONG_BREAK else FocusPhase.SHORT_BREAK
+        // Transition to pendingCompletion synchronously before DB write so rapid double-taps
+        // or duplicate notification broadcasts cannot record the overtime session twice.
+        enterPendingCompletion(
+            cur = cur.copy(
+                flowBaseSeconds = 0,
+                lastStakeOutcomeMessage = "🌊 本轮心流累计 ${totalMins} 分钟，建议休息 ${suggestedBreakMins} 分钟"
+            ),
+            completion = FocusPhaseCompletion(
+                completedPhase = FocusPhase.FLOW_OVERTIME,
+                suggestedNextPhase = suggestedBreakPhase,
+                suggestedNextDurationSeconds = suggestedBreakMins * 60,
+                hasNextSprintTask = cur.hasNextSprintItem,
+                nextSprintTaskTitle = cur.nextSprintItem?.taskTitle,
+                completedAtMillis = now,
+                lastCompletedEffectiveSeconds = totalSecs
+            )
+        )
+
+        if (overtimeSecs >= 5) {
+            scope.launch {
+                if (savedSession != null && savedSession.id > 0L) {
+                    repository.updateFocusSession(
+                        savedSession.copy(
+                            finishedAt = now,
+                            effectiveSeconds = savedSession.effectiveSeconds + overtimeSecs
+                        )
+                    )
+                } else {
+                    repository.recordFocusSession(
+                        FocusSessionEntity(
+                            mode = 0,
+                            taskId = cur.boundTaskId,
+                            taskTitleSnapshot = cur.boundTaskTitle,
+                            startedAt = overtimeStartedWall,
+                            finishedAt = now,
+                            effectiveSeconds = overtimeSecs,
+                            completed = true
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun finishEarly() {
+        val cur = _state.value
+        if (cur.phase == FocusPhase.IDLE || phaseCompleting) return
+        if (cur.phase == FocusPhase.FLOW_OVERTIME && cur.pendingCompletion == null) {
+            finishFlowtimeOvertime()
+            return
+        }
+        cancelCompletionAlert()
+        // Per F-21.4: ending early during FOCUSING = aborted; STOPWATCH = completed;
+        // COUNTDOWN = completed only if unstaked and run >= 60s (staked countdowns must move stake to recovery pool).
+        val elapsedSecs = currentElapsedActiveSeconds()
+        val shouldRecordCompleted = cur.pendingCompletion == null && when (cur.phase) {
+            FocusPhase.STOPWATCH -> true
+            FocusPhase.COUNTDOWN -> cur.activeStakeBeans <= 0 && elapsedSecs >= 60
+            else -> false
+        }
+        stopAndReset(recordAsCompleted = shouldRecordCompleted)
+    }
+
+    /**
+     * Completes an in-progress Pomodoro early (e.g., bound task finished ahead of schedule):
+     * records actual elapsed seconds (>= 60s) as a completed session, settles any eligible
+     * recovery-pool redemption (without granting unearned early-stake bonus), and transitions
+     * into `pendingCompletion` so the user can check off the bound task or take a break.
+     */
+    fun completePomodoroEarly() {
+        val cur = _state.value
+        if (cur.pendingCompletion != null || phaseCompleting) return
+        if (cur.phase != FocusPhase.FOCUSING && cur.phase != FocusPhase.COUNTDOWN) {
+            finishEarly()
+            return
+        }
+        val activeMs = if (cur.isPaused) accumulatedActiveMs
+        else accumulatedActiveMs + (SystemClock.elapsedRealtime() - lastResumeElapsedMs).coerceAtLeast(0L)
+        val activeSecs = (activeMs / 1000L).toInt().coerceAtLeast(0)
+        if (activeSecs < 60) {
+            finishEarly()
+            return
+        }
+
+        val now = System.currentTimeMillis()
+        val startedWall = phaseStartedWallMs
+        val completionGen = sessionGeneration.incrementAndGet()
+        phaseCompleting = true
+        tickJob?.cancel()
+        stopBlockerMonitor()
+        FocusDndController.syncDndState(context, shouldEngage = false)
+        FocusBlockerDispatcher.cancelBlockAlert(context)
+        cancelCompletionAlert()
+        clearRuntimeSnapshot()
+
+        val isCountdown = cur.phase == FocusPhase.COUNTDOWN
+        scope.launch {
+            try {
+                val p = prefs.getSnapshot()
+                if (sessionGeneration.get() != completionGen) return@launch
+                val focusEntity = FocusSessionEntity(
+                    mode = if (isCountdown) 2 else 0,
+                    taskId = cur.boundTaskId,
+                    taskTitleSnapshot = cur.boundTaskTitle,
+                    startedAt = startedWall,
+                    finishedAt = now,
+                    effectiveSeconds = activeSecs,
+                    completed = true
+                )
+                val insertedId = repository.recordFocusSession(focusEntity)
+                lastCompletedSessionEntity = focusEntity.copy(id = insertedId)
+
+                val outcomeParts = mutableListOf<String>()
+                val actualMins = (activeSecs / 60).coerceAtLeast(1)
+                outcomeParts.add("已提前完成并记录 $actualMins 分钟专注")
+                if (cur.activeStakeBeans > 0) {
+                    outcomeParts.add("押注的 ${cur.activeStakeBeans} 颗拾光豆已退回（未满设定时长不派发额外奖励）")
+                }
+                if (p.stakeRecoveryPoolBeans > 0 && activeSecs >= 600) {
+                    val redeemed = prefs.redeemStakeRecoveryPool()
+                    if (redeemed > 0) {
+                        outcomeParts.add("🌱 已自动赎回待赎回池的 $redeemed 颗拾光豆")
+                    }
+                }
+                if (sessionGeneration.get() != completionGen) return@launch
+                val newCount = if (isCountdown) cur.sessionPomodoros else cur.sessionPomodoros + 1
+                val isLong = newCount > 0 && newCount % p.focusLongBreakInterval.coerceAtLeast(1) == 0
+                val nextBreakPhase = if (isCountdown) null else if (isLong) FocusPhase.LONG_BREAK else FocusPhase.SHORT_BREAK
+                val suggestedBreakMins = if (isCountdown) {
+                    0
+                } else if (isLong) {
+                    p.focusLongBreakMinutes
+                } else {
+                    (actualMins / 5).coerceIn(3, p.focusShortBreakMinutes.coerceAtLeast(5))
+                }
+
+                enterPendingCompletion(
+                    cur = cur.copy(
+                        sessionPomodoros = newCount,
+                        activeStakeBeans = 0,
+                        lastStakeOutcomeMessage = outcomeParts.joinToString(" · ")
+                    ),
+                    completion = FocusPhaseCompletion(
+                        completedPhase = cur.phase,
+                        suggestedNextPhase = nextBreakPhase,
+                        suggestedNextDurationSeconds = suggestedBreakMins * 60,
+                        hasNextSprintTask = cur.hasNextSprintItem,
+                        nextSprintTaskTitle = cur.nextSprintItem?.taskTitle,
+                        completedAtMillis = now,
+                        lastCompletedEffectiveSeconds = activeSecs
+                    )
+                )
+            } finally {
+                if (sessionGeneration.get() == completionGen) {
+                    phaseCompleting = false
+                }
+            }
+        }
+    }
+
+    fun hasActiveSessionInProgress(): Boolean {
+        val cur = _state.value
+        return cur.pendingCompletion == null && (
+            cur.phase == FocusPhase.FOCUSING ||
+                cur.phase == FocusPhase.COUNTDOWN ||
+                cur.phase == FocusPhase.STOPWATCH ||
+                cur.phase == FocusPhase.FLOW_OVERTIME
+            )
+    }
+
+    fun currentElapsedActiveSeconds(): Int {
+        val cur = _state.value
+        if (cur.phase == FocusPhase.IDLE) return 0
+        val activeMs = if (cur.isPaused) accumulatedActiveMs
+        else accumulatedActiveMs + (SystemClock.elapsedRealtime() - lastResumeElapsedMs).coerceAtLeast(0L)
+        val activeSecs = (activeMs / 1000L).toInt().coerceAtLeast(0)
+        return if (cur.phase == FocusPhase.FLOW_OVERTIME) cur.flowBaseSeconds + activeSecs else activeSecs
+    }
+
+    /**
+     * Synchronously stops timers/blockers, resets state cleanly to IDLE, and persists the in-progress
+     * session's elapsed focus time to the database so either an immediate new focus launch OR cancelling
+     * a 10-second breath prelude leaves the engine consistent with zero duplicate DB records.
+     */
+    fun archiveCurrentSessionBeforeSwitch(): Int {
+        val cur = _state.value
+        if (!hasActiveSessionInProgress()) return 0
+        val switchGen = sessionGeneration.incrementAndGet()
+        phaseCompleting = false
+        val activeMs = if (cur.isPaused) accumulatedActiveMs
+        else accumulatedActiveMs + (SystemClock.elapsedRealtime() - lastResumeElapsedMs).coerceAtLeast(0L)
+        val activeSecs = (activeMs / 1000L).toInt().coerceAtLeast(0)
+        val now = System.currentTimeMillis()
+        val startedWall = phaseStartedWallMs
+        val savedFlowSession = lastCompletedSessionEntity
+
+        accumulatedActiveMs = 0L
+        phaseStartedWallMs = 0L
+        lastResumeElapsedMs = 0L
+        lastResumeWallMs = 0L
+        targetDurationMs = 0L
+        lastCompletedSessionEntity = null
+
+        tickJob?.cancel()
+        tickJob = null
+        stopBlockerMonitor()
+        FocusDndController.syncDndState(context, shouldEngage = false)
+        FocusBlockerDispatcher.cancelBlockAlert(context)
+        cancelCompletionAlert()
+        clearRuntimeSnapshot()
+
+        val activeStake = cur.activeStakeBeans
+        val switchStakeMsg = if (activeStake > 0 && (cur.phase == FocusPhase.FOCUSING || cur.phase == FocusPhase.COUNTDOWN)) {
+            scope.launch { prefs.moveStakeToRecoveryPool(activeStake) }
+            "原会话押注的 $activeStake 颗拾光豆已暂存至「待赎回池」，完成一轮 10 分钟以上专注即可领回"
+        } else {
+            cur.lastStakeOutcomeMessage
+        }
+        val fallbackDuration = cur.totalPhaseSeconds.takeIf { it > 0 } ?: (25 * 60)
+
+        // Synchronously transition to IDLE and clear stake/bindings so cancelling the breath prelude
+        // never leaves a frozen FOCUSING state or allows the archived session to be recorded twice.
+        _state.value = FocusUiState(
+            phase = FocusPhase.IDLE,
+            isPaused = false,
+            displaySeconds = fallbackDuration,
+            totalPhaseSeconds = fallbackDuration,
+            sessionPomodoros = 0,
+            boundTaskId = null,
+            boundTaskTitle = null,
+            isMicroStart = false,
+            sessionMicroGoal = "",
+            sprintQueue = emptyList(),
+            sprintIndex = 0,
+            isWhiteNoisePlaying = cur.isWhiteNoisePlaying,
+            soundTrack = cur.soundTrack,
+            soundVolume = cur.soundVolume,
+            secondarySoundTrack = cur.secondarySoundTrack,
+            secondarySoundVolume = cur.secondarySoundVolume,
+            continueSoundOutsideFullscreen = cur.continueSoundOutsideFullscreen,
+            breakKeepBlocking = cur.breakKeepBlocking,
+            activeStakeBeans = 0,
+            lastStakeOutcomeMessage = switchStakeMsg,
+            pendingCompletion = null,
+            flowBaseSeconds = 0
+        )
+        runCatching { context.stopService(Intent(context, FocusForegroundService::class.java)) }
+        onWidgetTick()
+
+        if (cur.phase == FocusPhase.FLOW_OVERTIME) {
+            val totalSecs = (cur.flowBaseSeconds + activeSecs).coerceAtLeast(activeSecs)
+            if (activeSecs >= 5) {
+                scope.launch {
+                    if (savedFlowSession != null && savedFlowSession.id > 0L) {
+                        repository.updateFocusSession(
+                            savedFlowSession.copy(
+                                finishedAt = now,
+                                effectiveSeconds = savedFlowSession.effectiveSeconds + activeSecs
+                            )
+                        )
+                    } else {
+                        // Base focus phase was already persisted before entering FLOW_OVERTIME;
+                        // only record the additional overtime slice to avoid double-counting.
+                        repository.recordFocusSession(
+                            FocusSessionEntity(
+                                mode = 0,
+                                taskId = cur.boundTaskId,
+                                taskTitleSnapshot = cur.boundTaskTitle,
+                                startedAt = startedWall,
+                                finishedAt = now,
+                                effectiveSeconds = activeSecs,
+                                completed = true
+                            )
+                        )
+                    }
+                    syncIdleDurationIfUnchanged(switchGen)
+                }
+            } else {
+                scope.launch { syncIdleDurationIfUnchanged(switchGen) }
+            }
+            return totalSecs
+        }
+
+        val modeInt = when (cur.phase) {
+            FocusPhase.STOPWATCH -> 1
+            FocusPhase.COUNTDOWN -> 2
+            else -> 0
+        }
+        scope.launch {
+            if (activeSecs >= 5) {
+                repository.recordFocusSession(
+                    FocusSessionEntity(
+                        mode = modeInt,
+                        taskId = cur.boundTaskId,
+                        taskTitleSnapshot = cur.boundTaskTitle,
+                        startedAt = startedWall,
+                        finishedAt = now,
+                        effectiveSeconds = activeSecs,
+                        completed = true
+                    )
+                )
+            }
+            syncIdleDurationIfUnchanged(switchGen)
+        }
+        return activeSecs
+    }
+
+    private suspend fun syncIdleDurationIfUnchanged(expectedGen: Long) {
+        val p = prefs.getSnapshot()
+        if (sessionGeneration.get() == expectedGen && _state.value.phase == FocusPhase.IDLE) {
+            _state.value = _state.value.copy(
+                displaySeconds = p.focusPomodoroMinutes * 60,
+                totalPhaseSeconds = p.focusPomodoroMinutes * 60,
+                breakKeepBlocking = p.breakKeepBlockingEnabled
+            )
+            onWidgetTick()
+        }
+    }
+
+    fun toggleWhiteNoise(enable: Boolean) {
+        val cur = _state.value
+        val currentTrack = cur.soundTrack
+        if (enable) {
+            val started = soundscape.start(currentTrack)
+            val effectiveSec = cur.secondarySoundTrack?.takeIf { it != currentTrack }
+            if (effectiveSec != null) {
+                secondarySoundscape.setVolume(cur.secondarySoundVolume)
+                secondarySoundscape.start(effectiveSec)
+            } else {
+                secondarySoundscape.stop()
+            }
+            _state.value = _state.value.copy(
+                isWhiteNoisePlaying = started,
+                secondarySoundTrack = effectiveSec
+            )
+        } else {
+            soundscape.stop()
+            secondarySoundscape.stop()
+            _state.value = _state.value.copy(isWhiteNoisePlaying = false)
+        }
+    }
+
+    fun selectSoundTrack(track: FocusSoundTrack, autoPlay: Boolean = true) {
+        soundPrefs.edit().putString(KEY_SOUND_TRACK_ID, track.id).apply()
+        soundscape.setTrack(track)
+        val cur = _state.value
+        val conflictedSecondary = cur.secondarySoundTrack == track
+        val effectiveSecondary = if (conflictedSecondary) null else cur.secondarySoundTrack
+        if (conflictedSecondary) {
+            secondarySoundscape.stop()
+            scope.launch { prefs.setFocusSecondarySound("NONE") }
+        }
+        val shouldPlay = autoPlay || cur.isWhiteNoisePlaying
+        val playing = if (shouldPlay) soundscape.start(track) else false
+        if (playing) {
+            effectiveSecondary?.let { sec ->
+                secondarySoundscape.setVolume(cur.secondarySoundVolume)
+                secondarySoundscape.start(sec)
+            }
+        }
+        _state.value = _state.value.copy(
+            soundTrack = track,
+            isWhiteNoisePlaying = playing,
+            secondarySoundTrack = effectiveSecondary
+        )
+    }
+
+    fun setSoundVolume(volume: Float) {
+        val clamped = volume.coerceIn(0f, 1f)
+        soundPrefs.edit().putFloat(KEY_SOUND_VOLUME, clamped).apply()
+        soundscape.setVolume(clamped)
+        _state.value = _state.value.copy(soundVolume = clamped)
+    }
+
+    fun selectSecondarySoundTrack(track: FocusSoundTrack?) {
+        val cur = _state.value
+        val effectiveTrack = track?.takeIf { it != cur.soundTrack }
+        if (effectiveTrack == null) {
+            secondarySoundscape.stop()
+        } else {
+            secondarySoundscape.setTrack(effectiveTrack)
+            secondarySoundscape.setVolume(cur.secondarySoundVolume)
+            if (cur.isWhiteNoisePlaying) {
+                secondarySoundscape.start(effectiveTrack)
+            }
+        }
+        _state.value = cur.copy(secondarySoundTrack = effectiveTrack)
+        scope.launch {
+            prefs.setFocusSecondarySound(effectiveTrack?.name ?: "NONE")
+        }
+    }
+
+    fun setSecondarySoundVolume(volume: Float) {
+        val clamped = volume.coerceIn(0f, 1f)
+        secondarySoundscape.setVolume(clamped)
+        val trackName = _state.value.secondarySoundTrack?.name ?: "NONE"
+        _state.value = _state.value.copy(secondarySoundVolume = clamped)
+        scope.launch {
+            prefs.setFocusSecondarySound(trackName, clamped)
+        }
+    }
+
+    fun setContinueSoundOutsideFullscreen(enabled: Boolean) {
+        soundPrefs.edit().putBoolean(KEY_SOUND_CONTINUE_OUTSIDE, enabled).apply()
+        _state.value = _state.value.copy(continueSoundOutsideFullscreen = enabled)
+    }
+
+    fun stopWhiteNoiseOnLeave(force: Boolean = false) {
+        if (!force && _state.value.continueSoundOutsideFullscreen) return
+        if (_state.value.isWhiteNoisePlaying) {
+            soundscape.stop()
+            secondarySoundscape.stop()
+            _state.value = _state.value.copy(isWhiteNoisePlaying = false)
+        }
+    }
+
+    /**
+     * Synchronously halts any active focus/break/overtime session and releases system blockers/DND
+     * before a backup restore overwrites the database and preferences, without writing stale records
+     * or stake penalties to the incoming restored snapshot.
+     */
+    fun resetForBackupRestore() {
+        sessionGeneration.incrementAndGet()
+        phaseCompleting = false
+        lastCompletedSessionEntity = null
+        accumulatedActiveMs = 0L
+        phaseStartedWallMs = 0L
+        lastResumeElapsedMs = 0L
+        lastResumeWallMs = 0L
+        targetDurationMs = 0L
+
+        tickJob?.cancel()
+        tickJob = null
+        stopBlockerMonitor()
+        FocusDndController.syncDndState(context, shouldEngage = false)
+        FocusBlockerDispatcher.cancelBlockAlert(context)
+        cancelCompletionAlert()
+        clearRuntimeSnapshot()
+        soundscape.stop()
+        secondarySoundscape.stop()
+
+        val cur = _state.value
+        val fallbackDuration = cur.totalPhaseSeconds.takeIf { it > 0 } ?: (25 * 60)
+        _state.value = FocusUiState(
+            phase = FocusPhase.IDLE,
+            isPaused = false,
+            displaySeconds = fallbackDuration,
+            totalPhaseSeconds = fallbackDuration,
+            sessionPomodoros = 0,
+            boundTaskId = null,
+            boundTaskTitle = null,
+            isMicroStart = false,
+            sessionMicroGoal = "",
+            sprintQueue = emptyList(),
+            sprintIndex = 0,
+            isWhiteNoisePlaying = false,
+            soundTrack = cur.soundTrack,
+            soundVolume = cur.soundVolume,
+            secondarySoundTrack = cur.secondarySoundTrack,
+            secondarySoundVolume = cur.secondarySoundVolume,
+            continueSoundOutsideFullscreen = cur.continueSoundOutsideFullscreen,
+            breakKeepBlocking = cur.breakKeepBlocking,
+            activeStakeBeans = 0,
+            lastStakeOutcomeMessage = null,
+            pendingCompletion = null
+        )
+        runCatching { context.stopService(Intent(context, FocusForegroundService::class.java)) }
+        onWidgetTick()
+    }
+
+    fun reloadSoundPreferences() {
+        val track = loadSavedSoundTrack()
+        val volume = loadSavedSoundVolume()
+        val continueOutside = loadSavedContinueOutside()
+        soundscape.setTrack(track)
+        soundscape.setVolume(volume)
+        _state.value = _state.value.copy(
+            soundTrack = track,
+            soundVolume = volume,
+            continueSoundOutsideFullscreen = continueOutside
+        )
+    }
+
+    private fun loadSavedSoundTrack(): FocusSoundTrack =
+        FocusSoundTrack.fromId(soundPrefs.getString(KEY_SOUND_TRACK_ID, null))
+
+    private fun loadSavedSoundVolume(): Float =
+        soundPrefs.getFloat(KEY_SOUND_VOLUME, DEFAULT_SOUND_VOLUME).coerceIn(0f, 1f)
+
+    private fun loadSavedContinueOutside(): Boolean =
+        soundPrefs.getBoolean(KEY_SOUND_CONTINUE_OUTSIDE, false)
+
+    /**
+     * Called when user swipes the app away from Recents ("清后台").
+     * Synchronously commits exact progress so reopening the app restores every second seamlessly.
+     */
+    fun onAppTaskRemoved() {
+        val cur = _state.value
+        if (cur.phase == FocusPhase.IDLE) return
+        if (!cur.isPaused) {
+            val nowElapsed = SystemClock.elapsedRealtime()
+            val nowWall = System.currentTimeMillis()
+            accumulatedActiveMs += (nowElapsed - lastResumeElapsedMs).coerceAtLeast(0L)
+            lastResumeElapsedMs = nowElapsed
+            lastResumeWallMs = nowWall
+        }
+        persistRuntimeSnapshot(synchronous = true)
+    }
+
+    private fun startForegroundAndTick() {
+        runCatching {
+            val intent = Intent(context, FocusForegroundService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+        tickJob?.cancel()
+        tickJob = scope.launch {
+            while (isActive) {
+                val cur = _state.value
+                if (cur.phase == FocusPhase.IDLE || cur.isPaused) break
+                val elapsedMs = accumulatedActiveMs + (SystemClock.elapsedRealtime() - lastResumeElapsedMs).coerceAtLeast(0L)
+                if (cur.phase == FocusPhase.STOPWATCH || cur.phase == FocusPhase.FLOW_OVERTIME) {
+                    val secs = (elapsedMs / 1000L).toInt()
+                    if (secs != cur.displaySeconds) {
+                        _state.value = cur.copy(displaySeconds = secs)
+                        updateServiceNotification()
+                        // Native Chronometer drives stopwatch ticking on desktop; sync only on minute boundary
+                        if (secs % 60 == 0) onWidgetTick()
+                    }
+                } else {
+                    val remMs = (targetDurationMs - elapsedMs).coerceAtLeast(0L)
+                    val remSecs = ((remMs + 999L) / 1000L).toInt()
+                    if (remSecs != cur.displaySeconds) {
+                        _state.value = cur.copy(displaySeconds = remSecs)
+                        updateServiceNotification()
+                        // Native Chronometer drives per-second desktop countdown; push progress bar every 15s
+                        if (remSecs % 15 == 0) onWidgetTick()
+                    }
+                    if (remMs <= 0L) {
+                        onPhaseCompleted()
+                        break
+                    }
+                }
+                delay(250L)
+            }
+        }
+        syncBlockerMonitor()
+        updateServiceNotification()
+        onWidgetTick()
+    }
+
+    private fun syncBlockerMonitor() {
+        val cur = _state.value
+        FocusDndController.syncDndState(context, shouldEngage = cur.isBlockingEligible && cachedAutoDndEnabled)
+        if (!cur.isBlockingEligible || !cachedBlockerEnabled) {
+            stopBlockerMonitor()
+            return
+        }
+        if (blockerMonitorJob?.isActive == true) return
+        UsageStatsBlockerMonitor.resetTracking()
+        blockerMonitorJob = scope.launch(Dispatchers.Default) {
+            FocusBlockerFilter.ensureInitialized(context)
+            while (isActive) {
+                val st = _state.value
+                if (!st.isBlockingEligible || !cachedBlockerEnabled) break
+                UsageStatsBlockerMonitor.pollAndBlockIfNeeded(
+                    context = context,
+                    effectiveWhitelist = cachedEffectiveWhitelist
+                )
+                delay(350L)
+            }
+        }
+    }
+
+    private fun stopBlockerMonitor() {
+        blockerMonitorJob?.cancel()
+        blockerMonitorJob = null
+        UsageStatsBlockerMonitor.resetTracking()
+    }
+
+    private fun onPhaseCompleted() {
+        val cur = _state.value
+        if (cur.phase == FocusPhase.IDLE || cur.pendingCompletion != null || phaseCompleting) return
+        val now = System.currentTimeMillis()
+        val effectiveSecs = ((accumulatedActiveMs + (SystemClock.elapsedRealtime() - lastResumeElapsedMs)) / 1000L).toInt().coerceAtLeast(1)
+
+        val autoFlow = cachedFlowtimeAutoOvertime &&
+            !cur.isMicroStart &&
+            (cur.phase == FocusPhase.FOCUSING || cur.phase == FocusPhase.COUNTDOWN)
+
+        if (autoFlow) {
+            // Silent auto-overtime Flowtime: no vibration, no completion alert, keep blocker & DND engaged
+            tickJob?.cancel()
+            val newPomodoros = if (cur.phase == FocusPhase.FOCUSING) cur.sessionPomodoros + 1 else cur.sessionPomodoros
+            val modeInt = if (cur.phase == FocusPhase.COUNTDOWN) 2 else 0
+            val baseStartedWall = phaseStartedWallMs
+            val activeStake = cur.activeStakeBeans
+
+            phaseStartedWallMs = now
+            accumulatedActiveMs = 0L
+            lastResumeElapsedMs = SystemClock.elapsedRealtime()
+            lastResumeWallMs = now
+            targetDurationMs = 0L
+
+            _state.value = cur.copy(
+                phase = FocusPhase.FLOW_OVERTIME,
+                isPaused = false,
+                displaySeconds = 0,
+                totalPhaseSeconds = 0,
+                sessionPomodoros = newPomodoros,
+                flowBaseSeconds = effectiveSecs,
+                activeStakeBeans = 0,
+                isMicroStart = false,
+                pendingCompletion = null
+            )
+            persistRuntimeSnapshot()
+            startForegroundAndTick()
+
+            val flowGen = sessionGeneration.get()
+            scope.launch {
+                val p = prefs.getSnapshot()
+                val focusEntity = FocusSessionEntity(
+                    mode = modeInt,
+                    taskId = cur.boundTaskId,
+                    taskTitleSnapshot = cur.boundTaskTitle,
+                    startedAt = baseStartedWall,
+                    finishedAt = now,
+                    effectiveSeconds = effectiveSecs,
+                    completed = true
+                )
+                val insertedId = repository.recordFocusSession(focusEntity)
+                lastCompletedSessionEntity = focusEntity.copy(id = insertedId)
+                val stakeMsg = settleStakeOnCompletion(activeStake, effectiveSecs, p.stakeRecoveryPoolBeans)
+                if (!stakeMsg.isNullOrBlank() && sessionGeneration.get() == flowGen) {
+                    _state.value = _state.value.copy(lastStakeOutcomeMessage = stakeMsg)
+                }
+            }
+            return
+        }
+
+        val completionGen = sessionGeneration.incrementAndGet()
+        phaseCompleting = true
+        tickJob?.cancel()
+        stopBlockerMonitor()
+        FocusDndController.syncDndState(context, shouldEngage = false)
+        FocusBlockerDispatcher.cancelBlockAlert(context)
+        clearRuntimeSnapshot()
+
+        scope.launch {
+            try {
+            val p = prefs.getSnapshot()
+            if (sessionGeneration.get() != completionGen) return@launch
+            if (p.focusVibrateOnComplete) {
+                triggerCompletionVibration(cur.phase)
+            }
+
+            when (cur.phase) {
+                FocusPhase.FOCUSING -> {
+                    val focusEntity = FocusSessionEntity(
+                        mode = 0,
+                        taskId = cur.boundTaskId,
+                        taskTitleSnapshot = cur.boundTaskTitle,
+                        startedAt = phaseStartedWallMs,
+                        finishedAt = now,
+                        effectiveSeconds = effectiveSecs,
+                        completed = true
+                    )
+                    val insertedId = repository.recordFocusSession(focusEntity)
+                    lastCompletedSessionEntity = focusEntity.copy(id = insertedId)
+                    val stakeMsg = settleStakeOnCompletion(cur.activeStakeBeans, effectiveSecs, p.stakeRecoveryPoolBeans)
+                    if (sessionGeneration.get() != completionGen) return@launch
+                    val newCount = cur.sessionPomodoros + 1
+                    val isLong = newCount % p.focusLongBreakInterval.coerceAtLeast(1) == 0
+                    val nextBreakPhase = if (isLong) FocusPhase.LONG_BREAK else FocusPhase.SHORT_BREAK
+                    val nextBreakDur = if (isLong) p.focusLongBreakMinutes * 60 else p.focusShortBreakMinutes * 60
+                    val nextBreakMins = nextBreakDur / 60
+
+                    val willAutoStartBreak = p.focusAutoStartBreak && !cur.hasNextSprintItem
+                    val nextSprintTitle = cur.nextSprintItem?.taskTitle?.takeIf { it.isNotBlank() }
+
+                    postCompletionNotification(
+                        title = "专注完成！已完成第 $newCount 轮",
+                        body = when {
+                            willAutoStartBreak -> "已自动进入${nextBreakPhase.label}（${nextBreakMins} 分钟）"
+                            cur.hasNextSprintItem && nextSprintTitle != null -> "辛苦了，即将连跑下一项：$nextSprintTitle"
+                            cur.hasNextSprintItem -> "辛苦了，点击继续连跑下一项或进入${nextBreakPhase.label}"
+                            else -> "辛苦了，点击开始${nextBreakPhase.label}（${nextBreakMins} 分钟）"
+                        },
+                        suggestedNextPhaseLabel = if (willAutoStartBreak) null else nextBreakPhase.label
+                    )
+
+                    if (willAutoStartBreak) {
+                        _state.value = cur.copy(
+                            sessionPomodoros = newCount,
+                            activeStakeBeans = 0,
+                            lastStakeOutcomeMessage = stakeMsg,
+                            pendingCompletion = null
+                        )
+                        startTimedPhase(nextBreakPhase, nextBreakDur, cur.boundTaskId, cur.boundTaskTitle, false)
+                    } else {
+                        enterPendingCompletion(
+                            cur = cur.copy(
+                                sessionPomodoros = newCount,
+                                activeStakeBeans = 0,
+                                lastStakeOutcomeMessage = stakeMsg
+                            ),
+                            completion = FocusPhaseCompletion(
+                                completedPhase = FocusPhase.FOCUSING,
+                                suggestedNextPhase = nextBreakPhase,
+                                suggestedNextDurationSeconds = nextBreakDur,
+                                hasNextSprintTask = cur.hasNextSprintItem,
+                                nextSprintTaskTitle = cur.nextSprintItem?.taskTitle,
+                                completedAtMillis = now,
+                                lastCompletedEffectiveSeconds = effectiveSecs
+                            )
+                        )
+                    }
+                }
+                FocusPhase.SHORT_BREAK, FocusPhase.LONG_BREAK -> {
+                    val nextFocusDur = p.focusPomodoroMinutes * 60
+                    postCompletionNotification(
+                        title = "${cur.phase.label}已结束",
+                        body = if (p.focusAutoStartPomodoro) {
+                            "已自动开始下一轮专注（${p.focusPomodoroMinutes} 分钟）"
+                        } else {
+                            "休息好了吗？点击开始下一轮专注（${p.focusPomodoroMinutes} 分钟）"
+                        },
+                        suggestedNextPhaseLabel = if (p.focusAutoStartPomodoro) null else "下一轮专注"
+                    )
+
+                    if (p.focusAutoStartPomodoro) {
+                        startTimedPhase(FocusPhase.FOCUSING, nextFocusDur, cur.boundTaskId, cur.boundTaskTitle, false)
+                    } else {
+                        enterPendingCompletion(
+                            cur = cur,
+                            completion = FocusPhaseCompletion(
+                                completedPhase = cur.phase,
+                                suggestedNextPhase = FocusPhase.FOCUSING,
+                                suggestedNextDurationSeconds = nextFocusDur,
+                                completedAtMillis = now
+                            )
+                        )
+                    }
+                }
+                FocusPhase.COUNTDOWN -> {
+                    val cdEntity = FocusSessionEntity(
+                        mode = 2,
+                        taskId = cur.boundTaskId,
+                        taskTitleSnapshot = cur.boundTaskTitle,
+                        startedAt = phaseStartedWallMs,
+                        finishedAt = now,
+                        effectiveSeconds = effectiveSecs,
+                        completed = true
+                    )
+                    val insertedId = repository.recordFocusSession(cdEntity)
+                    lastCompletedSessionEntity = cdEntity.copy(id = insertedId)
+                    val stakeMsg = settleStakeOnCompletion(cur.activeStakeBeans, effectiveSecs, p.stakeRecoveryPoolBeans)
+                    if (sessionGeneration.get() != completionGen) return@launch
+                    if (cur.isMicroStart) {
+                        val pomoDur = p.focusPomodoroMinutes * 60
+                        postCompletionNotification(
+                            title = "5 分钟微启动达成！",
+                            body = "最难的起步已经跨过了，顺势开启 ${p.focusPomodoroMinutes} 分钟番茄钟吗？",
+                            suggestedNextPhaseLabel = "继续专注"
+                        )
+                        enterPendingCompletion(
+                            cur = cur.copy(activeStakeBeans = 0, lastStakeOutcomeMessage = stakeMsg),
+                            completion = FocusPhaseCompletion(
+                                completedPhase = FocusPhase.COUNTDOWN,
+                                suggestedNextPhase = FocusPhase.FOCUSING,
+                                suggestedNextDurationSeconds = pomoDur,
+                                isMicroStart = true,
+                                completedAtMillis = now,
+                                lastCompletedEffectiveSeconds = effectiveSecs
+                            )
+                        )
+                    } else {
+                        postCompletionNotification(
+                            title = "倒计时结束",
+                            body = "本次专注时长已自动记录"
+                        )
+                        enterPendingCompletion(
+                            cur = cur.copy(activeStakeBeans = 0, lastStakeOutcomeMessage = stakeMsg),
+                            completion = FocusPhaseCompletion(
+                                completedPhase = FocusPhase.COUNTDOWN,
+                                suggestedNextPhase = null,
+                                suggestedNextDurationSeconds = 0,
+                                isMicroStart = false,
+                                completedAtMillis = now,
+                                lastCompletedEffectiveSeconds = effectiveSecs
+                            )
+                        )
+                    }
+                }
+                else -> stopAndReset(recordAsCompleted = false)
+            }
+            } finally {
+                if (sessionGeneration.get() == completionGen) {
+                    phaseCompleting = false
+                }
+            }
+        }
+    }
+
+    private suspend fun settleStakeOnCompletion(
+        activeStake: Int,
+        effectiveSecs: Int,
+        existingRecoveryPool: Int
+    ): String? {
+        val parts = mutableListOf<String>()
+        if (activeStake > 0) {
+            val bonus = (activeStake + 1) / 2
+            prefs.addStakeBonusBeans(bonus)
+            parts.add("🎯 押注 $activeStake 豆通关，额外奖励 +$bonus 拾光豆")
+        }
+        if (existingRecoveryPool > 0 && effectiveSecs >= 600) {
+            val redeemed = prefs.redeemStakeRecoveryPool()
+            if (redeemed > 0) {
+                parts.add("🌱 已自动赎回待赎回池的 $redeemed 颗拾光豆")
+            }
+        }
+        return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+    }
+
+    private fun enterPendingCompletion(cur: FocusUiState, completion: FocusPhaseCompletion) {
+        phaseCompleting = false
+        _state.value = cur.copy(
+            isPaused = true,
+            displaySeconds = 0,
+            pendingCompletion = completion
+        )
+        runCatching { context.stopService(Intent(context, FocusForegroundService::class.java)) }
+        onWidgetTick()
+    }
+
+    private fun triggerCompletionVibration(completedPhase: FocusPhase) {
+        runCatching {
+            val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+            if (vibrator == null || !vibrator.hasVibrator()) return
+
+            // Distinct tactile signatures: 3-pulse celebratory pattern for focus/countdown; 2-pulse gentle nudge for break
+            val isBreak = completedPhase == FocusPhase.SHORT_BREAK || completedPhase == FocusPhase.LONG_BREAK
+            val timings = if (isBreak) longArrayOf(0, 220, 150, 280) else longArrayOf(0, 260, 140, 260, 140, 420)
+            val amplitudes = if (isBreak) intArrayOf(0, 190, 0, 230) else intArrayOf(0, 210, 0, 230, 0, 255)
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val effect = VibrationEffect.createWaveform(timings, amplitudes, -1)
+                val attrs = VibrationAttributes.Builder()
+                    .setUsage(VibrationAttributes.USAGE_ALARM)
+                    .build()
+                vibrator.vibrate(effect, attrs)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val effect = VibrationEffect.createWaveform(timings, amplitudes, -1)
+                @Suppress("DEPRECATION")
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(effect, attrs)
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(timings, -1)
+            }
+        }
+    }
+
+    private fun postCompletionNotification(
+        title: String,
+        body: String,
+        suggestedNextPhaseLabel: String? = null
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+            if (!granted) return
+        }
+        NotificationChannels.ensureAll(context)
+        val pi = PendingIntent.getActivity(
+            context,
+            FOCUS_COMPLETE_NOTIFICATION_ID,
+            DeepLinkRouter.createLaunchIntent(context, DeepLinkRouter.ROUTE_FOCUS),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val builder = NotificationCompat.Builder(context, NotificationChannels.FOCUS_COMPLETE)
+            .setSmallIcon(R.drawable.ic_notif_focus)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setContentIntent(pi)
+
+        if (!suggestedNextPhaseLabel.isNullOrBlank()) {
+            val nextPi = buildFocusActionPendingIntent(
+                context = context,
+                action = FocusNotificationActionReceiver.ACTION_START_NEXT,
+                requestCode = 9014
+            )
+            val dismissPi = buildFocusActionPendingIntent(
+                context = context,
+                action = FocusNotificationActionReceiver.ACTION_DISMISS_COMPLETION,
+                requestCode = 9015
+            )
+            builder.addAction(0, "开始$suggestedNextPhaseLabel", nextPi)
+            builder.addAction(0, "结束本轮", dismissPi)
+        }
+
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        nm?.notify(FOCUS_COMPLETE_NOTIFICATION_ID, builder.build())
+    }
+
+    private fun cancelCompletionAlert() {
+        runCatching {
+            val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+            vibrator?.cancel()
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.cancel(FOCUS_COMPLETE_NOTIFICATION_ID)
+        }
+    }
+
+    private fun stopAndReset(recordAsCompleted: Boolean) {
+        val resetGen = sessionGeneration.incrementAndGet()
+        phaseCompleting = false
+        val cur = _state.value
+        val activeMs = if (cur.isPaused) accumulatedActiveMs
+        else accumulatedActiveMs + (SystemClock.elapsedRealtime() - lastResumeElapsedMs).coerceAtLeast(0L)
+        val activeSecs = (activeMs / 1000L).toInt()
+        val startedWall = phaseStartedWallMs
+        val finishedWall = System.currentTimeMillis()
+        lastCompletedSessionEntity = null
+
+        tickJob?.cancel()
+        stopBlockerMonitor()
+        FocusDndController.syncDndState(context, shouldEngage = false)
+        FocusBlockerDispatcher.cancelBlockAlert(context)
+        cancelCompletionAlert()
+        clearRuntimeSnapshot()
+
+        val shouldMoveStake = !recordAsCompleted && cur.pendingCompletion == null && cur.activeStakeBeans > 0 &&
+            (cur.phase == FocusPhase.FOCUSING || cur.phase == FocusPhase.COUNTDOWN)
+        val abortStakeMsg = if (shouldMoveStake) {
+            "押注的 ${cur.activeStakeBeans} 颗拾光豆已暂存至「待赎回池」，完成下一轮 10 分钟以上专注即可全额领回"
+        } else {
+            null
+        }
+        val fallbackDuration = cur.totalPhaseSeconds.takeIf { it > 0 } ?: (25 * 60)
+
+        // Transition to IDLE and stop foreground service synchronously so an immediate new session
+        // launch can never be overwritten or killed by this method's background DB coroutine.
+        _state.value = FocusUiState(
+            phase = FocusPhase.IDLE,
+            isPaused = false,
+            displaySeconds = fallbackDuration,
+            totalPhaseSeconds = fallbackDuration,
+            sessionPomodoros = 0,
+            boundTaskId = null,
+            boundTaskTitle = null,
+            isMicroStart = false,
+            sessionMicroGoal = "",
+            sprintQueue = emptyList(),
+            sprintIndex = 0,
+            isWhiteNoisePlaying = cur.isWhiteNoisePlaying,
+            soundTrack = cur.soundTrack,
+            soundVolume = cur.soundVolume,
+            secondarySoundTrack = cur.secondarySoundTrack,
+            secondarySoundVolume = cur.secondarySoundVolume,
+            continueSoundOutsideFullscreen = cur.continueSoundOutsideFullscreen,
+            breakKeepBlocking = cur.breakKeepBlocking,
+            activeStakeBeans = 0,
+            lastStakeOutcomeMessage = abortStakeMsg,
+            pendingCompletion = null
+        )
+        runCatching { context.stopService(Intent(context, FocusForegroundService::class.java)) }
+        onWidgetTick()
+
+        scope.launch {
+            if (recordAsCompleted && activeSecs >= 5) {
+                val modeInt = when (cur.phase) {
+                    FocusPhase.STOPWATCH -> 1
+                    FocusPhase.COUNTDOWN -> 2
+                    else -> 0
+                }
+                repository.recordFocusSession(
+                    FocusSessionEntity(
+                        mode = modeInt,
+                        taskId = cur.boundTaskId,
+                        taskTitleSnapshot = cur.boundTaskTitle,
+                        startedAt = startedWall,
+                        finishedAt = finishedWall,
+                        effectiveSeconds = activeSecs,
+                        completed = true
+                    )
+                )
+            } else if (
+                !recordAsCompleted &&
+                cur.pendingCompletion == null &&
+                (cur.phase == FocusPhase.FOCUSING || cur.phase == FocusPhase.COUNTDOWN) &&
+                activeSecs >= 30
+            ) {
+                // Record interrupted Pomodoro / staked Countdown attempt (completed = false) for Light Scroll visual trace without inflating completed totals
+                repository.recordFocusSession(
+                    FocusSessionEntity(
+                        mode = if (cur.phase == FocusPhase.COUNTDOWN) 2 else 0,
+                        taskId = cur.boundTaskId,
+                        taskTitleSnapshot = cur.boundTaskTitle,
+                        startedAt = startedWall,
+                        finishedAt = finishedWall,
+                        effectiveSeconds = activeSecs,
+                        completed = false
+                    )
+                )
+            }
+            if (shouldMoveStake) {
+                prefs.moveStakeToRecoveryPool(cur.activeStakeBeans)
+            }
+            val p = prefs.getSnapshot()
+            if (sessionGeneration.get() == resetGen && _state.value.phase == FocusPhase.IDLE) {
+                _state.value = _state.value.copy(
+                    displaySeconds = p.focusPomodoroMinutes * 60,
+                    totalPhaseSeconds = p.focusPomodoroMinutes * 60,
+                    breakKeepBlocking = p.breakKeepBlockingEnabled
+                )
+                onWidgetTick()
+            }
+        }
+    }
+
+    private fun computeDisplaySeconds(phase: FocusPhase, activeMs: Long, targetMs: Long): Int {
+        return if (phase == FocusPhase.STOPWATCH || phase == FocusPhase.FLOW_OVERTIME) {
+            (activeMs / 1000L).toInt().coerceAtLeast(0)
+        } else {
+            val remMs = (targetMs - activeMs).coerceAtLeast(0L)
+            ((remMs + 999L) / 1000L).toInt()
+        }
+    }
+
+    private fun persistRuntimeSnapshot(synchronous: Boolean = false) {
+        val cur = _state.value
+        if (cur.phase == FocusPhase.IDLE) {
+            clearRuntimeSnapshot(synchronous)
+            return
+        }
+        val editor = runtimePrefs.edit()
+            .putString(KEY_PHASE, cur.phase.name)
+            .putBoolean(KEY_IS_PAUSED, cur.isPaused)
+            .putLong(KEY_PHASE_STARTED_WALL, phaseStartedWallMs)
+            .putLong(KEY_ACCUMULATED_ACTIVE_MS, accumulatedActiveMs)
+            .putLong(KEY_LAST_RESUME_WALL, lastResumeWallMs)
+            .putLong(KEY_TARGET_DURATION_MS, targetDurationMs)
+            .putInt(KEY_TOTAL_PHASE_SECONDS, cur.totalPhaseSeconds)
+            .putInt(KEY_SESSION_POMODOROS, cur.sessionPomodoros)
+            .putLong(KEY_BOUND_TASK_ID, cur.boundTaskId ?: -1L)
+            .putString(KEY_BOUND_TASK_TITLE, cur.boundTaskTitle)
+            .putBoolean(KEY_IS_MICRO_START, cur.isMicroStart)
+            .putString(KEY_SESSION_MICRO_GOAL, cur.sessionMicroGoal)
+            .putString(KEY_SPRINT_QUEUE_JSON, serializeSprintQueue(cur.sprintQueue))
+            .putInt(KEY_SPRINT_INDEX, cur.sprintIndex)
+            .putInt(KEY_FLOW_BASE_SECONDS, cur.flowBaseSeconds)
+            .putInt(KEY_ACTIVE_STAKE_BEANS, cur.activeStakeBeans)
+        if (synchronous) editor.commit() else editor.apply()
+    }
+
+    private fun clearRuntimeSnapshot(synchronous: Boolean = false) {
+        val editor = runtimePrefs.edit().clear()
+        if (synchronous) editor.commit() else editor.apply()
+    }
+
+    private fun restoreRuntimeSnapshot() {
+        val phaseName = runtimePrefs.getString(KEY_PHASE, null) ?: return
+        val phase = runCatching { FocusPhase.valueOf(phaseName) }.getOrNull() ?: return
+        if (phase == FocusPhase.IDLE) {
+            clearRuntimeSnapshot()
+            return
+        }
+
+        val savedPaused = runtimePrefs.getBoolean(KEY_IS_PAUSED, false)
+        val savedStartedWall = runtimePrefs.getLong(KEY_PHASE_STARTED_WALL, System.currentTimeMillis())
+        val savedAccumMs = runtimePrefs.getLong(KEY_ACCUMULATED_ACTIVE_MS, 0L).coerceAtLeast(0L)
+        val savedLastResumeWall = runtimePrefs.getLong(KEY_LAST_RESUME_WALL, 0L)
+        val savedTargetMs = runtimePrefs.getLong(KEY_TARGET_DURATION_MS, 25 * 60_000L).coerceAtLeast(0L)
+        val savedTotalSecs = runtimePrefs.getInt(KEY_TOTAL_PHASE_SECONDS, (savedTargetMs / 1000L).toInt())
+        val savedPomodoros = runtimePrefs.getInt(KEY_SESSION_POMODOROS, 0)
+        val rawTaskId = runtimePrefs.getLong(KEY_BOUND_TASK_ID, -1L)
+        val savedTaskId = if (rawTaskId != -1L && rawTaskId != 0L) rawTaskId else null
+        val savedTaskTitle = runtimePrefs.getString(KEY_BOUND_TASK_TITLE, null)
+        val savedMicroStart = runtimePrefs.getBoolean(KEY_IS_MICRO_START, false)
+        val savedMicroGoal = runtimePrefs.getString(KEY_SESSION_MICRO_GOAL, "") ?: ""
+        val savedSprintQueue = parseSprintQueue(runtimePrefs.getString(KEY_SPRINT_QUEUE_JSON, "[]"))
+        val savedSprintIndex = runtimePrefs.getInt(KEY_SPRINT_INDEX, 0).coerceAtLeast(0)
+        val savedFlowBaseSeconds = runtimePrefs.getInt(KEY_FLOW_BASE_SECONDS, 0).coerceAtLeast(0)
+        val savedStakeBeans = runtimePrefs.getInt(KEY_ACTIVE_STAKE_BEANS, 0).coerceAtLeast(0)
+
+        phaseStartedWallMs = savedStartedWall
+        targetDurationMs = savedTargetMs
+
+        if (savedPaused) {
+            accumulatedActiveMs = savedAccumMs
+            lastResumeElapsedMs = 0L
+            lastResumeWallMs = 0L
+            val displaySecs = computeDisplaySeconds(phase, savedAccumMs, savedTargetMs)
+            _state.value = FocusUiState(
+                phase = phase,
+                isPaused = true,
+                displaySeconds = displaySecs,
+                totalPhaseSeconds = savedTotalSecs,
+                sessionPomodoros = savedPomodoros,
+                boundTaskId = savedTaskId,
+                boundTaskTitle = savedTaskTitle,
+                isMicroStart = savedMicroStart,
+                sessionMicroGoal = savedMicroGoal,
+                sprintQueue = savedSprintQueue,
+                sprintIndex = savedSprintIndex,
+                flowBaseSeconds = savedFlowBaseSeconds,
+                activeStakeBeans = savedStakeBeans,
+                soundTrack = loadSavedSoundTrack(),
+                soundVolume = loadSavedSoundVolume(),
+                continueSoundOutsideFullscreen = loadSavedContinueOutside()
+            )
+            return
+        }
+
+        // Session was actively running before process kill — account for wall-clock elapsed time
+        val nowWall = System.currentTimeMillis()
+        val offlineDeltaMs = if (savedLastResumeWall > 0L) (nowWall - savedLastResumeWall).coerceAtLeast(0L) else 0L
+        val totalElapsedMs = savedAccumMs + offlineDeltaMs
+
+        if (phase != FocusPhase.STOPWATCH && phase != FocusPhase.FLOW_OVERTIME && savedTargetMs > 0L && totalElapsedMs >= savedTargetMs) {
+            // Timed session already finished while app was killed; record completion & settle stakes if focusing/countdown
+            clearRuntimeSnapshot()
+            if (phase == FocusPhase.FOCUSING || phase == FocusPhase.COUNTDOWN) {
+                val effectiveSecs = (savedTargetMs / 1000L).toInt().coerceAtLeast(1)
+                val modeInt = if (phase == FocusPhase.COUNTDOWN) 2 else 0
+                scope.launch {
+                    repository.recordFocusSession(
+                        FocusSessionEntity(
+                            mode = modeInt,
+                            taskId = savedTaskId,
+                            taskTitleSnapshot = savedTaskTitle,
+                            startedAt = savedStartedWall,
+                            finishedAt = (savedStartedWall + savedTargetMs).coerceAtMost(nowWall),
+                            effectiveSeconds = effectiveSecs,
+                            completed = true
+                        )
+                    )
+                    val p = prefs.getSnapshot()
+                    val stakeMsg = settleStakeOnCompletion(savedStakeBeans, effectiveSecs, p.stakeRecoveryPoolBeans)
+                    if (stakeMsg != null) {
+                        _state.value = _state.value.copy(lastStakeOutcomeMessage = stakeMsg)
+                    }
+                    onWidgetTick()
+                }
+            }
+            return
+        }
+
+        accumulatedActiveMs = totalElapsedMs
+        lastResumeElapsedMs = SystemClock.elapsedRealtime()
+        lastResumeWallMs = nowWall
+        val displaySecs = computeDisplaySeconds(phase, totalElapsedMs, savedTargetMs)
+        _state.value = FocusUiState(
+            phase = phase,
+            isPaused = false,
+            displaySeconds = displaySecs,
+            totalPhaseSeconds = savedTotalSecs,
+            sessionPomodoros = savedPomodoros,
+            boundTaskId = savedTaskId,
+            boundTaskTitle = savedTaskTitle,
+            isMicroStart = savedMicroStart,
+            sessionMicroGoal = savedMicroGoal,
+            sprintQueue = savedSprintQueue,
+            sprintIndex = savedSprintIndex,
+            flowBaseSeconds = savedFlowBaseSeconds,
+            activeStakeBeans = savedStakeBeans,
+            soundTrack = loadSavedSoundTrack(),
+            soundVolume = loadSavedSoundVolume(),
+            continueSoundOutsideFullscreen = loadSavedContinueOutside()
+        )
+        persistRuntimeSnapshot()
+        startForegroundAndTick()
+    }
+
+    private fun serializeSprintQueue(queue: List<SprintQueueItem>): String {
+        val arr = org.json.JSONArray()
+        queue.forEach { item ->
+            arr.put(
+                org.json.JSONObject().apply {
+                    put("taskId", item.taskId)
+                    put("taskTitle", item.taskTitle)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun parseSprintQueue(raw: String?): List<SprintQueueItem> {
+        if (raw.isNullOrBlank() || raw == "[]") return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optLong("taskId", -1L)
+                    val title = o.optString("taskTitle", "")
+                    if ((id > 0L || com.example.core.FocusGoalFilter.isEncodedSubtaskFocusId(id)) && title.isNotBlank()) {
+                        add(SprintQueueItem(id, title))
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun updateServiceNotification() {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (_state.value.phase == FocusPhase.IDLE) {
+            nm.cancel(FocusForegroundService.NOTIFICATION_ID)
+            return
+        }
+        nm.notify(FocusForegroundService.NOTIFICATION_ID, buildFocusNotification(context, _state.value))
+    }
+
+    companion object {
+        private const val FOCUS_COMPLETE_NOTIFICATION_ID = 9002
+        private const val RUNTIME_PREFS_NAME = "shicheng_focus_runtime"
+        internal const val SOUND_PREFS_NAME = "shicheng_focus_sound"
+        internal const val KEY_SOUND_TRACK_ID = "sound_track_id"
+        internal const val KEY_SOUND_VOLUME = "sound_volume"
+        internal const val KEY_SOUND_CONTINUE_OUTSIDE = "sound_continue_outside"
+        internal const val DEFAULT_SOUND_VOLUME = 0.72f
+        private const val KEY_PHASE = "phase"
+        private const val KEY_IS_PAUSED = "is_paused"
+        private const val KEY_PHASE_STARTED_WALL = "phase_started_wall_ms"
+        private const val KEY_ACCUMULATED_ACTIVE_MS = "accumulated_active_ms"
+        private const val KEY_LAST_RESUME_WALL = "last_resume_wall_ms"
+        private const val KEY_TARGET_DURATION_MS = "target_duration_ms"
+        private const val KEY_TOTAL_PHASE_SECONDS = "total_phase_seconds"
+        private const val KEY_SESSION_POMODOROS = "session_pomodoros"
+        private const val KEY_BOUND_TASK_ID = "bound_task_id"
+        private const val KEY_BOUND_TASK_TITLE = "bound_task_title"
+        private const val KEY_IS_MICRO_START = "is_micro_start"
+        private const val KEY_SESSION_MICRO_GOAL = "session_micro_goal"
+        private const val KEY_SPRINT_QUEUE_JSON = "sprint_queue_json"
+        private const val KEY_SPRINT_INDEX = "sprint_index"
+        private const val KEY_FLOW_BASE_SECONDS = "flow_base_seconds"
+        private const val KEY_ACTIVE_STAKE_BEANS = "active_stake_beans"
+
+        fun buildFocusActionPendingIntent(
+            context: Context,
+            action: String,
+            requestCode: Int
+        ): PendingIntent {
+            val intent = Intent(context, FocusNotificationActionReceiver::class.java).apply {
+                this.action = action
+            }
+            return PendingIntent.getBroadcast(
+                context,
+                requestCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+
+        fun buildFocusNotification(context: Context, st: FocusUiState): Notification {
+            NotificationChannels.ensureAll(context)
+            val contentTitle = st.boundTaskTitle
+                ?.takeIf { it.isNotBlank() }
+                ?.let { "拾程专注 · $it" }
+                ?: "拾程 · 专注"
+            val contentText = when (st.phase) {
+                FocusPhase.STOPWATCH -> "正计时 ${st.formattedTime()}" + if (st.isPaused) "（已暂停）" else ""
+                FocusPhase.FLOW_OVERTIME -> "心流顺延 ${st.formattedTime()}" + if (st.isPaused) "（已暂停）" else ""
+                else -> "${st.phase.label} 剩余 ${st.formattedTime()}" + if (st.isPaused) "（已暂停）" else ""
+            }
+            val pi = PendingIntent.getActivity(
+                context,
+                9001,
+                DeepLinkRouter.createLaunchIntent(context, DeepLinkRouter.ROUTE_FOCUS),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val builder = NotificationCompat.Builder(context, NotificationChannels.FOCUS)
+                .setSmallIcon(R.drawable.ic_notif_focus)
+                .setContentTitle(contentTitle)
+                .setContentText(contentText)
+                .setOngoing(!st.isPaused)
+                .setOnlyAlertOnce(true)
+                .setSilent(true)
+                .setContentIntent(pi)
+
+            if (st.phase != FocusPhase.IDLE) {
+                val togglePi = buildFocusActionPendingIntent(
+                    context = context,
+                    action = FocusNotificationActionReceiver.ACTION_TOGGLE_PAUSE,
+                    requestCode = 9011
+                )
+                builder.addAction(0, if (st.isPaused) "继续" else "暂停", togglePi)
+
+                val isStakedCountdown = st.phase == FocusPhase.COUNTDOWN && st.activeStakeBeans > 0
+                when {
+                    st.phase == FocusPhase.SHORT_BREAK || st.phase == FocusPhase.LONG_BREAK -> {
+                        val skipPi = buildFocusActionPendingIntent(
+                            context = context,
+                            action = FocusNotificationActionReceiver.ACTION_SKIP_BREAK,
+                            requestCode = 9012
+                        )
+                        builder.addAction(0, "跳过休息", skipPi)
+                        val finishPi = buildFocusActionPendingIntent(
+                            context = context,
+                            action = FocusNotificationActionReceiver.ACTION_FINISH,
+                            requestCode = 9013
+                        )
+                        builder.addAction(0, "结束", finishPi)
+                    }
+                    st.phase == FocusPhase.FOCUSING || isStakedCountdown -> {
+                        val elapsedSecs = (st.totalPhaseSeconds - st.displaySeconds).coerceAtLeast(0)
+                        if (elapsedSecs >= 60) {
+                            val completeEarlyPi = buildFocusActionPendingIntent(
+                                context = context,
+                                action = FocusNotificationActionReceiver.ACTION_COMPLETE_EARLY,
+                                requestCode = 9016
+                            )
+                            builder.addAction(0, "提前完成", completeEarlyPi)
+                        }
+                        if (st.activeStakeBeans > 0) {
+                            // Staked sessions require explicit in-app confirmation so users never silently forfeit beans from the notification shade
+                            builder.addAction(0, "结束", pi)
+                        } else {
+                            val abortPi = buildFocusActionPendingIntent(
+                                context = context,
+                                action = FocusNotificationActionReceiver.ACTION_FINISH,
+                                requestCode = 9013
+                            )
+                            builder.addAction(0, "放弃", abortPi)
+                        }
+                    }
+                    st.phase == FocusPhase.FLOW_OVERTIME -> {
+                        val settlePi = buildFocusActionPendingIntent(
+                            context = context,
+                            action = FocusNotificationActionReceiver.ACTION_FINISH,
+                            requestCode = 9013
+                        )
+                        builder.addAction(0, "结算心流", settlePi)
+                    }
+                    st.phase == FocusPhase.COUNTDOWN -> {
+                        val elapsedSecs = (st.totalPhaseSeconds - st.displaySeconds).coerceAtLeast(0)
+                        val finishPi = buildFocusActionPendingIntent(
+                            context = context,
+                            action = FocusNotificationActionReceiver.ACTION_FINISH,
+                            requestCode = 9013
+                        )
+                        builder.addAction(0, if (elapsedSecs >= 60) "结束并记录" else "结束", finishPi)
+                    }
+                    else -> {
+                        val finishPi = buildFocusActionPendingIntent(
+                            context = context,
+                            action = FocusNotificationActionReceiver.ACTION_FINISH,
+                            requestCode = 9013
+                        )
+                        builder.addAction(0, "结束并记录", finishPi)
+                    }
+                }
+            }
+            return builder.build()
+        }
+    }
+}
+
+class FocusNotificationActionReceiver : android.content.BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val app = context.applicationContext as? ShichengApp ?: return
+        val engine = app.container.focusEngine
+        when (intent.action) {
+            ACTION_TOGGLE_PAUSE -> {
+                val st = engine.state.value
+                if (st.phase != FocusPhase.IDLE && st.pendingCompletion == null) {
+                    if (st.isPaused) engine.resume() else engine.pause()
+                }
+            }
+            ACTION_SKIP_BREAK -> engine.skipBreak()
+            ACTION_COMPLETE_EARLY -> engine.completePomodoroEarly()
+            ACTION_FINISH -> engine.finishEarly()
+            ACTION_START_NEXT -> engine.confirmStartNextPhase()
+            ACTION_DISMISS_COMPLETION -> engine.dismissCompletionAndReset()
+        }
+    }
+
+    companion object {
+        const val ACTION_TOGGLE_PAUSE = "com.example.shicheng.ACTION_FOCUS_TOGGLE_PAUSE"
+        const val ACTION_SKIP_BREAK = "com.example.shicheng.ACTION_FOCUS_SKIP_BREAK"
+        const val ACTION_COMPLETE_EARLY = "com.example.shicheng.ACTION_FOCUS_COMPLETE_EARLY"
+        const val ACTION_FINISH = "com.example.shicheng.ACTION_FOCUS_FINISH"
+        const val ACTION_START_NEXT = "com.example.shicheng.ACTION_FOCUS_START_NEXT"
+        const val ACTION_DISMISS_COMPLETION = "com.example.shicheng.ACTION_FOCUS_DISMISS_COMPLETION"
+    }
+}
+
+class FocusForegroundService : Service() {
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val app = applicationContext as? ShichengApp
+        val st = app?.container?.focusEngine?.state?.value ?: FocusUiState(phase = FocusPhase.FOCUSING)
+        val notification = FocusEngine.buildFocusNotification(this, st)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val app = applicationContext as? ShichengApp
+        val engine = app?.container?.focusEngine
+        engine?.onAppTaskRemoved()
+        // If paused when swiped from recents, stop foreground service cleanly while keeping persisted progress
+        if (engine?.state?.value?.isPaused == true) {
+            stopSelf()
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
+    companion object {
+        const val NOTIFICATION_ID = 9001
+    }
+}

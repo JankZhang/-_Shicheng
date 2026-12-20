@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Crisp Monochrome Daily Digest Horizon Sun + Summary Lines -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M12,3a1,1 0,0 1,1 1v2a1,1 0,0 1,-2 0V4a1,1 0,0 1,1 -1zM5.64,5.64a1,1 0,0 1,1.41 0l1.42,1.41a1,1 0,0 1,-1.42 1.42L5.64,7.05a1,1 0,0 1,0 -1.41zM18.36,5.64a1,1 0,0 1,0 1.41l-1.41,1.42a1,1 0,1 1,-1.42 -1.42l1.42,-1.41a1,1 0,0 1,1.41 0zM12,8a5,5 0,0 1,5 5H7a5,5 0,0 1,5 -5zM4,15h16a1,1 0,0 1,0 2H4a1,1 0,0 1,0 -2zM6,19h12a1,1 0,0 1,0 2H6a1,1 0,0 1,0 -2z" />
+</vector>

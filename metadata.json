@@ -1,0 +1,6 @@
+{
+  "name": "拾程",
+  "description": "本地优先的个人日程与计划应用，集成任务清单、农历日历、习惯打卡、番茄专注、应用屏蔽、倒计时、课程表、统计成就与一键备份恢复",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

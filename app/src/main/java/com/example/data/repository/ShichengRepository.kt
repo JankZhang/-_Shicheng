@@ -1,0 +1,3000 @@
+package com.example.data.repository
+
+import androidx.room.withTransaction
+import com.example.core.AchievementCelebrationEvent
+import com.example.core.AchievementEngine
+import com.example.core.AppUsageGuide
+import com.example.core.CelebrationTier
+import com.example.core.CompletedTaskLedger
+import com.example.core.DateTimeUtil
+import com.example.core.DateYmd
+import com.example.core.DeepLinkRouter
+import com.example.core.FocusGoalFilter
+import com.example.core.HabitStatsEngine
+import com.example.core.RecurrenceEngine
+import com.example.core.StatsAndAchievementEngine
+import com.example.core.TaskDependencyEngine
+import com.example.core.TaskReminderEngine
+import com.example.core.TimeHm
+import com.example.core.TimeboxEventUtil
+import com.example.data.local.*
+import com.example.ui.theme.PresetSixColors
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * Snapshot used to implement consistent 5-second Undo for single-entity deletions.
+ */
+sealed class UndoSnapshot(val message: String) {
+    data class TrashedTask(
+        val previousTask: TaskEntity,
+        val linkedTimeboxEvents: List<CalendarEventEntity> = emptyList()
+    ) : UndoSnapshot("已移入回收站")
+
+    data class DeletedTask(
+        val task: TaskEntity,
+        val subtasks: List<SubtaskEntity>,
+        val reminders: List<TaskReminderEntity>,
+        val attachments: List<TaskAttachmentEntity>,
+        val linkedTimeboxEvents: List<CalendarEventEntity> = emptyList()
+    ) : UndoSnapshot("已删除任务")
+
+    data class TrashedEvent(val previousEvent: CalendarEventEntity) : UndoSnapshot("已移入日程回收站")
+    data class DeletedEvent(val event: CalendarEventEntity) : UndoSnapshot("已彻底删除日程")
+
+    data class TrashedHabit(val previousHabit: HabitEntity) : UndoSnapshot("已移入习惯回收站")
+    data class DeletedHabit(
+        val habit: HabitEntity,
+        val logs: List<HabitLogEntity>,
+        val freezes: List<HabitFreezeEntity>
+    ) : UndoSnapshot("已彻底删除习惯")
+
+    data class TrashedCountdown(val previousCountdown: CountdownEntity) : UndoSnapshot("已移入倒计时回收站")
+    data class DeletedCountdown(val countdown: CountdownEntity) : UndoSnapshot("已彻底删除倒计时")
+
+    data class TrashedCourse(val previousCourse: CourseEntity) : UndoSnapshot("已移入课程回收站")
+    data class TrashedCourseGroup(val previousCourses: List<CourseEntity>) : UndoSnapshot("已移入课程回收站")
+    data class DeletedCourse(val course: CourseEntity) : UndoSnapshot("已彻底删除课程")
+    data class DeletedNotification(val record: NotificationRecordEntity) : UndoSnapshot("已删除消息")
+    data class DeletedFocusSession(val session: FocusSessionEntity) : UndoSnapshot("已删除专注记录")
+    data class HabitCheckInChange(
+        val habitId: Long,
+        val dateIso: String,
+        val previousLog: HabitLogEntity?,
+        val previousHabit: HabitEntity,
+        val label: String
+    ) : UndoSnapshot(label)
+}
+
+class ShichengRepository(
+    val db: ShichengDatabase,
+    val prefs: PreferencesRepository,
+    private val onDataMutated: () -> Unit = {},
+    private val onSourceInvalidated: (String, Long) -> Unit = { _, _ -> },
+    private val onAchievementUnlocked: (AchievementCelebrationEvent) -> Unit = {}
+) {
+    private val _achievementCelebrations = MutableSharedFlow<AchievementCelebrationEvent>(extraBufferCapacity = 16)
+    val achievementCelebrations: SharedFlow<AchievementCelebrationEvent> = _achievementCelebrations.asSharedFlow()
+    private val taskDao = db.taskDao()
+    private val orgDao = db.organizationDao()
+    private val calDao = db.calendarDao()
+    private val habitDao = db.habitDao()
+    private val utilDao = db.utilityDao()
+
+    // Reactive Flows
+    val allTasks: Flow<List<TaskEntity>> = taskDao.observeAllTasks()
+    val allSubtasks: Flow<List<SubtaskEntity>> = taskDao.observeAllSubtasks()
+    val allReminders: Flow<List<TaskReminderEntity>> = taskDao.observeAllReminders()
+    val allLists: Flow<List<TaskListEntity>> = orgDao.observeLists()
+    val allListGroups: Flow<List<TaskListGroupEntity>> = orgDao.observeListGroups()
+    val allSections: Flow<List<TaskSectionEntity>> = orgDao.observeAllSections()
+    val allTags: Flow<List<TagEntity>> = orgDao.observeTags()
+    val allSmartLists: Flow<List<SmartListEntity>> = orgDao.observeSmartLists()
+    val allKanbanColumns: Flow<List<KanbanColumnEntity>> = orgDao.observeKanbanColumns()
+    val allTemplates: Flow<List<TaskTemplateEntity>> = orgDao.observeTemplates()
+    val allEvents: Flow<List<CalendarEventEntity>> = calDao.observeAllEvents()
+    val allBusyBlocks: Flow<List<BusyBlockEntity>> = calDao.observeAllBusyBlocks()
+    val allHabits: Flow<List<HabitEntity>> = habitDao.observeAllHabits()
+    val allHabitGroups: Flow<List<HabitGroupEntity>> = habitDao.observeHabitGroups()
+    val allHabitLogs: Flow<List<HabitLogEntity>> = habitDao.observeAllLogs()
+    val allHabitFreezes: Flow<List<HabitFreezeEntity>> = habitDao.observeAllFreezes()
+    val allCountdowns: Flow<List<CountdownEntity>> = utilDao.observeAllCountdowns()
+    val allCourses: Flow<List<CourseEntity>> = utilDao.observeAllCourses()
+    val allPeriodTimes: Flow<List<PeriodTimeEntity>> = utilDao.observePeriodTimes()
+    val allFocusSessions: Flow<List<FocusSessionEntity>> = utilDao.observeFocusSessions()
+    val allNamedTimers: Flow<List<NamedTimerEntity>> = utilDao.observeNamedTimers()
+    val allNotifications: Flow<List<NotificationRecordEntity>> = utilDao.observeNotifications()
+    val unreadNotificationCount: Flow<Int> = utilDao.observeUnreadNotificationCount()
+    val searchHistory: Flow<List<SearchHistoryEntity>> = utilDao.observeSearchHistory()
+    val achievementLocks: Flow<List<AchievementLockEntity>> = utilDao.observeAchievementLocks()
+    val allCompletedTaskRecords: Flow<List<CompletedTaskRecordEntity>> = taskDao.observeCompletedTaskRecords()
+    val hiddenPurgedTasks: Flow<List<TaskEntity>> = taskDao.observeHiddenPurgedTasks()
+    val hiddenPurgedEvents: Flow<List<CalendarEventEntity>> = calDao.observeHiddenPurgedEvents()
+    val hiddenPurgedHabits: Flow<List<HabitEntity>> = habitDao.observeHiddenPurgedHabits()
+    val hiddenPurgedCountdowns: Flow<List<CountdownEntity>> = utilDao.observeHiddenPurgedCountdowns()
+    val hiddenPurgedCourses: Flow<List<CourseEntity>> = utilDao.observeHiddenPurgedCourses()
+
+    fun observeTaskById(id: Long): Flow<TaskEntity?> = taskDao.observeTaskById(id)
+    fun observeSubtasks(taskId: Long): Flow<List<SubtaskEntity>> = taskDao.observeSubtasks(taskId)
+    fun observeSubtaskById(id: Long): Flow<SubtaskEntity?> = taskDao.observeSubtaskById(id)
+    suspend fun getSubtaskById(id: Long): SubtaskEntity? = taskDao.getSubtaskById(id)
+    fun observeRemindersForTask(taskId: Long): Flow<List<TaskReminderEntity>> = taskDao.observeRemindersForTask(taskId)
+    fun observeAttachmentsForTask(taskId: Long): Flow<List<TaskAttachmentEntity>> = taskDao.observeAttachmentsForTask(taskId)
+    fun observeHabitById(id: Long): Flow<HabitEntity?> = habitDao.observeHabitById(id)
+    fun observeLogsForHabit(habitId: Long): Flow<List<HabitLogEntity>> = habitDao.observeLogsForHabit(habitId)
+
+    /**
+     * First-launch & upgrade initialization:
+     * 1) Ensure default "收集箱" list exists.
+     * 2) Usage guide now lives in "设置 → 使用指南" (never pollutes the task list).
+     * 3) One-time safe cleanup removes untouched legacy seeded "使用指南" tasks & empty "使用指南" list.
+     */
+    suspend fun ensureInitialSeedData() {
+        val lists = orgDao.getListsOnce()
+        if (lists.none { it.isDefault }) {
+            orgDao.insertList(TaskListEntity(name = "收集箱", sortOrder = 0, isDefault = true))
+        }
+        val prefSnapshot = prefs.getSnapshot()
+        if (!prefSnapshot.guideTasksMigrated) {
+            val guideLists = lists.filter { !it.isDefault && it.name == "使用指南" }
+            if (guideLists.isNotEmpty()) {
+                val allTasks = taskDao.getAllTasksOnce()
+                var removedAny = false
+                guideLists.forEach { gList ->
+                    val tasksInGuideList = allTasks.filter { it.listId == gList.id }
+                    val legacyTasks = tasksInGuideList.filter { it.title in AppUsageGuide.legacySeededTitles }
+                    legacyTasks.forEach { t ->
+                        taskDao.deleteSubtasksByTaskId(t.id)
+                        taskDao.deleteRemindersByTaskId(t.id)
+                        taskDao.deleteAttachmentsByTaskId(t.id)
+                        taskDao.deleteTaskById(t.id)
+                        onSourceInvalidated("task", t.id)
+                        removedAny = true
+                    }
+                    // Delete the "使用指南" list itself only if no user-created tasks remain inside it
+                    val remainingUserTasks = tasksInGuideList.size - legacyTasks.size
+                    if (remainingUserTasks == 0) {
+                        orgDao.deleteSectionsByListId(gList.id)
+                        orgDao.deleteListById(gList.id)
+                        removedAny = true
+                    }
+                }
+                if (removedAny) {
+                    onDataMutated()
+                }
+            }
+            prefs.setGuideSeeded(true)
+            prefs.setGuideTasksMigrated(true)
+        }
+    }
+
+    // --- Task CRUD & Lifecycle ---
+
+    suspend fun getTaskById(id: Long): TaskEntity? = taskDao.getTaskById(id)
+
+    suspend fun getSubtasksOnce(taskId: Long): List<SubtaskEntity> = taskDao.getSubtasksOnce(taskId)
+
+    /**
+     * Restores a task (and its subtask completion flags/due dates) after an accidental widget checkmark tap.
+     */
+    suspend fun restoreTaskSnapshotForUndo(
+        taskId: Long,
+        previousStatus: Int,
+        previousDueAt: Long?,
+        previousCompletedAt: Long?,
+        previousSubtaskStates: Map<Long, Pair<Boolean, Long?>>
+    ) {
+        val current = taskDao.getTaskById(taskId) ?: return
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            taskDao.updateTask(
+                current.copy(
+                    status = previousStatus,
+                    dueAt = previousDueAt,
+                    completedAt = previousCompletedAt,
+                    updatedAt = now
+                )
+            )
+            if (previousSubtaskStates.isNotEmpty()) {
+                val subs = taskDao.getSubtasksOnce(taskId)
+                subs.forEach { sub ->
+                    val prev = previousSubtaskStates[sub.id]
+                    if (prev != null) {
+                        taskDao.updateSubtask(sub.copy(isDone = prev.first, dueAt = prev.second))
+                    }
+                }
+            }
+            if (!current.isNote) {
+                if (previousCompletedAt != null) {
+                    taskDao.upsertCompletedTaskRecord(
+                        CompletedTaskRecordEntity(
+                            taskId = current.id,
+                            title = current.title,
+                            tagsCsv = current.tagsCsv,
+                            createdAt = current.createdAt,
+                            completedAt = previousCompletedAt
+                        )
+                    )
+                } else if (previousStatus == TaskStatus.TODO) {
+                    taskDao.deleteCompletedTaskRecord(taskId)
+                    taskDao.deleteCompletedTaskRecord(
+                        CompletedTaskLedger.recurringOccurrenceRecordId(taskId, DateTimeUtil.today())
+                    )
+                }
+            }
+        }
+        if (!current.isNote && previousStatus == TaskStatus.TODO && previousCompletedAt == null) {
+            prefs.removeDailyMitDoneSnapshot(DateTimeUtil.today().toIsoString(), taskId)
+        }
+        onDataMutated()
+    }
+
+    suspend fun saveTask(
+        task: TaskEntity,
+        reminders: List<TaskReminderEntity>? = null
+    ): Long {
+        val now = System.currentTimeMillis()
+        val normalizedTags = parseTagNames(task.tagsCsv)
+        val normalizedTagsCsv = normalizedTags.joinToString(",")
+        val existingTask = if (task.id != 0L) taskDao.getTaskById(task.id) else null
+        val prevDueDate = existingTask?.dueAt?.let { DateTimeUtil.fromMillis(it) }
+        val nextDueDate = task.dueAt?.let { DateTimeUtil.fromMillis(it) }
+        val ruleChanged = existingTask == null || existingTask.recurrenceRule != task.recurrenceRule
+        val dueDateChanged = existingTask != null && nextDueDate != null && prevDueDate != nextDueDate
+        val anchorDate = if (!task.recurrenceRule.isNullOrBlank()) {
+            if (ruleChanged || dueDateChanged) {
+                nextDueDate?.toIsoString() ?: DateTimeUtil.today().toIsoString()
+            } else {
+                task.recurrenceAnchorDate
+                    ?: existingTask?.recurrenceAnchorDate
+                    ?: nextDueDate?.toIsoString()
+                    ?: DateTimeUtil.today().toIsoString()
+            }
+        } else null
+
+        // Confirmed rule: if moving to a list where sectionId doesn't match, try matching same-name section, else clear
+        var finalSectionId = task.sectionId
+        if (task.listId == null) {
+            finalSectionId = null
+        } else if (finalSectionId != null) {
+            val targetSections = orgDao.getSectionsForListOnce(task.listId)
+            if (targetSections.none { it.id == finalSectionId }) {
+                val allSec = orgDao.getAllSectionsOnce()
+                val oldName = allSec.firstOrNull { it.id == finalSectionId }?.name
+                finalSectionId = oldName?.let { n -> targetSections.firstOrNull { it.name == n }?.id }
+            }
+        }
+
+        val preservedCreatedAt = existingTask?.createdAt
+            ?: if (task.id == 0L) now else task.createdAt.takeIf { it > 0L } ?: now
+
+        val normalizedQuadrant = if (task.quadrant != TaskQuadrant.UNASSIGNED) {
+            task.quadrant
+        } else {
+            TaskQuadrant.fromPriority(task.priority)
+        }
+        val normalizedPriority = TaskQuadrant.toPriority(normalizedQuadrant)
+
+        val toSave = task.copy(
+            quadrant = normalizedQuadrant,
+            priority = normalizedPriority,
+            tagsCsv = normalizedTagsCsv,
+            sectionId = finalSectionId,
+            recurrenceAnchorDate = anchorDate,
+            createdAt = preservedCreatedAt,
+            updatedAt = now
+        )
+
+        val savedId = db.withTransaction {
+            val id = taskDao.insertTask(toSave)
+            // Auto-register any new tags
+            normalizedTags.forEach { tagName ->
+                if (orgDao.getTagByName(tagName) == null) {
+                    val existingCount = orgDao.getTagsOnce().size
+                    val color = PresetSixColors[existingCount % PresetSixColors.size]
+                    orgDao.insertTagIgnore(TagEntity(name = tagName, colorArgb = color))
+                }
+            }
+            if (reminders != null) {
+                taskDao.deleteRemindersByTaskId(id)
+                reminders.forEach { r ->
+                    taskDao.insertReminder(r.copy(id = 0, taskId = id))
+                }
+            }
+            if (!toSave.isNote) {
+                if (toSave.status == TaskStatus.DONE && toSave.completedAt != null) {
+                    taskDao.upsertCompletedTaskRecord(
+                        CompletedTaskRecordEntity(
+                            taskId = id,
+                            title = toSave.title,
+                            tagsCsv = toSave.tagsCsv,
+                            createdAt = toSave.createdAt,
+                            completedAt = toSave.completedAt
+                        )
+                    )
+                } else if (toSave.status == TaskStatus.TODO && toSave.completedAt == null) {
+                    taskDao.deleteCompletedTaskRecord(id)
+                }
+            }
+            // Keep linked Day View timebox event titles in sync when a task is renamed
+            if (existingTask != null && existingTask.title != toSave.title) {
+                val expectedTitle = TimeboxEventUtil.formatTitle(toSave.title)
+                calDao.getAllEventsOnce()
+                    .filter { !it.isTrashed && TimeboxEventUtil.extractLinkedTaskId(it) == id }
+                    .forEach { ev ->
+                        if (ev.title != expectedTitle) {
+                            calDao.updateEvent(ev.copy(title = expectedTitle, updatedAt = now))
+                        }
+                    }
+            }
+            id
+        }
+        onDataMutated()
+        return savedId
+    }
+
+    /**
+     * Toggle completion of a task.
+     * Confirmed rules:
+     * - Non-recurring task marked DONE -> automatically marks all subtasks DONE.
+     * - Recurring task marked DONE -> advances dueAt to next occurrence, stays TODO, resets all subtasks to undone.
+     */
+    /**
+     * Authoritative prerequisite lock check for any parent task (`nodeId > 0`) or encoded subtask node.
+     * Returns a user-facing lock reason starting with "🔒" if blocked, or null if unlocked.
+     */
+    suspend fun getBlockingPrerequisitesMessage(nodeId: Long): String? {
+        if (!TaskDependencyEngine.isValidNodeId(nodeId)) return null
+        val prereqMap = TaskDependencyEngine.parsePrerequisites(prefs.getSnapshot().taskPrerequisitesJson)
+        val subId = TaskDependencyEngine.decodeSubtaskNodeId(nodeId)
+        val hasDirectPrereq = prereqMap[nodeId]?.isNotEmpty() == true
+        val parentId = if (subId != null) taskDao.getSubtaskById(subId)?.taskId else null
+        val hasParentPrereq = parentId != null && prereqMap[parentId]?.isNotEmpty() == true
+        if (!hasDirectPrereq && !hasParentPrereq) return null
+
+        val allTasksById = taskDao.getAllTasksOnce().associateBy { it.id }
+        val allSubtasksById = taskDao.getAllSubtasksOnce().associateBy { it.id }
+        val completedIds = TaskDependencyEngine.extractCompletedRecordIds(taskDao.getAllCompletedTaskRecordsOnce())
+        val blocking = TaskDependencyEngine.blockingPrerequisitesForNode(
+            nodeId = nodeId,
+            tasksById = allTasksById,
+            subtasksById = allSubtasksById,
+            prerequisitesMap = prereqMap,
+            completedRecordIds = completedIds,
+            today = DateTimeUtil.today()
+        )
+        if (blocking.isEmpty()) return null
+        val firstTitle = blocking.first().displayTitle
+        val suffix = if (blocking.size > 1) " 等 ${blocking.size} 项" else ""
+        return "🔒 需先完成前置任务「$firstTitle」$suffix"
+    }
+
+    suspend fun toggleTaskCompletion(taskId: Long): String? {
+        val task = taskDao.getTaskById(taskId) ?: return null
+        if (task.isNote) return null
+        val now = System.currentTimeMillis()
+        var toastMsg: String? = null
+
+        val today = DateTimeUtil.today()
+        val todayIso = today.toIsoString()
+        val prereqMap = TaskDependencyEngine.parsePrerequisites(prefs.getSnapshot().taskPrerequisitesJson)
+        if (task.status == TaskStatus.TODO && prereqMap[taskId]?.isNotEmpty() == true) {
+            val allTasksById = taskDao.getAllTasksOnce().associateBy { it.id }
+            val allSubtasksById = taskDao.getAllSubtasksOnce().associateBy { it.id }
+            val completedIds = TaskDependencyEngine.extractCompletedRecordIds(taskDao.getAllCompletedTaskRecordsOnce())
+            val blocking = TaskDependencyEngine.blockingPrerequisitesForNode(
+                nodeId = taskId,
+                tasksById = allTasksById,
+                subtasksById = allSubtasksById,
+                prerequisitesMap = prereqMap,
+                completedRecordIds = completedIds,
+                today = today
+            )
+            if (blocking.isNotEmpty()) {
+                val firstTitle = blocking.first().displayTitle
+                val suffix = if (blocking.size > 1) " 等 ${blocking.size} 项" else ""
+                return "🔒 需先完成前置任务「$firstTitle」$suffix"
+            }
+        }
+        var markedDoneNow = false
+        var markedUndoneNow = false
+        var subtasksAutoCompleted = false
+        val subtaskIdsToInvalidate = mutableListOf<Long>()
+
+        db.withTransaction {
+            if (task.status == TaskStatus.ARCHIVED || task.status == TaskStatus.TRASHED) {
+                // Restore archived or trashed task to TODO
+                taskDao.updateTask(task.copy(status = TaskStatus.TODO, completedAt = null, updatedAt = now))
+                taskDao.deleteCompletedTaskRecord(taskId)
+                markedUndoneNow = true
+                toastMsg = "已恢复为未完成任务"
+            } else if (!task.recurrenceRule.isNullOrBlank() && task.status == TaskStatus.TODO) {
+                val curDue = task.dueAt ?: now
+                val curDate = DateTimeUtil.fromMillis(curDue)
+                val anchor = task.recurrenceAnchorDate?.let { DateYmd.parse(it) } ?: curDate
+                val exceptions = RecurrenceEngine.parseExceptions(task.exceptionDatesCsv).toSet()
+                val nextDate = RecurrenceEngine.nextOccurrenceAfter(anchor, curDate, task.recurrenceRule, exceptions)
+                if (nextDate != null) {
+                    val nextDue = if (task.isAllDay) {
+                        nextDate.toStartOfDayMillis()
+                    } else {
+                        val hm = DateTimeUtil.timeFromMillis(curDue)
+                        nextDate.toMillisAt(hm.hour, hm.minute)
+                    }
+                    taskDao.updateTask(task.copy(dueAt = nextDue, progress = 0, updatedAt = now))
+                    taskDao.upsertCompletedTaskRecord(
+                        CompletedTaskRecordEntity(
+                            taskId = CompletedTaskLedger.recurringOccurrenceRecordId(task.id, curDate),
+                            title = task.title,
+                            tagsCsv = task.tagsCsv,
+                            createdAt = task.createdAt,
+                            completedAt = now
+                        )
+                    )
+                    markedDoneNow = true
+                    // Reset subtasks and advance subtasks with independent recurrence
+                    val subs = taskDao.getSubtasksOnce(taskId)
+                    subs.forEach { sub ->
+                        subtaskIdsToInvalidate.add(sub.id)
+                        if (!sub.recurrenceRule.isNullOrBlank() && sub.dueAt != null) {
+                            val subDate = DateTimeUtil.fromMillis(sub.dueAt)
+                            val subAnchor = sub.recurrenceAnchorDate?.let { DateYmd.parse(it) } ?: subDate
+                            val subNext = RecurrenceEngine.nextOccurrenceAfter(subAnchor, subDate, sub.recurrenceRule)
+                            if (subNext != null) {
+                                val nextSubDue = if (sub.isAllDay) subNext.toStartOfDayMillis()
+                                else {
+                                    val hm = DateTimeUtil.timeFromMillis(sub.dueAt)
+                                    subNext.toMillisAt(hm.hour, hm.minute)
+                                }
+                                taskDao.updateSubtask(
+                                    sub.copy(
+                                        isDone = false,
+                                        progress = 0,
+                                        dueAt = nextSubDue,
+                                        recurrenceAnchorDate = subAnchor.toIsoString()
+                                    )
+                                )
+                            } else {
+                                taskDao.updateSubtask(
+                                    sub.copy(
+                                        isDone = true,
+                                        recurrenceAnchorDate = subAnchor.toIsoString()
+                                    )
+                                )
+                            }
+                        } else {
+                            taskDao.updateSubtask(sub.copy(isDone = false, progress = 0))
+                        }
+                    }
+                    toastMsg = "已推进至下一次：${nextDate.toIsoString()}"
+                } else {
+                    taskDao.updateTask(task.copy(status = TaskStatus.DONE, completedAt = now, updatedAt = now))
+                    taskDao.getSubtasksOnce(taskId).forEach { subtaskIdsToInvalidate.add(it.id) }
+                    taskDao.setAllSubtasksDone(taskId, true)
+                    taskDao.upsertCompletedTaskRecord(
+                        CompletedTaskRecordEntity(
+                            taskId = task.id,
+                            title = task.title,
+                            tagsCsv = task.tagsCsv,
+                            createdAt = task.createdAt,
+                            completedAt = now
+                        )
+                    )
+                    markedDoneNow = true
+                    subtasksAutoCompleted = true
+                }
+            } else if (task.status == TaskStatus.TODO) {
+                taskDao.updateTask(task.copy(status = TaskStatus.DONE, completedAt = now, updatedAt = now))
+                // Confirmed rule: completing parent auto-completes all subtasks!
+                taskDao.getSubtasksOnce(taskId).forEach { subtaskIdsToInvalidate.add(it.id) }
+                taskDao.setAllSubtasksDone(taskId, true)
+                taskDao.upsertCompletedTaskRecord(
+                    CompletedTaskRecordEntity(
+                        taskId = task.id,
+                        title = task.title,
+                        tagsCsv = task.tagsCsv,
+                        createdAt = task.createdAt,
+                        completedAt = now
+                    )
+                )
+                markedDoneNow = true
+                subtasksAutoCompleted = true
+            } else {
+                taskDao.updateTask(task.copy(status = TaskStatus.TODO, completedAt = null, updatedAt = now))
+                taskDao.deleteCompletedTaskRecord(taskId)
+                markedUndoneNow = true
+            }
+        }
+        if (markedDoneNow) {
+            recordMitCompletionIfApplicable(task.id, task.title, todayIso)
+            if (prereqMap.isNotEmpty()) {
+                val allTasksAfter = taskDao.getAllTasksOnce()
+                val allSubtasksAfter = taskDao.getAllSubtasksOnce()
+                val completedIdsAfter = TaskDependencyEngine.extractCompletedRecordIds(taskDao.getAllCompletedTaskRecordsOnce())
+                val completedNodes = buildSet {
+                    add(task.id)
+                    if (subtasksAutoCompleted) {
+                        subtaskIdsToInvalidate.forEach { add(FocusGoalFilter.encodeSubtaskFocusId(it)) }
+                    }
+                }
+                val newlyUnlocked = TaskDependencyEngine.nodesNewlyUnlockedByCompleting(
+                    completedNodeIds = completedNodes,
+                    tasksAfterCompletion = allTasksAfter,
+                    subtasksAfterCompletion = allSubtasksAfter,
+                    prerequisitesMap = prereqMap,
+                    completedRecordIdsAfter = completedIdsAfter,
+                    today = today
+                )
+                if (newlyUnlocked.isNotEmpty()) {
+                    val unlockMsg = if (newlyUnlocked.size == 1) {
+                        "🔓 已解锁「${newlyUnlocked.first().displayTitle}」"
+                    } else {
+                        "🔓 已解锁 ${newlyUnlocked.size} 项后续任务"
+                    }
+                    toastMsg = if (toastMsg.isNullOrBlank()) unlockMsg else "$toastMsg · $unlockMsg"
+                }
+            }
+        } else if (markedUndoneNow) {
+            prefs.removeDailyMitDoneSnapshot(todayIso, taskId)
+        }
+        onSourceInvalidated("task", taskId)
+        subtaskIdsToInvalidate.forEach { onSourceInvalidated("subtask", it) }
+        evaluateAndLockAchievements()
+        onDataMutated()
+        return toastMsg
+    }
+
+    private suspend fun recordMitCompletionIfApplicable(rawMitId: Long, title: String, todayIso: String) {
+        val pref = prefs.getSnapshot()
+        if (pref.dailyMitDateIso != todayIso || rawMitId !in pref.dailyMitTaskIds) return
+        val existingSnaps = CompletedTaskLedger.parseMitDoneSnapshots(pref.dailyMitDoneSnapshotsJson, todayIso)
+        val donePairs = LinkedHashMap<Long, String>()
+        existingSnaps.forEach { donePairs[it.taskId] = it.title }
+        donePairs[rawMitId] = title.ifBlank { "(无标题)" }
+
+        var anyUndoneLive = false
+        for (id in pref.dailyMitTaskIds) {
+            if (id > 0L) {
+                val t = taskDao.getTaskById(id) ?: continue
+                if (t.status == TaskStatus.TRASHED || t.status == TaskStatus.ARCHIVED || t.status == TaskStatus.PURGED_HIDDEN) continue
+                if (t.status == TaskStatus.DONE || t.id in donePairs) {
+                    donePairs[t.id] = t.title.ifBlank { "(无标题)" }
+                } else {
+                    anyUndoneLive = true
+                }
+            } else if (id < 0L) {
+                val sub = taskDao.getSubtaskById(-id) ?: continue
+                val parent = taskDao.getTaskById(sub.taskId) ?: continue
+                if (parent.status == TaskStatus.TRASHED || parent.status == TaskStatus.ARCHIVED || parent.status == TaskStatus.PURGED_HIDDEN) continue
+                if (sub.isDone || parent.status == TaskStatus.DONE || id in donePairs) {
+                    donePairs[id] = sub.title.ifBlank { "(无标题子任务)" }
+                } else {
+                    anyUndoneLive = true
+                }
+            }
+        }
+        val allCleared = !anyUndoneLive && donePairs.isNotEmpty()
+        prefs.recordDailyMitDoneSnapshots(
+            dateIso = todayIso,
+            doneItems = donePairs.entries.map { it.key to it.value },
+            markAllCleared = allCleared
+        )
+    }
+
+    suspend fun toggleTaskPin(taskId: Long) {
+        val task = taskDao.getTaskById(taskId) ?: return
+        val now = System.currentTimeMillis()
+        taskDao.updateTask(
+            task.copy(
+                isPinned = !task.isPinned,
+                pinnedAt = if (!task.isPinned) now else 0L,
+                updatedAt = now
+            )
+        )
+        onDataMutated()
+    }
+
+    suspend fun archiveTask(taskId: Long) {
+        val task = taskDao.getTaskById(taskId) ?: return
+        val subIds = taskDao.getSubtasksOnce(taskId).map { it.id }
+        taskDao.updateTask(task.copy(status = TaskStatus.ARCHIVED, updatedAt = System.currentTimeMillis()))
+        onSourceInvalidated("task", taskId)
+        subIds.forEach { onSourceInvalidated("subtask", it) }
+        onDataMutated()
+    }
+
+    suspend fun restoreArchivedTask(taskId: Long) {
+        val task = taskDao.getTaskById(taskId) ?: return
+        db.withTransaction {
+            taskDao.updateTask(task.copy(status = TaskStatus.TODO, completedAt = null, updatedAt = System.currentTimeMillis()))
+            taskDao.deleteCompletedTaskRecord(taskId)
+        }
+        prefs.removeDailyMitDoneSnapshot(DateTimeUtil.today().toIsoString(), taskId)
+        onDataMutated()
+    }
+
+    suspend fun duplicateTask(taskId: Long): Long? {
+        val original = taskDao.getTaskById(taskId) ?: return null
+        val subtasks = taskDao.getSubtasksOnce(taskId)
+        val reminders = taskDao.getRemindersForTaskOnce(taskId)
+        val now = System.currentTimeMillis()
+        val newId = db.withTransaction {
+            val inserted = taskDao.insertTask(
+                original.copy(
+                    id = 0,
+                    status = TaskStatus.TODO,
+                    progress = 0,
+                    isPinned = false,
+                    pinnedAt = 0L,
+                    exceptionDatesCsv = "", // F-13.7: clear exceptions when duplicating
+                    completedAt = null,
+                    createdAt = now,
+                    updatedAt = now
+                )
+            )
+            subtasks.forEach { s ->
+                taskDao.insertSubtask(s.copy(id = 0, taskId = inserted, isDone = false))
+            }
+            reminders.forEach { r ->
+                taskDao.insertReminder(r.copy(id = 0, taskId = inserted))
+            }
+            inserted
+        }
+        onDataMutated()
+        return newId
+    }
+
+    /**
+     * Soft-delete a task into the Recycle Bin (preserving subtasks, reminders, and attachments for restoration).
+     * Immediately revokes active alarms/notifications and returns a 5-second Undo snapshot.
+     */
+    suspend fun moveTaskToTrash(taskId: Long): UndoSnapshot.TrashedTask? {
+        val task = taskDao.getTaskById(taskId) ?: return null
+        if (task.status == TaskStatus.TRASHED || task.status == TaskStatus.PURGED_HIDDEN) return null
+        val now = System.currentTimeMillis()
+        val subIds = taskDao.getSubtasksOnce(taskId).map { it.id }
+        var linkedTimeboxes: List<CalendarEventEntity> = emptyList()
+        db.withTransaction {
+            if (!task.isNote && task.completedAt != null) {
+                taskDao.upsertCompletedTaskRecord(
+                    CompletedTaskRecordEntity(
+                        taskId = task.id,
+                        title = task.title,
+                        tagsCsv = task.tagsCsv,
+                        createdAt = task.createdAt,
+                        completedAt = task.completedAt
+                    )
+                )
+            }
+            taskDao.updateTask(
+                task.copy(
+                    status = TaskStatus.TRASHED,
+                    isPinned = false,
+                    pinnedAt = 0L,
+                    updatedAt = now
+                )
+            )
+            // Clean up any linked Day View timebox blocks so orphaned blocks don't linger,
+            // while capturing them in the UndoSnapshot so Undo restores them intact
+            linkedTimeboxes = calDao.getAllEventsOnce()
+                .filter { TimeboxEventUtil.extractLinkedTaskId(it) == taskId }
+            linkedTimeboxes.forEach { ev -> calDao.deleteEventById(ev.id) }
+        }
+        if (!task.isNote && task.completedAt != null) {
+            recordMitCompletionIfApplicable(task.id, task.title, DateTimeUtil.today().toIsoString())
+        }
+        onSourceInvalidated("task", taskId)
+        subIds.forEach { onSourceInvalidated("subtask", it) }
+        onDataMutated()
+        return UndoSnapshot.TrashedTask(previousTask = task, linkedTimeboxEvents = linkedTimeboxes)
+    }
+
+    /**
+     * Restore a task from the Recycle Bin back to its prior completion state (DONE if completedAt != null, else TODO).
+     */
+    suspend fun restoreTaskFromTrash(taskId: Long): Boolean {
+        val task = taskDao.getTaskById(taskId) ?: return false
+        if (task.status != TaskStatus.TRASHED && task.status != TaskStatus.PURGED_HIDDEN) return false
+        val targetStatus = if (task.completedAt != null) TaskStatus.DONE else TaskStatus.TODO
+        taskDao.updateTask(
+            task.copy(
+                status = targetStatus,
+                purgedAt = null,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+        onDataMutated()
+        return true
+    }
+
+    /**
+     * Single permanent delete returning UndoSnapshot (kept for explicit undoable permanent actions).
+     */
+    suspend fun deleteTaskForUndo(taskId: Long): UndoSnapshot.DeletedTask? {
+        val task = taskDao.getTaskById(taskId) ?: return null
+        val subs = taskDao.getSubtasksOnce(taskId)
+        val rems = taskDao.getRemindersForTaskOnce(taskId)
+        val atts = taskDao.getAttachmentsForTaskOnce(taskId)
+        var linkedTimeboxes: List<CalendarEventEntity> = emptyList()
+        db.withTransaction {
+            if (!task.isNote && task.completedAt != null) {
+                taskDao.upsertCompletedTaskRecord(
+                    CompletedTaskRecordEntity(
+                        taskId = task.id,
+                        title = task.title,
+                        tagsCsv = task.tagsCsv,
+                        createdAt = task.createdAt,
+                        completedAt = task.completedAt
+                    )
+                )
+            }
+            taskDao.deleteSubtasksByTaskId(taskId)
+            taskDao.deleteRemindersByTaskId(taskId)
+            taskDao.deleteAttachmentsByTaskId(taskId)
+            taskDao.deleteTaskById(taskId)
+            linkedTimeboxes = calDao.getAllEventsOnce()
+                .filter { TimeboxEventUtil.extractLinkedTaskId(it) == taskId }
+            linkedTimeboxes.forEach { ev -> calDao.deleteEventById(ev.id) }
+        }
+        // Fixes B-01: immediately revoke alarm, snooze, and active notification
+        onSourceInvalidated("task", taskId)
+        subs.forEach { onSourceInvalidated("subtask", it.id) }
+        prefs.removeNodesFromPrerequisites(
+            listOf(taskId) + subs.map { FocusGoalFilter.encodeSubtaskFocusId(it.id) }
+        )
+        onDataMutated()
+        return UndoSnapshot.DeletedTask(task, subs, rems, atts, linkedTimeboxes)
+    }
+
+    /**
+     * Permanently clear a task from Recycle Bin.
+     * When [forceImmediate] is false and `trashPurgeDelayDays > 0`, hides the task in pending-purge state
+     * before physical deletion. Always preserves completed-task reward credit in `completed_task_records`.
+     */
+    suspend fun deleteTaskPermanently(taskId: Long, forceImmediate: Boolean = false) {
+        val task = taskDao.getTaskById(taskId) ?: return
+        val subIds = taskDao.getSubtasksOnce(taskId).map { it.id }
+        val delayDays = if (forceImmediate) 0 else prefs.getSnapshot().trashPurgeDelayDays
+        val now = System.currentTimeMillis()
+        if (!task.isNote && task.completedAt != null) {
+            taskDao.upsertCompletedTaskRecord(
+                CompletedTaskRecordEntity(
+                    taskId = task.id,
+                    title = task.title,
+                    tagsCsv = task.tagsCsv,
+                    createdAt = task.createdAt,
+                    completedAt = task.completedAt
+                )
+            )
+            recordMitCompletionIfApplicable(task.id, task.title, DateTimeUtil.today().toIsoString())
+        }
+        if (delayDays > 0) {
+            taskDao.updateTask(
+                task.copy(
+                    status = TaskStatus.PURGED_HIDDEN,
+                    purgedAt = now,
+                    isPinned = false,
+                    pinnedAt = 0L,
+                    updatedAt = now
+                )
+            )
+        } else {
+            val atts = taskDao.getAttachmentsForTaskOnce(taskId)
+            db.withTransaction {
+                taskDao.deleteSubtasksByTaskId(taskId)
+                taskDao.deleteRemindersByTaskId(taskId)
+                taskDao.deleteAttachmentsByTaskId(taskId)
+                taskDao.deleteTaskById(taskId)
+            }
+            atts.forEach { runCatching { File(it.filePath).delete() } }
+            prefs.removeNodesFromPrerequisites(
+                listOf(taskId) + subIds.map { FocusGoalFilter.encodeSubtaskFocusId(it) }
+            )
+        }
+        calDao.getAllEventsOnce()
+            .filter { TimeboxEventUtil.extractLinkedTaskId(it) == taskId }
+            .forEach { ev -> calDao.deleteEventById(ev.id) }
+        onSourceInvalidated("task", taskId)
+        subIds.forEach { onSourceInvalidated("subtask", it) }
+        onDataMutated()
+    }
+
+    /**
+     * Recurring task instance deletion:
+     * scope: 0 = this instance only, 1 = this and future, 2 = entire series (moves to Recycle Bin).
+     * Returns optional warning/error string (e.g. exception 190 warning or 200 block).
+     */
+    suspend fun deleteRecurringTaskScope(taskId: Long, instanceDate: DateYmd, scope: Int): Pair<Boolean, String?> {
+        val task = taskDao.getTaskById(taskId) ?: return false to "任务不存在"
+        val rule = task.recurrenceRule
+        if (rule.isNullOrBlank() || scope == 2) {
+            moveTaskToTrash(taskId)
+            return true to "已移入回收站"
+        }
+        val anchor = task.recurrenceAnchorDate?.let { DateYmd.parse(it) }
+            ?: task.dueAt?.let { DateTimeUtil.fromMillis(it) }
+            ?: instanceDate
+        val now = System.currentTimeMillis()
+        if (scope == 0) {
+            val exceptions = RecurrenceEngine.parseExceptions(task.exceptionDatesCsv).toMutableSet()
+            if (exceptions.size >= RecurrenceEngine.EXCEPTION_MAX_LIMIT && instanceDate !in exceptions) {
+                // Fixes B-03: Visible block at 200 instead of silent truncation
+                return false to "该重复任务的例外已达上限（200 条），请改用「此实例及以后」或「整个序列」删除"
+            }
+            exceptions.add(instanceDate)
+            val updatedExceptionsCsv = RecurrenceEngine.serializeExceptions(exceptions)
+            val nextDate = RecurrenceEngine.nextOccurrenceAfter(anchor, instanceDate, rule, exceptions)
+            if (nextDate == null) {
+                moveTaskToTrash(taskId)
+            } else {
+                val nextDue = if (task.isAllDay || task.dueAt == null) nextDate.toStartOfDayMillis()
+                else {
+                    val hm = DateTimeUtil.timeFromMillis(task.dueAt)
+                    nextDate.toMillisAt(hm.hour, hm.minute)
+                }
+                taskDao.updateTask(task.copy(dueAt = nextDue, exceptionDatesCsv = updatedExceptionsCsv, updatedAt = now))
+            }
+            onSourceInvalidated("task", taskId)
+            onDataMutated()
+            val warn = if (exceptions.size >= RecurrenceEngine.EXCEPTION_WARN_THRESHOLD) {
+                "该重复日程的例外已接近上限（${exceptions.size}/200 条），建议后续改用「此实例及以后」"
+            } else null
+            return true to warn
+        } else {
+            // scope == 1: this instance and future
+            val cutBefore = instanceDate.plusDays(-1)
+            val currentDueDate = task.dueAt?.let { DateTimeUtil.fromMillis(it) }
+            if (cutBefore < anchor || currentDueDate == null || currentDueDate >= instanceDate) {
+                // No uncompleted occurrence remains before instanceDate: move to Recycle Bin
+                // without fabricating a fake DONE completion or rewards.
+                moveTaskToTrash(taskId)
+                return true to "已删除此实例及以后（已移入回收站）"
+            } else {
+                // Keep the earlier pending occurrence active as TODO, truncating future recurrences.
+                val truncatedRule = RecurrenceEngine.truncateUntil(rule, instanceDate)
+                taskDao.updateTask(
+                    task.copy(
+                        recurrenceRule = truncatedRule,
+                        updatedAt = now
+                    )
+                )
+                onSourceInvalidated("task", taskId)
+                onDataMutated()
+                return true to "已终止后续重复计划"
+            }
+        }
+    }
+
+    /**
+     * Completes selected TODO tasks in topological passes so that if both a prerequisite and its
+     * dependent task are selected together, completing the prerequisite unlocks the dependent task
+     * in the next pass. Returns `(completedCount, blockedCount)`.
+     */
+    suspend fun batchCompleteTasks(ids: Set<Long>): Pair<Int, Int> {
+        val pending = ids.mapNotNull { id ->
+            val t = taskDao.getTaskById(id)
+            if (t != null && !t.isNote && t.status == TaskStatus.TODO) id else null
+        }.toMutableList()
+        var completedCount = 0
+        while (pending.isNotEmpty()) {
+            var progressed = false
+            val remaining = mutableListOf<Long>()
+            for (id in pending) {
+                val msg = toggleTaskCompletion(id)
+                if (msg != null && msg.startsWith("🔒")) {
+                    remaining.add(id)
+                } else {
+                    completedCount++
+                    progressed = true
+                }
+            }
+            pending.clear()
+            pending.addAll(remaining)
+            if (!progressed) break
+        }
+        return completedCount to pending.size
+    }
+
+    suspend fun batchRescheduleTasks(ids: Set<Long>, targetDueAt: Long?, isAllDay: Boolean): Int {
+        if (ids.isEmpty()) return 0
+        val now = System.currentTimeMillis()
+        val nextAnchor = targetDueAt?.let { DateTimeUtil.fromMillis(it).toIsoString() }
+        var updated = 0
+        db.withTransaction {
+            ids.forEach { id ->
+                val t = taskDao.getTaskById(id) ?: return@forEach
+                if (!t.isNote && t.status == TaskStatus.TODO) {
+                    val hasRecurrence = !t.recurrenceRule.isNullOrBlank()
+                    taskDao.updateTask(
+                        t.copy(
+                            dueAt = targetDueAt,
+                            isAllDay = if (targetDueAt == null) false else isAllDay,
+                            recurrenceRule = if (targetDueAt == null) null else t.recurrenceRule,
+                            recurrenceAnchorDate = when {
+                                targetDueAt == null -> null
+                                hasRecurrence -> nextAnchor
+                                else -> t.recurrenceAnchorDate
+                            },
+                            updatedAt = now
+                        )
+                    )
+                    updated++
+                }
+            }
+        }
+        if (updated > 0) onDataMutated()
+        return updated
+    }
+
+    suspend fun batchUpdateTasksQuadrant(ids: Set<Long>, quadrant: Int): Int {
+        if (ids.isEmpty()) return 0
+        val now = System.currentTimeMillis()
+        val mappedPriority = TaskQuadrant.toPriority(quadrant)
+        var updated = 0
+        db.withTransaction {
+            ids.forEach { id ->
+                val t = taskDao.getTaskById(id) ?: return@forEach
+                if (!t.isNote && t.status != TaskStatus.TRASHED && t.status != TaskStatus.PURGED_HIDDEN) {
+                    taskDao.updateTask(
+                        t.copy(
+                            quadrant = quadrant,
+                            priority = mappedPriority,
+                            updatedAt = now
+                        )
+                    )
+                    updated++
+                }
+            }
+        }
+        if (updated > 0) onDataMutated()
+        return updated
+    }
+
+    /**
+     * Bumps a task's progress percentage. If reaching 100% on a TODO task that is blocked by
+     * unfinished prerequisites, aborts before mutating progress and returns `null to lockMessage`.
+     */
+    suspend fun bumpTaskProgress(taskId: Long, deltaPercent: Int = 25): Pair<Int?, String?> {
+        val task = taskDao.getTaskById(taskId) ?: return null to null
+        if (task.isNote) return null to null
+        val next = (task.progress + deltaPercent).coerceIn(0, 100)
+        if (next >= 100 && task.status == TaskStatus.TODO) {
+            val lockMsg = getBlockingPrerequisitesMessage(taskId)
+            if (lockMsg != null) {
+                return null to lockMsg
+            }
+        }
+        val now = System.currentTimeMillis()
+        taskDao.updateTask(task.copy(progress = next, updatedAt = now))
+        val msg = if (next >= 100 && task.status == TaskStatus.TODO) {
+            toggleTaskCompletion(taskId)
+        } else {
+            onDataMutated()
+            null
+        }
+        return next to msg
+    }
+
+    suspend fun batchMoveTasksToList(ids: Set<Long>, targetListId: Long?) {
+        val now = System.currentTimeMillis()
+        val targetSections = targetListId?.let { orgDao.getSectionsForListOnce(it) }.orEmpty()
+        val allSecMap = orgDao.getAllSectionsOnce().associateBy { it.id }
+        db.withTransaction {
+            ids.forEach { id ->
+                val t = taskDao.getTaskById(id) ?: return@forEach
+                val newSecId = if (targetListId == null || t.sectionId == null) null
+                else {
+                    val oldName = allSecMap[t.sectionId]?.name
+                    oldName?.let { n -> targetSections.firstOrNull { it.name == n }?.id }
+                }
+                taskDao.updateTask(t.copy(listId = targetListId, sectionId = newSecId, updatedAt = now))
+            }
+        }
+        onDataMutated()
+    }
+
+    suspend fun batchMoveTasksToTrash(ids: Set<Long>) {
+        if (ids.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val doneTasksToSync = mutableListOf<Pair<Long, String>>()
+        val trashedTaskIds = mutableSetOf<Long>()
+        val subtaskIdsToInvalidate = mutableListOf<Long>()
+        db.withTransaction {
+            ids.forEach { id ->
+                val t = taskDao.getTaskById(id) ?: return@forEach
+                if (t.status != TaskStatus.TRASHED && t.status != TaskStatus.PURGED_HIDDEN) {
+                    if (!t.isNote && t.completedAt != null) {
+                        taskDao.upsertCompletedTaskRecord(
+                            CompletedTaskRecordEntity(
+                                taskId = t.id,
+                                title = t.title,
+                                tagsCsv = t.tagsCsv,
+                                createdAt = t.createdAt,
+                                completedAt = t.completedAt
+                            )
+                        )
+                        doneTasksToSync.add(t.id to t.title)
+                    }
+                    taskDao.updateTask(t.copy(status = TaskStatus.TRASHED, isPinned = false, pinnedAt = 0L, updatedAt = now))
+                    trashedTaskIds.add(id)
+                    taskDao.getSubtasksOnce(id).forEach { subtaskIdsToInvalidate.add(it.id) }
+                }
+            }
+            if (trashedTaskIds.isNotEmpty()) {
+                // Clean up any linked Day View timebox blocks for batch-trashed tasks
+                calDao.getAllEventsOnce()
+                    .filter { TimeboxEventUtil.extractLinkedTaskId(it) in trashedTaskIds }
+                    .forEach { ev -> calDao.deleteEventById(ev.id) }
+            }
+        }
+        if (doneTasksToSync.isNotEmpty()) {
+            val todayIso = DateTimeUtil.today().toIsoString()
+            doneTasksToSync.forEach { (id, title) ->
+                recordMitCompletionIfApplicable(id, title, todayIso)
+            }
+        }
+        ids.forEach { onSourceInvalidated("task", it) }
+        subtaskIdsToInvalidate.forEach { onSourceInvalidated("subtask", it) }
+        onDataMutated()
+    }
+
+    suspend fun batchRestoreTasksFromTrash(ids: Set<Long>) {
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            ids.forEach { id ->
+                val t = taskDao.getTaskById(id) ?: return@forEach
+                if (t.status == TaskStatus.TRASHED || t.status == TaskStatus.PURGED_HIDDEN) {
+                    val targetStatus = if (t.completedAt != null) TaskStatus.DONE else TaskStatus.TODO
+                    taskDao.updateTask(t.copy(status = targetStatus, purgedAt = null, updatedAt = now))
+                }
+            }
+        }
+        onDataMutated()
+    }
+
+    suspend fun batchDeleteTasks(ids: Set<Long>) {
+        ids.forEach { deleteTaskPermanently(it) }
+    }
+
+    suspend fun emptyTrash(): Int {
+        val trashed = taskDao.getAllTasksOnce().filter { it.status == TaskStatus.TRASHED }
+        trashed.forEach { deleteTaskPermanently(it.id) }
+        return trashed.size
+    }
+
+    suspend fun clearCompletedTasks(): Int {
+        val all = taskDao.getAllTasksOnce()
+        val toTrash = all.filter { it.status == TaskStatus.DONE && it.recurrenceRule.isNullOrBlank() }
+        if (toTrash.isNotEmpty()) {
+            batchMoveTasksToTrash(toTrash.map { it.id }.toSet())
+        }
+        return toTrash.size
+    }
+
+    suspend fun updateTaskQuadrant(taskId: Long, quadrant: Int) {
+        val t = taskDao.getTaskById(taskId) ?: return
+        taskDao.updateTask(
+            t.copy(
+                quadrant = quadrant,
+                priority = TaskQuadrant.toPriority(quadrant),
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+        onDataMutated()
+    }
+
+    suspend fun updateTaskKanbanColumn(taskId: Long, columnId: Long?) {
+        val t = taskDao.getTaskById(taskId) ?: return
+        taskDao.updateTask(t.copy(kanbanColumnId = columnId, updatedAt = System.currentTimeMillis()))
+        onDataMutated()
+    }
+
+    suspend fun reorderTasksManually(orderedIds: List<Long>) {
+        db.withTransaction {
+            orderedIds.forEachIndexed { index, id ->
+                val t = taskDao.getTaskById(id) ?: return@forEachIndexed
+                taskDao.updateTask(t.copy(manualOrder = index.toDouble()))
+            }
+        }
+        onDataMutated()
+    }
+
+    // --- Subtasks ---
+    suspend fun addSubtask(taskId: Long, title: String): Long {
+        val now = System.currentTimeMillis()
+        val existing = taskDao.getSubtasksOnce(taskId)
+        val id = db.withTransaction {
+            val inserted = taskDao.insertSubtask(
+                SubtaskEntity(
+                    taskId = taskId,
+                    title = title.trim(),
+                    sortOrder = existing.size,
+                    createdAt = now,
+                    updatedAt = now
+                )
+            )
+            taskDao.touchTaskUpdatedAt(taskId, now)
+            inserted
+        }
+        onDataMutated()
+        return id
+    }
+
+    suspend fun updateSubtask(subtask: SubtaskEntity): String? {
+        val prev = taskDao.getSubtaskById(subtask.id)
+        val now = System.currentTimeMillis()
+        val today = DateTimeUtil.today()
+        val encodedSubId = FocusGoalFilter.encodeSubtaskFocusId(subtask.id)
+        val prereqMap = TaskDependencyEngine.parsePrerequisites(prefs.getSnapshot().taskPrerequisitesJson)
+        val markingDoneNow = prev != null && !prev.isDone && subtask.isDone
+        if (markingDoneNow && prereqMap.isNotEmpty()) {
+            val allTasksById = taskDao.getAllTasksOnce().associateBy { it.id }
+            val allSubtasksById = taskDao.getAllSubtasksOnce().associateBy { it.id }
+            val completedIds = TaskDependencyEngine.extractCompletedRecordIds(taskDao.getAllCompletedTaskRecordsOnce())
+            val blocking = TaskDependencyEngine.blockingPrerequisitesForNode(
+                nodeId = encodedSubId,
+                tasksById = allTasksById,
+                subtasksById = allSubtasksById,
+                prerequisitesMap = prereqMap,
+                completedRecordIds = completedIds,
+                today = today
+            )
+            if (blocking.isNotEmpty()) {
+                val firstTitle = blocking.first().displayTitle
+                val suffix = if (blocking.size > 1) " 等 ${blocking.size} 项" else ""
+                return "🔒 需先完成前置任务「$firstTitle」$suffix"
+            }
+        }
+        val prevSubDueDate = prev?.dueAt?.let { DateTimeUtil.fromMillis(it) }
+        val nextSubDueDate = subtask.dueAt?.let { DateTimeUtil.fromMillis(it) }
+        val subDueDateChanged = prev != null && nextSubDueDate != null && prevSubDueDate != nextSubDueDate
+        val resolvedAnchorDate = if (subtask.recurrenceRule.isNullOrBlank()) {
+            null
+        } else if (prev == null || prev.recurrenceRule != subtask.recurrenceRule || subDueDateChanged) {
+            DateTimeUtil.fromMillis(subtask.dueAt ?: now).toIsoString()
+        } else {
+            subtask.recurrenceAnchorDate
+                ?: prev.recurrenceAnchorDate
+                ?: DateTimeUtil.fromMillis(subtask.dueAt ?: now).toIsoString()
+        }
+        val stamped = subtask.copy(
+            recurrenceAnchorDate = resolvedAnchorDate,
+            createdAt = if (subtask.createdAt > 0L) subtask.createdAt else now,
+            updatedAt = now
+        )
+        var toastMsg: String? = null
+        var recurringAdvanced = false
+        var completedSubOccurrenceDate = today
+        val finalSubtask = if (
+            markingDoneNow &&
+            !stamped.recurrenceRule.isNullOrBlank()
+        ) {
+            val baseDue = stamped.dueAt ?: now
+            val curDate = DateTimeUtil.fromMillis(baseDue)
+            val anchorDate = stamped.recurrenceAnchorDate?.let { DateYmd.parse(it) } ?: curDate
+            val nextDate = RecurrenceEngine.nextOccurrenceAfter(anchorDate, curDate, stamped.recurrenceRule)
+            if (nextDate != null) {
+                val nextDue = if (stamped.isAllDay) {
+                    nextDate.toStartOfDayMillis()
+                } else {
+                    val hm = DateTimeUtil.timeFromMillis(baseDue)
+                    nextDate.toMillisAt(hm.hour, hm.minute)
+                }
+                recurringAdvanced = true
+                completedSubOccurrenceDate = curDate
+                toastMsg = "子任务已推进至下一次：${nextDate.toIsoString()}"
+                stamped.copy(
+                    isDone = false,
+                    progress = 0,
+                    dueAt = nextDue,
+                    recurrenceAnchorDate = anchorDate.toIsoString()
+                )
+            } else {
+                stamped
+            }
+        } else {
+            stamped
+        }
+        db.withTransaction {
+            taskDao.updateSubtask(finalSubtask)
+            taskDao.touchTaskUpdatedAt(subtask.taskId, now)
+            if (recurringAdvanced) {
+                taskDao.upsertCompletedTaskRecord(
+                    CompletedTaskRecordEntity(
+                        taskId = CompletedTaskLedger.recurringSubtaskOccurrenceRecordId(finalSubtask.id, completedSubOccurrenceDate),
+                        title = finalSubtask.title,
+                        tagsCsv = finalSubtask.tagsCsv,
+                        createdAt = finalSubtask.createdAt,
+                        completedAt = now
+                    )
+                )
+            }
+        }
+        val todayIso = today.toIsoString()
+        val mitId = com.example.core.MitTargetId.forSubtask(finalSubtask.id)
+        if (recurringAdvanced) {
+            recordMitCompletionIfApplicable(mitId, finalSubtask.title, todayIso)
+            onSourceInvalidated("subtask", finalSubtask.id)
+        } else if (prev != null && prev.isDone != finalSubtask.isDone) {
+            if (finalSubtask.isDone) {
+                recordMitCompletionIfApplicable(mitId, finalSubtask.title, todayIso)
+                onSourceInvalidated("subtask", finalSubtask.id)
+            } else {
+                prefs.removeDailyMitDoneSnapshot(todayIso, mitId)
+            }
+        }
+        if ((recurringAdvanced || (markingDoneNow && finalSubtask.isDone)) && prereqMap.isNotEmpty()) {
+            val allTasksAfter = taskDao.getAllTasksOnce()
+            val allSubtasksAfter = taskDao.getAllSubtasksOnce()
+            val completedIdsAfter = TaskDependencyEngine.extractCompletedRecordIds(taskDao.getAllCompletedTaskRecordsOnce())
+            val newlyUnlocked = TaskDependencyEngine.nodesNewlyUnlockedByCompleting(
+                completedNodeIds = setOf(encodedSubId),
+                tasksAfterCompletion = allTasksAfter,
+                subtasksAfterCompletion = allSubtasksAfter,
+                prerequisitesMap = prereqMap,
+                completedRecordIdsAfter = completedIdsAfter,
+                today = today
+            )
+            if (newlyUnlocked.isNotEmpty()) {
+                val unlockMsg = if (newlyUnlocked.size == 1) {
+                    "🔓 已解锁「${newlyUnlocked.first().displayTitle}」"
+                } else {
+                    "🔓 已解锁 ${newlyUnlocked.size} 项后续任务"
+                }
+                toastMsg = if (toastMsg.isNullOrBlank()) unlockMsg else "$toastMsg · $unlockMsg"
+            }
+        }
+        onDataMutated()
+        return toastMsg
+    }
+
+    suspend fun duplicateSubtask(subtaskId: Long): Long? {
+        val src = taskDao.getSubtaskById(subtaskId) ?: return null
+        val now = System.currentTimeMillis()
+        val existing = taskDao.getSubtasksOnce(src.taskId)
+        val newId = db.withTransaction {
+            val inserted = taskDao.insertSubtask(
+                src.copy(
+                    id = 0,
+                    title = "${src.title}（副本）",
+                    isDone = false,
+                    sortOrder = existing.size,
+                    createdAt = now,
+                    updatedAt = now
+                )
+            )
+            taskDao.touchTaskUpdatedAt(src.taskId, now)
+            inserted
+        }
+        onDataMutated()
+        return newId
+    }
+
+    suspend fun deleteSubtask(id: Long) {
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            val parentTaskId = taskDao.getTaskIdForSubtask(id)
+            taskDao.deleteSubtaskById(id)
+            if (parentTaskId != null) {
+                taskDao.touchTaskUpdatedAt(parentTaskId, now)
+            }
+        }
+        prefs.removeTaskFromPrerequisites(FocusGoalFilter.encodeSubtaskFocusId(id))
+        onSourceInvalidated("subtask", id)
+        onDataMutated()
+    }
+
+    // --- Reminders & Attachments ---
+    suspend fun addTaskReminder(taskId: Long, offsetMinutes: Int, absoluteTimeHm: String?): Boolean {
+        val existing = taskDao.getRemindersForTaskOnce(taskId)
+        val duplicate = existing.any { it.offsetMinutes == offsetMinutes && it.absoluteTimeHm == absoluteTimeHm }
+        if (duplicate) return false
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            taskDao.insertReminder(TaskReminderEntity(taskId = taskId, offsetMinutes = offsetMinutes, absoluteTimeHm = absoluteTimeHm))
+            taskDao.touchTaskUpdatedAt(taskId, now)
+        }
+        onDataMutated()
+        return true
+    }
+
+    suspend fun removeTaskReminder(reminderId: Long) {
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            val parentTaskId = taskDao.getTaskIdForReminder(reminderId)
+            taskDao.deleteReminderById(reminderId)
+            if (parentTaskId != null) {
+                taskDao.touchTaskUpdatedAt(parentTaskId, now)
+            }
+        }
+        onDataMutated()
+    }
+
+    suspend fun addAttachment(att: TaskAttachmentEntity): Long {
+        val now = System.currentTimeMillis()
+        val id = db.withTransaction {
+            val inserted = taskDao.insertAttachment(att)
+            taskDao.touchTaskUpdatedAt(att.taskId, now)
+            inserted
+        }
+        onDataMutated()
+        return id
+    }
+
+    suspend fun updateAttachment(att: TaskAttachmentEntity) {
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            taskDao.updateAttachment(att)
+            taskDao.touchTaskUpdatedAt(att.taskId, now)
+        }
+        onDataMutated()
+    }
+
+    suspend fun getAttachmentById(id: Long): TaskAttachmentEntity? = taskDao.getAttachmentById(id)
+
+    suspend fun deleteAttachment(att: TaskAttachmentEntity) {
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            taskDao.deleteAttachmentById(att.id)
+            taskDao.touchTaskUpdatedAt(att.taskId, now)
+        }
+        runCatching { File(att.filePath).delete() }
+        onDataMutated()
+    }
+
+    // --- Lists, Groups, Sections ---
+    suspend fun createList(name: String): Long {
+        val existing = orgDao.getListsOnce()
+        val id = orgDao.insertList(TaskListEntity(name = name.trim(), sortOrder = existing.size, isDefault = false))
+        onDataMutated()
+        return id
+    }
+
+    suspend fun renameList(list: TaskListEntity, newName: String) {
+        orgDao.updateList(list.copy(name = newName.trim()))
+        onDataMutated()
+    }
+
+    suspend fun assignListGroup(list: TaskListEntity, groupId: Long?) {
+        orgDao.updateList(list.copy(groupId = groupId))
+        onDataMutated()
+    }
+
+    suspend fun swapListOrder(a: TaskListEntity, b: TaskListEntity) {
+        db.withTransaction {
+            orgDao.updateList(a.copy(sortOrder = b.sortOrder))
+            orgDao.updateList(b.copy(sortOrder = a.sortOrder))
+        }
+        onDataMutated()
+    }
+
+    suspend fun deleteList(list: TaskListEntity): Int {
+        if (list.isDefault) return 0
+        val now = System.currentTimeMillis()
+        val movedCount = taskDao.getAllTasksOnce().count { it.listId == list.id }
+        db.withTransaction {
+            taskDao.moveListTasksToInbox(list.id, now)
+            calDao.clearListFromEvents(list.id) // Confirmed rule: keep events, clear list link
+            orgDao.clearListFromTemplates(list.id)
+            orgDao.deleteSectionsByListId(list.id)
+            orgDao.deleteListById(list.id)
+        }
+        if (prefs.getSnapshot().defaultListId == list.id) {
+            prefs.setDefaultListId(-1L)
+        }
+        onDataMutated()
+        return movedCount
+    }
+
+    suspend fun reorderLists(orderedIds: List<Long>) {
+        db.withTransaction {
+            val all = orgDao.getListsOnce().associateBy { it.id }
+            orderedIds.forEachIndexed { idx, id ->
+                all[id]?.let { orgDao.updateList(it.copy(sortOrder = idx)) }
+            }
+        }
+        onDataMutated()
+    }
+
+    suspend fun createListGroup(name: String): Long {
+        val existing = orgDao.getListGroupsOnce()
+        val maxSort = existing.maxOfOrNull { it.sortOrder } ?: -1
+        val id = orgDao.insertListGroup(TaskListGroupEntity(name = name.trim(), sortOrder = maxSort + 1))
+        onDataMutated()
+        return id
+    }
+
+    suspend fun renameListGroup(group: TaskListGroupEntity, newName: String) {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        orgDao.updateListGroup(group.copy(name = clean))
+        onDataMutated()
+    }
+
+    suspend fun reorderListGroups(orderedIds: List<Long>) {
+        db.withTransaction {
+            val all = orgDao.getListGroupsOnce().associateBy { it.id }
+            orderedIds.forEachIndexed { idx, id ->
+                all[id]?.let { orgDao.updateListGroup(it.copy(sortOrder = idx)) }
+            }
+        }
+        onDataMutated()
+    }
+
+    suspend fun deleteListGroup(groupId: Long) {
+        db.withTransaction {
+            orgDao.clearGroupFromLists(groupId)
+            orgDao.deleteListGroupById(groupId)
+        }
+        onDataMutated()
+    }
+
+    suspend fun createSection(listId: Long, name: String): Long {
+        val existing = orgDao.getSectionsForListOnce(listId)
+        val id = orgDao.insertSection(TaskSectionEntity(listId = listId, name = name.trim(), sortOrder = existing.size))
+        onDataMutated()
+        return id
+    }
+
+    suspend fun renameSection(section: TaskSectionEntity, newName: String) {
+        orgDao.updateSection(section.copy(name = newName.trim()))
+        onDataMutated()
+    }
+
+    suspend fun deleteSection(sectionId: Long) {
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            taskDao.clearSectionFromTasks(sectionId, now)
+            orgDao.deleteSectionById(sectionId)
+        }
+        onDataMutated()
+    }
+
+    // --- Tags (strictly unique by trimmed name) ---
+    suspend fun createTag(name: String): Result<Long> {
+        val clean = name.trim()
+        if (clean.isEmpty()) return Result.failure(IllegalArgumentException("标签名不能为空"))
+        if (orgDao.getTagByName(clean) != null) return Result.failure(IllegalArgumentException("已存在同名标签"))
+        val count = orgDao.getTagsOnce().size
+        val id = orgDao.insertTagReplace(TagEntity(name = clean, colorArgb = PresetSixColors[count % PresetSixColors.size]))
+        onDataMutated()
+        return Result.success(id)
+    }
+
+    suspend fun updateTagColor(tag: TagEntity, colorArgb: Long) {
+        orgDao.updateTag(tag.copy(colorArgb = colorArgb))
+        onDataMutated()
+    }
+
+    suspend fun renameTag(tag: TagEntity, newName: String): Result<Unit> {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return Result.failure(IllegalArgumentException("重命名失败：新名为空或已存在同名标签"))
+        val conflict = orgDao.getTagByName(clean)
+        if (conflict != null && conflict.id != tag.id) {
+            return Result.failure(IllegalArgumentException("重命名失败：新名为空或已存在同名标签"))
+        }
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            orgDao.updateTag(tag.copy(name = clean))
+            val allTasks = taskDao.getAllTasksOnce()
+            allTasks.forEach { task ->
+                val tags = parseTagNames(task.tagsCsv)
+                if (tag.name in tags) {
+                    val replaced = tags.map { if (it == tag.name) clean else it }.distinct()
+                    taskDao.updateTask(task.copy(tagsCsv = replaced.joinToString(","), updatedAt = now))
+                }
+            }
+            val allSubtasks = taskDao.getAllSubtasksOnce()
+            allSubtasks.forEach { sub ->
+                val tags = parseTagNames(sub.tagsCsv)
+                if (tag.name in tags) {
+                    val replaced = tags.map { if (it == tag.name) clean else it }.distinct()
+                    taskDao.updateSubtask(sub.copy(tagsCsv = replaced.joinToString(","), updatedAt = now))
+                }
+            }
+            val allTemplates = orgDao.getTemplatesOnce()
+            allTemplates.forEach { tpl ->
+                val tags = parseTagNames(tpl.tagsCsv)
+                if (tag.name in tags) {
+                    val replaced = tags.map { if (it == tag.name) clean else it }.distinct()
+                    orgDao.updateTemplate(tpl.copy(tagsCsv = replaced.joinToString(",")))
+                }
+            }
+            orgDao.getSmartListsOnce().forEach { sl ->
+                if (sl.tagContains.trim().equals(tag.name, ignoreCase = true)) {
+                    orgDao.insertSmartList(sl.copy(tagContains = clean))
+                }
+            }
+        }
+        val pref = prefs.getSnapshot()
+        if (pref.pinnedGoalLinkTag.trim().equals(tag.name, ignoreCase = true)) {
+            prefs.setPinnedGoalCountdown(pref.pinnedGoalCountdownId, clean)
+        }
+        onDataMutated()
+        return Result.success(Unit)
+    }
+
+    suspend fun deleteTag(tag: TagEntity) {
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            orgDao.deleteTagById(tag.id)
+            val allTasks = taskDao.getAllTasksOnce()
+            allTasks.forEach { task ->
+                val tags = parseTagNames(task.tagsCsv)
+                if (tag.name in tags) {
+                    val remaining = tags.filterNot { it == tag.name }
+                    taskDao.updateTask(task.copy(tagsCsv = remaining.joinToString(","), updatedAt = now))
+                }
+            }
+            val allSubtasks = taskDao.getAllSubtasksOnce()
+            allSubtasks.forEach { sub ->
+                val tags = parseTagNames(sub.tagsCsv)
+                if (tag.name in tags) {
+                    val remaining = tags.filterNot { it == tag.name }
+                    taskDao.updateSubtask(sub.copy(tagsCsv = remaining.joinToString(","), updatedAt = now))
+                }
+            }
+            val allTemplates = orgDao.getTemplatesOnce()
+            allTemplates.forEach { tpl ->
+                val tags = parseTagNames(tpl.tagsCsv)
+                if (tag.name in tags) {
+                    val remaining = tags.filterNot { it == tag.name }
+                    orgDao.updateTemplate(tpl.copy(tagsCsv = remaining.joinToString(",")))
+                }
+            }
+            orgDao.getSmartListsOnce().forEach { sl ->
+                if (sl.tagContains.trim().equals(tag.name, ignoreCase = true)) {
+                    orgDao.insertSmartList(sl.copy(tagContains = ""))
+                }
+            }
+        }
+        val pref = prefs.getSnapshot()
+        if (pref.pinnedGoalLinkTag.trim().equals(tag.name, ignoreCase = true)) {
+            prefs.setPinnedGoalCountdown(pref.pinnedGoalCountdownId, "")
+        }
+        onDataMutated()
+    }
+
+    // --- Smart Lists ---
+    suspend fun createSmartList(smartList: SmartListEntity): Long {
+        val id = orgDao.insertSmartList(smartList)
+        onDataMutated()
+        return id
+    }
+
+    suspend fun deleteSmartList(id: Long) {
+        orgDao.deleteSmartListById(id)
+        onDataMutated()
+    }
+
+    // --- Kanban ---
+    suspend fun createKanbanColumn(name: String): Long {
+        val existing = orgDao.getKanbanColumnsOnce()
+        val id = orgDao.insertKanbanColumn(KanbanColumnEntity(name = name.trim(), sortOrder = existing.size))
+        onDataMutated()
+        return id
+    }
+
+    suspend fun renameKanbanColumn(col: KanbanColumnEntity, newName: String) {
+        orgDao.updateKanbanColumn(col.copy(name = newName.trim()))
+        onDataMutated()
+    }
+
+    suspend fun deleteKanbanColumn(columnId: Long) {
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            // Confirmed rule: cards return to "未分列"
+            taskDao.clearKanbanColumnFromTasks(columnId, now)
+            orgDao.deleteKanbanColumnById(columnId)
+        }
+        onDataMutated()
+    }
+
+    suspend fun reorderKanbanColumns(orderedIds: List<Long>) {
+        if (orderedIds.isEmpty()) return
+        val existingById = orgDao.getKanbanColumnsOnce().associateBy { it.id }
+        db.withTransaction {
+            orderedIds.forEachIndexed { idx, colId ->
+                val col = existingById[colId] ?: return@forEachIndexed
+                if (col.sortOrder != idx) {
+                    orgDao.updateKanbanColumn(col.copy(sortOrder = idx))
+                }
+            }
+        }
+        onDataMutated()
+    }
+
+    // --- Templates ---
+    suspend fun saveTaskAsTemplate(taskId: Long, templateName: String): Result<Long> {
+        val task = taskDao.getTaskById(taskId) ?: return Result.failure(IllegalStateException("存模板失败：任务不存在或已被删除"))
+        val subs = taskDao.getSubtasksOnce(taskId)
+        val rems = taskDao.getRemindersForTaskOnce(taskId)
+        val subsJson = JSONArray().apply { subs.forEach { put(it.title) } }.toString()
+        val remsJson = JSONArray().apply {
+            rems.forEach { r ->
+                put(JSONObject().apply {
+                    put("offset", r.offsetMinutes)
+                    r.absoluteTimeHm?.let { put("abs", it) }
+                })
+            }
+        }.toString()
+        val defaultHm = if (task.dueAt != null && !task.isAllDay) DateTimeUtil.timeFromMillis(task.dueAt).toHmString() else null
+        val id = orgDao.insertTemplate(
+            TaskTemplateEntity(
+                name = templateName.trim(),
+                title = task.title,
+                content = task.content,
+                listId = task.listId,
+                priority = task.priority,
+                tagsCsv = task.tagsCsv,
+                quadrant = task.quadrant,
+                isAllDay = task.isAllDay,
+                hasDueTime = task.dueAt != null,
+                defaultTimeHm = defaultHm,
+                recurrenceRule = task.recurrenceRule,
+                subtasksJson = subsJson,
+                remindersJson = remsJson
+            )
+        )
+        onDataMutated()
+        return Result.success(id)
+    }
+
+    suspend fun createTaskFromTemplate(templateId: Long): Result<Long> {
+        val tpl = orgDao.getTemplateById(templateId) ?: return Result.failure(IllegalStateException("模板不存在或已被删除"))
+        val today = DateTimeUtil.today()
+        val dueAt = if (!tpl.hasDueTime) {
+            null
+        } else if (tpl.isAllDay) {
+            today.toStartOfDayMillis()
+        } else {
+            val hm = tpl.defaultTimeHm?.let { TimeHm.parse(it) } ?: TimeHm(9, 0)
+            today.toMillisAt(hm.hour, hm.minute)
+        }
+        val validListId = tpl.listId?.takeIf { targetId ->
+            orgDao.getListsOnce().any { it.id == targetId }
+        }
+        val now = System.currentTimeMillis()
+        val effectiveRecurrenceRule = if (dueAt != null) tpl.recurrenceRule else null
+        val taskId = db.withTransaction {
+            val newId = taskDao.insertTask(
+                TaskEntity(
+                    title = tpl.title,
+                    content = tpl.content,
+                    listId = validListId,
+                    dueAt = dueAt,
+                    isAllDay = if (dueAt != null) tpl.isAllDay else false,
+                    priority = tpl.priority,
+                    tagsCsv = tpl.tagsCsv,
+                    quadrant = tpl.quadrant,
+                    recurrenceRule = effectiveRecurrenceRule,
+                    recurrenceAnchorDate = if (!effectiveRecurrenceRule.isNullOrBlank()) today.toIsoString() else null,
+                    createdAt = now,
+                    updatedAt = now
+                )
+            )
+            runCatching {
+                val arr = JSONArray(tpl.subtasksJson)
+                for (i in 0 until arr.length()) {
+                    val sTitle = arr.optString(i)
+                    if (sTitle.isNotBlank()) {
+                        taskDao.insertSubtask(SubtaskEntity(taskId = newId, title = sTitle, sortOrder = i))
+                    }
+                }
+            }
+            runCatching {
+                val arr = JSONArray(tpl.remindersJson)
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val offset = obj.optInt("offset", 0)
+                    val rawAbs = obj.optString("abs").takeIf { it.isNotBlank() }
+                    val resolvedAbs = if (offset == TaskReminderEngine.OFFSET_CUSTOM_DATETIME && rawAbs != null) {
+                        val parsedMs = TaskReminderEngine.parseDateTimeMillis(rawAbs)
+                        if (parsedMs != null) {
+                            val hm = DateTimeUtil.timeFromMillis(parsedMs)
+                            TaskReminderEngine.encodeDateTime(today.toMillisAt(hm.hour, hm.minute))
+                        } else {
+                            rawAbs
+                        }
+                    } else {
+                        rawAbs
+                    }
+                    taskDao.insertReminder(TaskReminderEntity(taskId = newId, offsetMinutes = offset, absoluteTimeHm = resolvedAbs))
+                }
+            }
+            newId
+        }
+        onDataMutated()
+        return Result.success(taskId)
+    }
+
+    suspend fun saveTemplate(template: TaskTemplateEntity): Result<Long> {
+        val cleanName = template.name.trim()
+        val cleanTitle = template.title.trim()
+        if (cleanName.isEmpty()) return Result.failure(IllegalArgumentException("模板名称不能为空"))
+        if (cleanTitle.isEmpty()) return Result.failure(IllegalArgumentException("默认任务标题不能为空"))
+        val normalized = template.copy(
+            name = cleanName,
+            title = cleanTitle,
+            content = template.content.trim(),
+            tagsCsv = parseTagNames(template.tagsCsv).joinToString(","),
+            recurrenceRule = if (template.hasDueTime) template.recurrenceRule else null
+        )
+        val id = if (normalized.id > 0L) {
+            orgDao.updateTemplate(normalized)
+            normalized.id
+        } else {
+            orgDao.insertTemplate(normalized.copy(createdAt = System.currentTimeMillis()))
+        }
+        onDataMutated()
+        return Result.success(id)
+    }
+
+    suspend fun renameTemplate(tpl: TaskTemplateEntity, newName: String) {
+        orgDao.updateTemplate(tpl.copy(name = newName.trim()))
+        onDataMutated()
+    }
+
+    suspend fun deleteTemplate(id: Long) {
+        orgDao.deleteTemplateById(id)
+        onDataMutated()
+    }
+
+    // --- Calendar Events & Busy Blocks ---
+    suspend fun getEventById(id: Long): CalendarEventEntity? = calDao.getEventById(id)
+
+    suspend fun saveEvent(event: CalendarEventEntity): Long {
+        val correctedEnd = if (event.endTime < event.startTime) event.startTime else event.endTime
+        val id = calDao.insertEvent(event.copy(endTime = correctedEnd, updatedAt = System.currentTimeMillis()))
+        onDataMutated()
+        return id
+    }
+
+    suspend fun moveEventToTrash(eventId: Long): UndoSnapshot.TrashedEvent? {
+        val ev = calDao.getEventById(eventId) ?: return null
+        if (ev.isTrashed) return null
+        calDao.updateEvent(ev.copy(isTrashed = true, trashedAt = System.currentTimeMillis(), updatedAt = System.currentTimeMillis()))
+        onSourceInvalidated("event", eventId)
+        onDataMutated()
+        return UndoSnapshot.TrashedEvent(ev)
+    }
+
+    suspend fun restoreEventFromTrash(eventId: Long): Boolean {
+        val ev = calDao.getEventById(eventId) ?: return false
+        calDao.updateEvent(ev.copy(isTrashed = false, trashedAt = null, purgedAt = null, updatedAt = System.currentTimeMillis()))
+        onDataMutated()
+        return true
+    }
+
+    suspend fun deleteEventPermanently(eventId: Long, forceImmediate: Boolean = false) {
+        val ev = calDao.getEventById(eventId) ?: return
+        val delayDays = if (forceImmediate) 0 else prefs.getSnapshot().trashPurgeDelayDays
+        val now = System.currentTimeMillis()
+        if (delayDays > 0) {
+            calDao.updateEvent(ev.copy(isTrashed = true, trashedAt = ev.trashedAt ?: now, purgedAt = now, updatedAt = now))
+        } else {
+            calDao.deleteEventById(eventId)
+        }
+        onSourceInvalidated("event", eventId)
+        onDataMutated()
+    }
+
+    suspend fun emptyEventTrash(): Int {
+        val trashed = calDao.getAllEventsOnce().filter { it.isTrashed }
+        if (trashed.isEmpty()) return 0
+        val delayDays = prefs.getSnapshot().trashPurgeDelayDays
+        val now = System.currentTimeMillis()
+        if (delayDays > 0) {
+            db.withTransaction {
+                trashed.forEach { ev ->
+                    calDao.updateEvent(ev.copy(isTrashed = true, trashedAt = ev.trashedAt ?: now, purgedAt = now, updatedAt = now))
+                }
+            }
+        } else {
+            calDao.deleteAllTrashedEvents()
+        }
+        trashed.forEach { onSourceInvalidated("event", it.id) }
+        onDataMutated()
+        return trashed.size
+    }
+
+    suspend fun deleteEventForUndo(eventId: Long): UndoSnapshot.DeletedEvent? {
+        val ev = calDao.getEventById(eventId) ?: return null
+        calDao.deleteEventById(eventId)
+        onSourceInvalidated("event", eventId)
+        onDataMutated()
+        return UndoSnapshot.DeletedEvent(ev)
+    }
+
+    suspend fun deleteRecurringEventScope(eventId: Long, instanceDate: DateYmd, scope: Int): Pair<Boolean, String?> {
+        val ev = calDao.getEventById(eventId) ?: return false to "日程不存在"
+        val rule = ev.recurrenceRule
+        if (rule.isNullOrBlank() || scope == 2) {
+            calDao.updateEvent(ev.copy(isTrashed = true, trashedAt = System.currentTimeMillis(), updatedAt = System.currentTimeMillis()))
+            onSourceInvalidated("event", eventId)
+            onDataMutated()
+            return true to null
+        }
+        val anchor = DateTimeUtil.fromMillis(ev.startTime)
+        if (scope == 0) {
+            val exceptions = RecurrenceEngine.parseExceptions(ev.exceptionDatesCsv).toMutableSet()
+            if (exceptions.size >= RecurrenceEngine.EXCEPTION_MAX_LIMIT && instanceDate !in exceptions) {
+                return false to "该重复日程的例外已达上限（200 条），请改用「此实例及以后」或「整个序列」删除"
+            }
+            exceptions.add(instanceDate)
+            calDao.updateEvent(ev.copy(exceptionDatesCsv = RecurrenceEngine.serializeExceptions(exceptions), updatedAt = System.currentTimeMillis()))
+            onSourceInvalidated("event", eventId)
+            onDataMutated()
+            val warn = if (exceptions.size >= RecurrenceEngine.EXCEPTION_WARN_THRESHOLD) {
+                "该重复日程的例外已接近上限（${exceptions.size}/200 条）"
+            } else null
+            return true to warn
+        } else {
+            val cutBefore = instanceDate.plusDays(-1)
+            if (cutBefore < anchor) {
+                calDao.updateEvent(ev.copy(isTrashed = true, trashedAt = System.currentTimeMillis(), updatedAt = System.currentTimeMillis()))
+            } else {
+                val truncated = RecurrenceEngine.truncateUntil(rule, instanceDate)
+                calDao.updateEvent(ev.copy(recurrenceRule = truncated, updatedAt = System.currentTimeMillis()))
+            }
+            onSourceInvalidated("event", eventId)
+            onDataMutated()
+            return true to null
+        }
+    }
+
+    /**
+     * Split a single recurring event instance into a standalone event (F-13.5).
+     */
+    suspend fun splitRecurringEventInstance(eventId: Long, instanceDate: DateYmd): Long? {
+        val ev = calDao.getEventById(eventId) ?: return null
+        val duration = (ev.endTime - ev.startTime).coerceAtLeast(0L)
+        val origStartDate = DateTimeUtil.fromMillis(ev.startTime)
+        val origEndDate = DateTimeUtil.fromMillis(ev.endTime).let { if (it < origStartDate) origStartDate else it }
+        val allDaySpanDays = DateTimeUtil.daysBetween(origStartDate, origEndDate).coerceAtLeast(0)
+        val startHm = DateTimeUtil.timeFromMillis(ev.startTime)
+        val newStart = if (ev.isAllDay) instanceDate.toStartOfDayMillis()
+        else instanceDate.toMillisAt(startHm.hour, startHm.minute)
+        val newEnd = if (ev.isAllDay) instanceDate.plusDays(allDaySpanDays).toEndOfDayMillis() else newStart + duration
+        val exceptions = RecurrenceEngine.parseExceptions(ev.exceptionDatesCsv).toMutableSet()
+        if (exceptions.size >= RecurrenceEngine.EXCEPTION_MAX_LIMIT) return null
+        exceptions.add(instanceDate)
+        val now = System.currentTimeMillis()
+        val standaloneId = db.withTransaction {
+            calDao.updateEvent(ev.copy(exceptionDatesCsv = RecurrenceEngine.serializeExceptions(exceptions), updatedAt = now))
+            calDao.insertEvent(
+                ev.copy(
+                    id = 0,
+                    startTime = newStart,
+                    endTime = newEnd,
+                    recurrenceRule = null,
+                    exceptionDatesCsv = "",
+                    customRemindersCsv = "",
+                    systemEventId = null,
+                    icsUid = null,
+                    createdAt = now,
+                    updatedAt = now
+                )
+            )
+        }
+        onDataMutated()
+        return standaloneId
+    }
+
+    /**
+     * Atomically split a single recurring event instance and persist the user's edited fields
+     * only when the user actually saves in EventEditorScreen (so backing out leaves parent untouched).
+     */
+    suspend fun saveSplitRecurringEventInstance(
+        parentEventId: Long,
+        instanceDate: DateYmd,
+        editedEvent: CalendarEventEntity
+    ): Long? {
+        val parent = calDao.getEventById(parentEventId) ?: return null
+        val exceptions = RecurrenceEngine.parseExceptions(parent.exceptionDatesCsv).toMutableSet()
+        if (instanceDate !in exceptions && exceptions.size >= RecurrenceEngine.EXCEPTION_MAX_LIMIT) {
+            return null
+        }
+        exceptions.add(instanceDate)
+        val now = System.currentTimeMillis()
+        val standaloneId = db.withTransaction {
+            calDao.updateEvent(
+                parent.copy(
+                    exceptionDatesCsv = RecurrenceEngine.serializeExceptions(exceptions),
+                    updatedAt = now
+                )
+            )
+            calDao.insertEvent(
+                editedEvent.copy(
+                    id = 0,
+                    exceptionDatesCsv = "",
+                    systemEventId = null,
+                    icsUid = null,
+                    createdAt = now,
+                    updatedAt = now
+                )
+            )
+        }
+        onDataMutated()
+        return standaloneId
+    }
+
+    suspend fun addBusyBlock(block: BusyBlockEntity): Long {
+        val id = calDao.insertBusyBlock(block)
+        onDataMutated()
+        return id
+    }
+
+    suspend fun deleteBusyBlock(id: Long) {
+        calDao.deleteBusyBlockById(id)
+        onDataMutated()
+    }
+
+    // --- Habits ---
+    suspend fun getHabitById(id: Long): HabitEntity? = habitDao.getHabitById(id)
+
+    suspend fun saveHabit(habit: HabitEntity): Long {
+        val id = habitDao.insertHabit(habit)
+        onDataMutated()
+        return id
+    }
+
+    suspend fun moveHabitToTrash(habitId: Long): UndoSnapshot.TrashedHabit? {
+        val h = habitDao.getHabitById(habitId) ?: return null
+        if (h.isTrashed) return null
+        habitDao.updateHabit(h.copy(isTrashed = true, trashedAt = System.currentTimeMillis()))
+        onSourceInvalidated("habit", habitId)
+        onDataMutated()
+        return UndoSnapshot.TrashedHabit(h)
+    }
+
+    suspend fun restoreHabitFromTrash(habitId: Long): Boolean {
+        val h = habitDao.getHabitById(habitId) ?: return false
+        habitDao.updateHabit(h.copy(isTrashed = false, trashedAt = null, purgedAt = null))
+        onDataMutated()
+        return true
+    }
+
+    suspend fun deleteHabitPermanently(habitId: Long, forceImmediate: Boolean = false) {
+        val h = habitDao.getHabitById(habitId) ?: return
+        val delayDays = if (forceImmediate) 0 else prefs.getSnapshot().trashPurgeDelayDays
+        val now = System.currentTimeMillis()
+        if (delayDays > 0) {
+            habitDao.updateHabit(h.copy(isTrashed = true, trashedAt = h.trashedAt ?: now, purgedAt = now))
+        } else {
+            db.withTransaction {
+                habitDao.deleteLogsByHabitId(habitId)
+                habitDao.deleteFreezesByHabitId(habitId)
+                habitDao.deleteHabitById(habitId)
+            }
+        }
+        onSourceInvalidated("habit", habitId)
+        onDataMutated()
+    }
+
+    suspend fun emptyHabitTrash(): Int {
+        val trashed = habitDao.getAllHabitsOnce().filter { it.isTrashed }
+        if (trashed.isEmpty()) return 0
+        val delayDays = prefs.getSnapshot().trashPurgeDelayDays
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            if (delayDays > 0) {
+                trashed.forEach { h ->
+                    habitDao.updateHabit(h.copy(isTrashed = true, trashedAt = h.trashedAt ?: now, purgedAt = now))
+                }
+            } else {
+                trashed.forEach { h ->
+                    habitDao.deleteLogsByHabitId(h.id)
+                    habitDao.deleteFreezesByHabitId(h.id)
+                }
+                habitDao.deleteAllTrashedHabits()
+            }
+        }
+        trashed.forEach { onSourceInvalidated("habit", it.id) }
+        onDataMutated()
+        return trashed.size
+    }
+
+    suspend fun deleteHabitForUndo(habitId: Long): UndoSnapshot.DeletedHabit? {
+        val h = habitDao.getHabitById(habitId) ?: return null
+        val logs = habitDao.getLogsForHabitOnce(habitId)
+        val freezes = habitDao.getFreezesForHabitOnce(habitId)
+        db.withTransaction {
+            habitDao.deleteLogsByHabitId(habitId)
+            habitDao.deleteFreezesByHabitId(habitId)
+            habitDao.deleteHabitById(habitId)
+        }
+        onSourceInvalidated("habit", habitId)
+        onDataMutated()
+        return UndoSnapshot.DeletedHabit(h, logs, freezes)
+    }
+
+    suspend fun archiveHabit(habitId: Long, archive: Boolean) {
+        val h = habitDao.getHabitById(habitId) ?: return
+        habitDao.updateHabit(h.copy(isArchived = archive, archivedAt = if (archive) System.currentTimeMillis() else null))
+        if (archive) onSourceInvalidated("habit", habitId)
+        onDataMutated()
+    }
+
+    suspend fun updateHabitReminder(habitId: Long, reminderTimeHm: String?) {
+        val h = habitDao.getHabitById(habitId) ?: return
+        val normalized = com.example.system.HabitReminderWorkManager.normalizeReminderCsv(reminderTimeHm)
+        habitDao.updateHabit(h.copy(reminderTimeHm = normalized))
+        if (normalized == null) {
+            onSourceInvalidated("habit", habitId)
+        }
+        onDataMutated()
+    }
+
+    suspend fun toggleHabitPin(habitId: Long): Boolean {
+        val h = habitDao.getHabitById(habitId) ?: return false
+        val next = !h.isPinned
+        habitDao.updateHabit(h.copy(isPinned = next))
+        onDataMutated()
+        return next
+    }
+
+    suspend fun undoHabitCheckInToday(habitId: Long, date: DateYmd = DateTimeUtil.today()) {
+        val habit = habitDao.getHabitById(habitId)
+        val iso = date.toIsoString()
+        val existing = habitDao.getLogForDate(habitId, iso)
+        val wasCompleted = habit != null && HabitStatsEngine.isLogCompleted(habit, existing)
+        habitDao.deleteLogForDate(habitId, iso)
+        if (habit != null && wasCompleted) {
+            val today = DateTimeUtil.today()
+            val freezes = habitDao.getFreezesForHabitOnce(habitId)
+            val rolledBack = rollbackHabitCycleIfNeeded(habit, date)
+            advanceHabitCycleIfCompleted(rolledBack, date, freezes, today)
+        }
+        evaluateAndLockAchievements()
+        onDataMutated()
+    }
+
+    suspend fun incrementNumericHabitExtra(habitId: Long, date: DateYmd = DateTimeUtil.today()): Int? {
+        val habit = habitDao.getHabitById(habitId) ?: return null
+        if (!habit.isNumeric) return null
+        val iso = date.toIsoString()
+        val existing = habitDao.getLogForDate(habitId, iso)
+        val curVal = if (existing != null && !existing.isSkipped) existing.value else 0
+        val nextVal = curVal + habit.stepValue.coerceAtLeast(1)
+        habitDao.insertLog(
+            HabitLogEntity(
+                id = existing?.id ?: 0,
+                habitId = habitId,
+                dateIso = iso,
+                value = nextVal,
+                isSkipped = false
+            )
+        )
+        evaluateAndLockAchievements()
+        onDataMutated()
+        return nextVal
+    }
+
+    suspend fun checkInHabit(
+        habitId: Long,
+        date: DateYmd = DateTimeUtil.today(),
+        forceFull: Boolean = false,
+        allowResetWhenDone: Boolean = false
+    ) {
+        val habit = habitDao.getHabitById(habitId) ?: return
+        val freezes = habitDao.getFreezesForHabitOnce(habitId)
+        if (HabitStatsEngine.isFrozenOn(freezes, date) != null) return
+        val iso = date.toIsoString()
+        val existing = habitDao.getLogForDate(habitId, iso)
+        val wasCompletedBefore = HabitStatsEngine.isLogCompleted(habit, existing)
+        var logDeleted = false
+
+        if (!habit.isNumeric) {
+            if (existing != null && !existing.isSkipped && existing.value > 0) {
+                if (!allowResetWhenDone) return
+                habitDao.deleteLogForDate(habitId, iso)
+                logDeleted = true
+            } else {
+                habitDao.insertLog(HabitLogEntity(id = existing?.id ?: 0, habitId = habitId, dateIso = iso, value = 1, isSkipped = false))
+            }
+        } else {
+            val target = habit.targetValue.coerceAtLeast(1)
+            val step = habit.stepValue.coerceAtLeast(1)
+            val curVal = if (existing != null && !existing.isSkipped) existing.value else 0
+            if (forceFull) {
+                if (curVal >= target) {
+                    if (!allowResetWhenDone) return
+                    habitDao.deleteLogForDate(habitId, iso)
+                    logDeleted = true
+                } else {
+                    habitDao.insertLog(HabitLogEntity(id = existing?.id ?: 0, habitId = habitId, dateIso = iso, value = target, isSkipped = false))
+                }
+            } else {
+                if (curVal >= target) {
+                    if (!allowResetWhenDone) return
+                    habitDao.deleteLogForDate(habitId, iso)
+                    logDeleted = true
+                } else {
+                    val nextVal = (curVal + step).coerceAtMost(target)
+                    habitDao.insertLog(HabitLogEntity(id = existing?.id ?: 0, habitId = habitId, dateIso = iso, value = nextVal, isSkipped = false))
+                }
+            }
+        }
+
+        val today = DateTimeUtil.today()
+        val effectiveHabit = if (logDeleted && wasCompletedBefore) {
+            rollbackHabitCycleIfNeeded(habit, date)
+        } else {
+            habit
+        }
+        advanceHabitCycleIfCompleted(effectiveHabit, date, freezes, today)
+        evaluateAndLockAchievements()
+        onDataMutated()
+    }
+
+    /**
+     * Rolls back the most recently completed goal cycle when a completed log inside that cycle
+     * is deleted/unchecked via any direct uncheck path (menu undo, matrix toggle, detail reset, calendar).
+     */
+    private suspend fun rollbackHabitCycleIfNeeded(
+        habit: HabitEntity,
+        removedDate: DateYmd
+    ): HabitEntity {
+        val goal = habit.goalDays ?: return habit
+        if (goal <= 0 || habit.completedCycles <= 0) return habit
+        val curCycleStart = habit.cycleStartDateIso?.let { DateYmd.parse(it) } ?: return habit
+        if (removedDate >= curCycleStart) return habit
+
+        val updatedLogs = habitDao.getLogsForHabitOnce(habit.id)
+        val priorCompletedDates = updatedLogs
+            .filter { HabitStatsEngine.isLogCompleted(habit, it) }
+            .mapNotNull { DateYmd.parse(it.dateIso) }
+            .filter { it < curCycleStart }
+            .distinct()
+            .sorted()
+
+        val newCompletedCycles = (habit.completedCycles - 1).coerceAtLeast(0)
+        val keepInRolledBackCycle = (goal - 1).coerceAtLeast(0)
+        val prevCycleEndIdx = priorCompletedDates.size - keepInRolledBackCycle - 1
+        val prevCycleEnd = if (newCompletedCycles > 0 && prevCycleEndIdx >= 0) {
+            priorCompletedDates[prevCycleEndIdx]
+        } else {
+            null
+        }
+        if (prevCycleEnd != null && removedDate <= prevCycleEnd) return habit
+
+        val newCycleStartIso = if (newCompletedCycles == 0) {
+            null
+        } else {
+            prevCycleEnd?.plusDays(1)?.toIsoString()
+        }
+        val rolledBack = habit.copy(
+            completedCycles = newCompletedCycles,
+            cycleStartDateIso = newCycleStartIso
+        )
+        habitDao.updateHabit(rolledBack)
+        return rolledBack
+    }
+
+    /**
+     * Checks cycle auto-advance using the chronological Nth completed date in the cycle
+     * so backfilling an earlier date never pushes the new cycle start past today.
+     */
+    private suspend fun advanceHabitCycleIfCompleted(
+        habit: HabitEntity,
+        actionDate: DateYmd,
+        freezes: List<HabitFreezeEntity>,
+        today: DateYmd = DateTimeUtil.today()
+    ) {
+        val goal = habit.goalDays ?: return
+        if (goal <= 0) return
+        val updatedLogs = habitDao.getLogsForHabitOnce(habit.id)
+        val st = HabitStatsEngine.computeStats(habit, updatedLogs, freezes, today)
+        if (st.isCycleCompleted) {
+            val fallbackStart = DateYmd.parse(habit.createdDateIso) ?: today
+            val cycleStart = habit.cycleStartDateIso?.let { DateYmd.parse(it) } ?: fallbackStart
+            val cycleCompletedDates = updatedLogs
+                .filter { HabitStatsEngine.isLogCompleted(habit, it) }
+                .mapNotNull { DateYmd.parse(it.dateIso) }
+                .filter { it >= cycleStart && it <= today }
+                .distinct()
+                .sorted()
+            val thresholdDate = cycleCompletedDates.getOrNull(goal - 1) ?: minOf(actionDate, today)
+            habitDao.updateHabit(
+                habit.copy(
+                    completedCycles = habit.completedCycles + 1,
+                    cycleStartDateIso = thresholdDate.plusDays(1).toIsoString()
+                )
+            )
+        }
+    }
+
+    suspend fun checkInHabitWithUndo(
+        habitId: Long,
+        date: DateYmd = DateTimeUtil.today()
+    ): UndoSnapshot.HabitCheckInChange? {
+        val habit = habitDao.getHabitById(habitId) ?: return null
+        val freezes = habitDao.getFreezesForHabitOnce(habitId)
+        if (HabitStatsEngine.isFrozenOn(freezes, date) != null) return null
+        val iso = date.toIsoString()
+        val prevLog = habitDao.getLogForDate(habitId, iso)
+        checkInHabit(habitId, date)
+        val afterLog = habitDao.getLogForDate(habitId, iso)
+        if (afterLog == prevLog) return null
+        val label = if (habit.isNumeric) {
+            "「${habit.name}」已记录 ${afterLog?.value ?: 0}/${habit.targetValue}${habit.unit}"
+        } else {
+            "已完成「${habit.name}」打卡"
+        }
+        return UndoSnapshot.HabitCheckInChange(
+            habitId = habitId,
+            dateIso = iso,
+            previousLog = prevLog,
+            previousHabit = habit,
+            label = label
+        )
+    }
+
+    suspend fun recordManualFocusSession(
+        durationMinutes: Int,
+        taskId: Long?,
+        taskTitle: String?,
+        finishedAtMillis: Long = System.currentTimeMillis()
+    ) {
+        val safeMins = durationMinutes.coerceIn(1, 480)
+        val seconds = safeMins * 60
+        val safeFinishedAt = finishedAtMillis.coerceAtMost(System.currentTimeMillis())
+        val startedAt = (safeFinishedAt - seconds * 1000L).coerceAtLeast(0L)
+        utilDao.insertFocusSession(
+            FocusSessionEntity(
+                mode = 2,
+                taskId = taskId,
+                taskTitleSnapshot = taskTitle?.trim()?.takeIf { it.isNotEmpty() },
+                startedAt = startedAt,
+                finishedAt = safeFinishedAt,
+                effectiveSeconds = seconds,
+                completed = true
+            )
+        )
+        evaluateAndLockAchievements()
+        onDataMutated()
+    }
+
+    suspend fun toggleSkipHabit(habitId: Long, date: DateYmd) {
+        val habit = habitDao.getHabitById(habitId)
+        val iso = date.toIsoString()
+        val existing = habitDao.getLogForDate(habitId, iso)
+        val wasCompleted = habit != null && HabitStatsEngine.isLogCompleted(habit, existing)
+        if (existing != null && existing.isSkipped) {
+            habitDao.deleteLogForDate(habitId, iso)
+        } else {
+            habitDao.insertLog(HabitLogEntity(id = existing?.id ?: 0, habitId = habitId, dateIso = iso, value = 0, isSkipped = true))
+            if (habit != null && wasCompleted) {
+                val today = DateTimeUtil.today()
+                val freezes = habitDao.getFreezesForHabitOnce(habitId)
+                val rolledBack = rollbackHabitCycleIfNeeded(habit, date)
+                advanceHabitCycleIfCompleted(rolledBack, date, freezes, today)
+            }
+        }
+        onDataMutated()
+    }
+
+    suspend fun freezeHabit(habitId: Long, durationDays: Int?) {
+        val today = DateTimeUtil.today()
+        val endIso = durationDays?.let { today.plusDays(it - 1).toIsoString() }
+        habitDao.insertFreeze(HabitFreezeEntity(habitId = habitId, startDateIso = today.toIsoString(), endDateIso = endIso))
+        onDataMutated()
+    }
+
+    suspend fun unfreezeHabitToday(habitId: Long) {
+        val today = DateTimeUtil.today()
+        val yesterdayIso = today.plusDays(-1).toIsoString()
+        db.withTransaction {
+            val freezes = habitDao.getFreezesForHabitOnce(habitId)
+            freezes.forEach { f ->
+                val start = DateYmd.parse(f.startDateIso) ?: return@forEach
+                val end = f.endDateIso?.let { DateYmd.parse(it) }
+                if (today >= start && (end == null || today <= end)) {
+                    if (today > start) {
+                        // Preserve historical frozen days prior to today so past streaks stay intact
+                        habitDao.insertFreeze(f.copy(endDateIso = yesterdayIso))
+                    } else {
+                        habitDao.deleteFreezeById(f.id)
+                    }
+                }
+            }
+        }
+        onDataMutated()
+    }
+
+    suspend fun createHabitGroup(name: String): Long {
+        val existing = habitDao.getHabitGroupsOnce()
+        val maxSort = existing.maxOfOrNull { it.sortOrder } ?: -1
+        val id = habitDao.insertHabitGroup(HabitGroupEntity(name = name.trim(), sortOrder = maxSort + 1))
+        onDataMutated()
+        return id
+    }
+
+    suspend fun renameHabitGroup(group: HabitGroupEntity, newName: String) {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        habitDao.updateHabitGroup(group.copy(name = clean))
+        onDataMutated()
+    }
+
+    suspend fun reorderHabitGroups(orderedIds: List<Long>) {
+        db.withTransaction {
+            val all = habitDao.getHabitGroupsOnce().associateBy { it.id }
+            orderedIds.forEachIndexed { idx, id ->
+                all[id]?.let { habitDao.updateHabitGroup(it.copy(sortOrder = idx)) }
+            }
+        }
+        onDataMutated()
+    }
+
+    suspend fun assignHabitGroup(habitId: Long, groupId: Long?) {
+        habitDao.updateHabitGroupId(habitId, groupId)
+        onDataMutated()
+    }
+
+    suspend fun deleteHabitGroup(groupId: Long) {
+        db.withTransaction {
+            habitDao.clearGroupFromHabits(groupId)
+            habitDao.deleteHabitGroupById(groupId)
+        }
+        onDataMutated()
+    }
+
+    // --- Countdowns ---
+    suspend fun getCountdownById(id: Long): CountdownEntity? = utilDao.getCountdownById(id)
+
+    suspend fun saveCountdown(item: CountdownEntity): Long {
+        val id = utilDao.insertCountdown(item)
+        onDataMutated()
+        return id
+    }
+
+    suspend fun toggleCountdownPin(item: CountdownEntity) {
+        utilDao.updateCountdown(item.copy(isPinned = !item.isPinned))
+        onDataMutated()
+    }
+
+    suspend fun moveCountdownToTrash(id: Long): UndoSnapshot.TrashedCountdown? {
+        val item = utilDao.getCountdownById(id) ?: return null
+        if (item.isTrashed) return null
+        utilDao.updateCountdown(item.copy(isTrashed = true, trashedAt = System.currentTimeMillis()))
+        onSourceInvalidated("countdown", id)
+        onDataMutated()
+        return UndoSnapshot.TrashedCountdown(item)
+    }
+
+    suspend fun restoreCountdownFromTrash(id: Long) {
+        val item = utilDao.getCountdownById(id) ?: return
+        utilDao.updateCountdown(item.copy(isTrashed = false, trashedAt = null, purgedAt = null))
+        onDataMutated()
+    }
+
+    suspend fun deleteCountdownPermanently(id: Long, forceImmediate: Boolean = false) {
+        val item = utilDao.getCountdownById(id) ?: return
+        val delayDays = if (forceImmediate) 0 else prefs.getSnapshot().trashPurgeDelayDays
+        val now = System.currentTimeMillis()
+        if (delayDays > 0) {
+            utilDao.updateCountdown(item.copy(isTrashed = true, trashedAt = item.trashedAt ?: now, purgedAt = now))
+        } else {
+            utilDao.deleteCountdownById(id)
+        }
+        onSourceInvalidated("countdown", id)
+        onDataMutated()
+    }
+
+    suspend fun emptyCountdownTrash(): Int {
+        val trashed = utilDao.getAllCountdownsOnce().filter { it.isTrashed }
+        if (trashed.isEmpty()) return 0
+        val delayDays = prefs.getSnapshot().trashPurgeDelayDays
+        val now = System.currentTimeMillis()
+        if (delayDays > 0) {
+            db.withTransaction {
+                trashed.forEach { item ->
+                    utilDao.updateCountdown(item.copy(isTrashed = true, trashedAt = item.trashedAt ?: now, purgedAt = now))
+                }
+            }
+        } else {
+            utilDao.deleteAllTrashedCountdowns()
+        }
+        trashed.forEach { onSourceInvalidated("countdown", it.id) }
+        onDataMutated()
+        return trashed.size
+    }
+
+    suspend fun deleteCountdownForUndo(id: Long): UndoSnapshot.DeletedCountdown? {
+        val item = utilDao.getCountdownById(id) ?: return null
+        utilDao.deleteCountdownById(id)
+        onSourceInvalidated("countdown", id)
+        onDataMutated()
+        return UndoSnapshot.DeletedCountdown(item)
+    }
+
+    // --- Courses ---
+    suspend fun getCourseById(id: Long): CourseEntity? = utilDao.getCourseById(id)
+    suspend fun getAllCoursesOnce(): List<CourseEntity> = utilDao.getAllCoursesOnce()
+
+    suspend fun saveCourse(course: CourseEntity): Long {
+        // Fixes B-02: always saves reminderMinutes even when user clicks "仍要保存" on conflict!
+        val id = utilDao.insertCourse(course)
+        onDataMutated()
+        return id
+    }
+
+    suspend fun saveCourseAndSyncSiblings(
+        course: CourseEntity,
+        targetGroupKey: String?,
+        syncName: Boolean,
+        syncTeacher: Boolean,
+        syncColor: Boolean,
+        syncReminder: Boolean
+    ): Long {
+        val savedId = db.withTransaction {
+            val allActive = utilDao.getAllCoursesOnce().filter { !it.isTrashed }
+            val trimmedTargetKey = targetGroupKey?.trim().orEmpty()
+            val siblings = if (trimmedTargetKey.isNotEmpty()) {
+                allActive.filter {
+                    it.id != course.id &&
+                        com.example.core.CourseScheduleEngine.effectiveGroupKey(it) == trimmedTargetKey
+                }
+            } else {
+                emptyList()
+            }
+
+            if (siblings.isEmpty()) {
+                return@withTransaction utilDao.insertCourse(course)
+            }
+
+            // Promote legacy name-based groups to a stable explicit groupKey so members stay linked
+            // even when individual sessions have different titles. Prioritize the target group over
+            // any previous groupKey on the edited course so re-linking never merges two unrelated groups.
+            val sharedKey = when {
+                trimmedTargetKey.isNotEmpty() && !trimmedTargetKey.startsWith("name:") -> trimmedTargetKey
+                siblings.firstOrNull { it.groupKey.isNotBlank() } != null ->
+                    siblings.first { it.groupKey.isNotBlank() }.groupKey.trim()
+                trimmedTargetKey.startsWith("name:") ->
+                    com.example.core.CourseScheduleEngine.generateGroupKey()
+                course.groupKey.isNotBlank() && !course.groupKey.startsWith("name:") -> course.groupKey.trim()
+                else -> com.example.core.CourseScheduleEngine.generateGroupKey()
+            }
+
+            val id = utilDao.insertCourse(course.copy(groupKey = sharedKey))
+            siblings.forEach { sib ->
+                utilDao.updateCourse(
+                    sib.copy(
+                        groupKey = sharedKey,
+                        name = if (syncName) course.name.trim() else sib.name,
+                        teacher = if (syncTeacher) course.teacher.trim() else sib.teacher,
+                        colorArgb = if (syncColor) course.colorArgb else sib.colorArgb,
+                        reminderMinutes = if (syncReminder) course.reminderMinutes else sib.reminderMinutes
+                    )
+                )
+            }
+            id
+        }
+        onDataMutated()
+        return savedId
+    }
+
+    suspend fun updateCourseGroupShared(
+        groupKey: String,
+        newName: String?,
+        applyNameToAll: Boolean = true,
+        newTeacher: String?,
+        newColorArgb: Long?,
+        newReminderMinutes: Int
+    ): Int {
+        val key = groupKey.trim()
+        val trimmedNewName = newName?.trim().orEmpty()
+        if (key.isEmpty()) return 0
+        if (applyNameToAll && trimmedNewName.isEmpty()) return 0
+        val count = db.withTransaction {
+            val matches = utilDao.getAllCoursesOnce().filter {
+                !it.isTrashed && (
+                    com.example.core.CourseScheduleEngine.effectiveGroupKey(it) == key ||
+                        it.name.trim() == key
+                    )
+            }
+            val sharedKey = if (matches.size > 1) {
+                matches.firstOrNull { it.groupKey.isNotBlank() }?.groupKey?.trim()
+                    ?: com.example.core.CourseScheduleEngine.generateGroupKey()
+            } else {
+                matches.firstOrNull()?.groupKey.orEmpty()
+            }
+            matches.forEach { c ->
+                utilDao.updateCourse(
+                    c.copy(
+                        groupKey = sharedKey,
+                        name = if (applyNameToAll && trimmedNewName.isNotEmpty()) trimmedNewName else c.name,
+                        teacher = newTeacher?.trim() ?: c.teacher,
+                        colorArgb = newColorArgb ?: c.colorArgb,
+                        reminderMinutes = newReminderMinutes
+                    )
+                )
+            }
+            matches.size
+        }
+        if (count > 0) onDataMutated()
+        return count
+    }
+
+    suspend fun moveCourseGroupToTrash(groupKeyOrName: String): UndoSnapshot.TrashedCourseGroup? {
+        val key = groupKeyOrName.trim()
+        if (key.isEmpty()) return null
+        val matches = utilDao.getAllCoursesOnce().filter {
+            !it.isTrashed && (
+                com.example.core.CourseScheduleEngine.effectiveGroupKey(it) == key ||
+                    it.name.trim() == key
+                )
+        }
+        if (matches.isEmpty()) return null
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            matches.forEach { c ->
+                utilDao.updateCourse(c.copy(isTrashed = true, trashedAt = now))
+            }
+        }
+        matches.forEach { onSourceInvalidated("course", it.id) }
+        onDataMutated()
+        return UndoSnapshot.TrashedCourseGroup(matches)
+    }
+
+    suspend fun moveCourseToTrash(id: Long): UndoSnapshot.TrashedCourse? {
+        val c = utilDao.getCourseById(id) ?: return null
+        if (c.isTrashed) return null
+        utilDao.updateCourse(c.copy(isTrashed = true, trashedAt = System.currentTimeMillis()))
+        onSourceInvalidated("course", id)
+        onDataMutated()
+        return UndoSnapshot.TrashedCourse(c)
+    }
+
+    suspend fun restoreCourseFromTrash(id: Long): Boolean {
+        val c = utilDao.getCourseById(id) ?: return false
+        utilDao.updateCourse(c.copy(isTrashed = false, trashedAt = null, purgedAt = null))
+        onDataMutated()
+        return true
+    }
+
+    suspend fun deleteCoursePermanently(id: Long, forceImmediate: Boolean = false) {
+        val c = utilDao.getCourseById(id) ?: return
+        val delayDays = if (forceImmediate) 0 else prefs.getSnapshot().trashPurgeDelayDays
+        val now = System.currentTimeMillis()
+        if (delayDays > 0) {
+            utilDao.updateCourse(c.copy(isTrashed = true, trashedAt = c.trashedAt ?: now, purgedAt = now))
+        } else {
+            utilDao.deleteCourseById(id)
+        }
+        onSourceInvalidated("course", id)
+        onDataMutated()
+    }
+
+    suspend fun emptyCourseTrash(): Int {
+        val trashed = utilDao.getAllCoursesOnce().filter { it.isTrashed }
+        if (trashed.isEmpty()) return 0
+        val delayDays = prefs.getSnapshot().trashPurgeDelayDays
+        val now = System.currentTimeMillis()
+        if (delayDays > 0) {
+            db.withTransaction {
+                trashed.forEach { c ->
+                    utilDao.updateCourse(c.copy(isTrashed = true, trashedAt = c.trashedAt ?: now, purgedAt = now))
+                }
+            }
+        } else {
+            utilDao.deleteAllTrashedCourses()
+        }
+        trashed.forEach { onSourceInvalidated("course", it.id) }
+        onDataMutated()
+        return trashed.size
+    }
+
+    // --- Delayed Purge Expiration & Recovery ---
+    suspend fun purgeExpiredHiddenItems(overrideDelayDays: Int? = null): Int {
+        val delayDays = (overrideDelayDays ?: prefs.getSnapshot().trashPurgeDelayDays).coerceIn(0, 90)
+        val now = System.currentTimeMillis()
+        val cutoff = if (delayDays <= 0) Long.MAX_VALUE else now - delayDays * 86_400_000L
+        var removed = 0
+
+        val hiddenTasks = taskDao.getHiddenPurgedTasksOnce().filter { (it.purgedAt ?: 0L) <= cutoff }
+        val removedPrereqNodeIds = mutableListOf<Long>()
+        hiddenTasks.forEach { t ->
+            if (!t.isNote && t.completedAt != null) {
+                taskDao.upsertCompletedTaskRecord(
+                    CompletedTaskRecordEntity(
+                        taskId = t.id,
+                        title = t.title,
+                        tagsCsv = t.tagsCsv,
+                        createdAt = t.createdAt,
+                        completedAt = t.completedAt
+                    )
+                )
+            }
+            val subIds = taskDao.getSubtasksOnce(t.id).map { it.id }
+            removedPrereqNodeIds.add(t.id)
+            subIds.forEach { removedPrereqNodeIds.add(FocusGoalFilter.encodeSubtaskFocusId(it)) }
+            val atts = taskDao.getAttachmentsForTaskOnce(t.id)
+            db.withTransaction {
+                taskDao.deleteSubtasksByTaskId(t.id)
+                taskDao.deleteRemindersByTaskId(t.id)
+                taskDao.deleteAttachmentsByTaskId(t.id)
+                taskDao.deleteTaskById(t.id)
+            }
+            atts.forEach { runCatching { File(it.filePath).delete() } }
+            removed++
+        }
+        if (removedPrereqNodeIds.isNotEmpty()) {
+            prefs.removeNodesFromPrerequisites(removedPrereqNodeIds)
+        }
+
+        val hiddenEvents = calDao.getHiddenPurgedEventsOnce().filter { (it.purgedAt ?: 0L) <= cutoff }
+        hiddenEvents.forEach { ev ->
+            calDao.deleteEventById(ev.id)
+            removed++
+        }
+
+        val hiddenHabits = habitDao.getHiddenPurgedHabitsOnce().filter { (it.purgedAt ?: 0L) <= cutoff }
+        hiddenHabits.forEach { h ->
+            db.withTransaction {
+                habitDao.deleteLogsByHabitId(h.id)
+                habitDao.deleteFreezesByHabitId(h.id)
+                habitDao.deleteHabitById(h.id)
+            }
+            removed++
+        }
+
+        val hiddenCountdowns = utilDao.getHiddenPurgedCountdownsOnce().filter { (it.purgedAt ?: 0L) <= cutoff }
+        hiddenCountdowns.forEach { cd ->
+            utilDao.deleteCountdownById(cd.id)
+            removed++
+        }
+
+        val hiddenCourses = utilDao.getHiddenPurgedCoursesOnce().filter { (it.purgedAt ?: 0L) <= cutoff }
+        hiddenCourses.forEach { c ->
+            utilDao.deleteCourseById(c.id)
+            removed++
+        }
+
+        if (removed > 0) {
+            onDataMutated()
+        }
+        return removed
+    }
+
+    suspend fun restoreHiddenPurgedItem(kind: String, id: Long): Boolean {
+        return when (kind) {
+            "task" -> restoreTaskFromTrash(id)
+            "event" -> restoreEventFromTrash(id)
+            "habit" -> restoreHabitFromTrash(id)
+            "countdown" -> {
+                restoreCountdownFromTrash(id)
+                true
+            }
+            "course" -> restoreCourseFromTrash(id)
+            else -> false
+        }
+    }
+
+    suspend fun forcePurgeHiddenItem(kind: String, id: Long) {
+        when (kind) {
+            "task" -> deleteTaskPermanently(id, forceImmediate = true)
+            "event" -> deleteEventPermanently(id, forceImmediate = true)
+            "habit" -> deleteHabitPermanently(id, forceImmediate = true)
+            "countdown" -> deleteCountdownPermanently(id, forceImmediate = true)
+            "course" -> deleteCoursePermanently(id, forceImmediate = true)
+        }
+    }
+
+    suspend fun forcePurgeAllHiddenItems(): Int = purgeExpiredHiddenItems(overrideDelayDays = 0)
+
+    suspend fun deleteCourseForUndo(id: Long): UndoSnapshot.DeletedCourse? {
+        val c = utilDao.getCourseById(id) ?: return null
+        utilDao.deleteCourseById(id)
+        onSourceInvalidated("course", id)
+        onDataMutated()
+        return UndoSnapshot.DeletedCourse(c)
+    }
+
+    suspend fun savePeriodTime(period: Int, startHm: String, endHm: String) {
+        utilDao.insertPeriodTime(PeriodTimeEntity(period, startHm, endHm))
+        onDataMutated()
+    }
+
+    suspend fun savePeriodTimes(slots: List<com.example.core.PeriodSlot>) {
+        if (slots.isEmpty()) return
+        db.withTransaction {
+            slots.forEach { s ->
+                utilDao.insertPeriodTime(PeriodTimeEntity(s.period, s.startHm, s.endHm))
+            }
+        }
+        onDataMutated()
+    }
+
+    // --- Focus & Named Timers ---
+    suspend fun recordFocusSession(session: FocusSessionEntity): Long {
+        val id = utilDao.insertFocusSession(session)
+        evaluateAndLockAchievements()
+        onDataMutated()
+        return id
+    }
+
+    suspend fun updateFocusSession(session: FocusSessionEntity) {
+        utilDao.updateFocusSession(session)
+        evaluateAndLockAchievements()
+        onDataMutated()
+    }
+
+    suspend fun deleteFocusSessionForUndo(session: FocusSessionEntity): UndoSnapshot.DeletedFocusSession {
+        utilDao.deleteFocusSessionById(session.id)
+        onDataMutated()
+        return UndoSnapshot.DeletedFocusSession(session)
+    }
+
+    suspend fun reorderHabits(orderedIds: List<Long>) {
+        db.withTransaction {
+            val allById = habitDao.getAllHabitsOnce().associateBy { it.id }
+            orderedIds.forEachIndexed { idx, id ->
+                val cur = allById[id]
+                if (cur != null && cur.sortOrder != idx) {
+                    habitDao.updateHabit(cur.copy(sortOrder = idx))
+                }
+            }
+        }
+        onDataMutated()
+    }
+
+    suspend fun addNamedTimer(name: String, minutes: Int): Long {
+        val id = utilDao.insertNamedTimer(
+            NamedTimerEntity(name = name.trim().ifEmpty { "计时器" }, durationMinutes = minutes)
+        )
+        onDataMutated()
+        return id
+    }
+
+    suspend fun deleteNamedTimer(id: Long) {
+        utilDao.deleteNamedTimerById(id)
+        onDataMutated()
+    }
+
+    // --- Notification Center ---
+    suspend fun logNotification(
+        category: Int,
+        title: String,
+        body: String,
+        route: String? = null,
+        entityId: Long? = null
+    ) {
+        db.withTransaction {
+            utilDao.insertNotification(
+                NotificationRecordEntity(
+                    category = category,
+                    title = title,
+                    body = body,
+                    route = route,
+                    entityId = entityId
+                )
+            )
+            utilDao.trimNotificationsTo200()
+        }
+    }
+
+    suspend fun markNotificationRead(id: Long) = utilDao.markNotificationRead(id)
+    suspend fun markAllNotificationsRead() = utilDao.markAllNotificationsRead()
+    suspend fun clearAllNotifications() = utilDao.clearAllNotifications()
+
+    suspend fun batchMarkNotificationsRead(ids: Set<Long>) {
+        if (ids.isEmpty()) return
+        db.withTransaction {
+            ids.forEach { utilDao.markNotificationRead(it) }
+        }
+    }
+
+    suspend fun batchDeleteNotifications(ids: Set<Long>) {
+        if (ids.isEmpty()) return
+        db.withTransaction {
+            ids.forEach { utilDao.deleteNotificationById(it) }
+        }
+    }
+
+    suspend fun deleteNotificationForUndo(id: Long): UndoSnapshot.DeletedNotification? {
+        val item = utilDao.observeNotifications() // query via list once? Let's just pass entity or fetch
+        utilDao.deleteNotificationById(id)
+        return null
+    }
+
+    suspend fun deleteNotificationItemForUndo(item: NotificationRecordEntity): UndoSnapshot.DeletedNotification {
+        utilDao.deleteNotificationById(item.id)
+        return UndoSnapshot.DeletedNotification(item)
+    }
+
+    // --- Search ---
+    suspend fun searchAll(query: String): SearchResultBundle {
+        val q = query.trim()
+        if (q.isEmpty()) return SearchResultBundle()
+        // Fixes B-10: Upsert deduplicates search history by unique keyword!
+        db.withTransaction {
+            utilDao.upsertSearchHistory(SearchHistoryEntity(keyword = q, searchedAt = System.currentTimeMillis()))
+            utilDao.trimSearchHistoryTo20()
+        }
+        val directTasks = taskDao.searchTasks(q)
+        val matchedSubtasks = taskDao.searchSubtasks(q)
+        val subtasksByTaskId = matchedSubtasks.groupBy { it.taskId }
+
+        val mergedTasks = LinkedHashMap<Long, TaskEntity>(directTasks.size + subtasksByTaskId.size)
+        directTasks.forEach { mergedTasks[it.id] = it }
+        for (parentId in subtasksByTaskId.keys) {
+            if (parentId !in mergedTasks) {
+                val parent = taskDao.getTaskById(parentId)
+                if (parent != null && parent.status != TaskStatus.ARCHIVED && parent.status != TaskStatus.TRASHED && parent.status != TaskStatus.PURGED_HIDDEN) {
+                    mergedTasks[parent.id] = parent
+                }
+            }
+        }
+        val validMatchedSubtasks = subtasksByTaskId.filterKeys { it in mergedTasks }
+
+        return SearchResultBundle(
+            tasks = mergedTasks.values.toList(),
+            matchedSubtasksByTaskId = validMatchedSubtasks,
+            events = calDao.searchEvents(q).filterNot { TimeboxEventUtil.isTaskTimeboxEvent(it) },
+            habits = habitDao.searchActiveHabits(q),
+            countdowns = utilDao.searchCountdowns(q),
+            courses = utilDao.searchCourses(q)
+        )
+    }
+
+    suspend fun deleteSearchHistory(id: Long) = utilDao.deleteSearchHistoryById(id)
+
+    suspend fun clearSearchHistory() = utilDao.clearSearchHistory()
+
+    // --- Undo Restore ---
+    suspend fun restoreUndo(snapshot: UndoSnapshot) {
+        db.withTransaction {
+            when (snapshot) {
+                is UndoSnapshot.TrashedTask -> {
+                    taskDao.updateTask(snapshot.previousTask)
+                    snapshot.linkedTimeboxEvents.forEach { calDao.insertEvent(it) }
+                }
+                is UndoSnapshot.DeletedTask -> {
+                    taskDao.insertTask(snapshot.task)
+                    snapshot.subtasks.forEach { taskDao.insertSubtask(it) }
+                    snapshot.reminders.forEach { taskDao.insertReminder(it) }
+                    snapshot.attachments.forEach { taskDao.insertAttachment(it) }
+                    snapshot.linkedTimeboxEvents.forEach { calDao.insertEvent(it) }
+                }
+                is UndoSnapshot.TrashedEvent -> calDao.updateEvent(snapshot.previousEvent)
+                is UndoSnapshot.DeletedEvent -> calDao.insertEvent(snapshot.event)
+                is UndoSnapshot.TrashedHabit -> habitDao.updateHabit(snapshot.previousHabit)
+                is UndoSnapshot.DeletedHabit -> {
+                    habitDao.insertHabit(snapshot.habit)
+                    snapshot.logs.forEach { habitDao.insertLog(it) }
+                    snapshot.freezes.forEach { habitDao.insertFreeze(it) }
+                }
+                is UndoSnapshot.TrashedCountdown -> utilDao.updateCountdown(snapshot.previousCountdown)
+                is UndoSnapshot.DeletedCountdown -> utilDao.insertCountdown(snapshot.countdown)
+                is UndoSnapshot.TrashedCourse -> utilDao.updateCourse(snapshot.previousCourse)
+                is UndoSnapshot.TrashedCourseGroup -> snapshot.previousCourses.forEach { utilDao.updateCourse(it) }
+                is UndoSnapshot.DeletedCourse -> utilDao.insertCourse(snapshot.course)
+                is UndoSnapshot.DeletedNotification -> utilDao.insertNotification(snapshot.record)
+                is UndoSnapshot.DeletedFocusSession -> utilDao.insertFocusSession(snapshot.session)
+                is UndoSnapshot.HabitCheckInChange -> {
+                    if (snapshot.previousLog == null) {
+                        habitDao.deleteLogForDate(snapshot.habitId, snapshot.dateIso)
+                    } else {
+                        habitDao.insertLog(snapshot.previousLog)
+                    }
+                    habitDao.updateHabit(snapshot.previousHabit)
+                }
+            }
+        }
+        onDataMutated()
+    }
+
+    // --- Achievements permanent & period locking + celebration/notification dispatch ---
+    suspend fun evaluateAndLockAchievements() {
+        val pref = prefs.getSnapshot()
+        val tasks = taskDao.getAllTasksOnce()
+        val subtasksById = taskDao.getAllSubtasksOnce().associateBy { it.id }
+        val completedRecords = taskDao.getAllCompletedTaskRecordsOnce()
+        val focusSessions = utilDao.getFocusSessionsOnce()
+        val habits = habitDao.getAllHabitsOnce()
+        val habitLogs = habitDao.getAllLogsOnce()
+        val habitFreezes = habitDao.getAllFreezesOnce()
+        val existingLocks = utilDao.getAchievementLocksOnce()
+        val today = DateTimeUtil.today()
+
+        val stats = StatsAndAchievementEngine.computeOverall(
+            tasks = tasks,
+            focusSessions = focusSessions,
+            habits = habits,
+            habitLogs = habitLogs,
+            habitFreezes = habitFreezes,
+            locks = existingLocks,
+            weekStartDay = pref.weekStartDay,
+            today = today,
+            excludedGoalTaskIds = pref.focusGoalExcludedTaskIds,
+            excludedGoalKeywords = pref.focusGoalExcludedKeywords,
+            dailyFocusGoalMinutes = pref.focusDailyGoalMinutes,
+            completedRecords = completedRecords,
+            subtasksById = subtasksById
+        )
+
+        val eval = AchievementEngine.evaluateNewUnlocks(
+            overall = stats,
+            tasks = tasks,
+            focusSessions = focusSessions,
+            habits = habits,
+            habitLogs = habitLogs,
+            existingLocks = existingLocks,
+            rewards = pref.achievementRewards,
+            weekStartDay = pref.weekStartDay,
+            dailyFocusGoalMinutes = pref.focusDailyGoalMinutes,
+            excludedGoalTaskIds = pref.focusGoalExcludedTaskIds,
+            excludedGoalKeywords = pref.focusGoalExcludedKeywords,
+            today = today,
+            completedRecords = completedRecords,
+            subtasksById = subtasksById,
+            habitFreezes = habitFreezes
+        )
+
+        val now = System.currentTimeMillis()
+        eval.newLockKeys.forEach { key ->
+            utilDao.insertAchievementLock(AchievementLockEntity(badgeKey = key, unlockedAt = now))
+        }
+
+        eval.celebrations.forEach { ev ->
+            val notifTitle = when (ev.tier) {
+                CelebrationTier.GRAND_BLESSING -> "${ev.badgeLabel} · ${ev.title}"
+                CelebrationTier.STAGE_BLESSING -> "${ev.badgeLabel} · ${ev.title}"
+                CelebrationTier.STANDARD -> if (ev.extraUnlockedCount > 0) {
+                    "${ev.badgeLabel}：${ev.title} 等 ${ev.extraUnlockedCount + 1} 项"
+                } else {
+                    "${ev.badgeLabel}：${ev.title}"
+                }
+            }
+            val notifBody = buildString {
+                append(ev.message)
+                ev.rewardText?.takeIf { it.isNotBlank() }?.let { reward ->
+                    append("（专属奖励：$reward）")
+                }
+            }
+            utilDao.insertNotification(
+                NotificationRecordEntity(
+                    category = NotificationCategory.ACHIEVEMENT,
+                    title = notifTitle,
+                    body = notifBody,
+                    route = DeepLinkRouter.ROUTE_STATS,
+                    timestamp = now
+                )
+            )
+            _achievementCelebrations.tryEmit(ev)
+            onAchievementUnlocked(ev)
+        }
+    }
+
+    companion object {
+        fun parseTagNames(csv: String): List<String> =
+            csv.split(",", "，").map { it.trim().removePrefix("#") }.filter { it.isNotEmpty() }.distinct()
+    }
+}
+
+data class SearchResultBundle(
+    val tasks: List<TaskEntity> = emptyList(),
+    val matchedSubtasksByTaskId: Map<Long, List<SubtaskEntity>> = emptyMap(),
+    val events: List<CalendarEventEntity> = emptyList(),
+    val habits: List<HabitEntity> = emptyList(),
+    val countdowns: List<CountdownEntity> = emptyList(),
+    val courses: List<CourseEntity> = emptyList()
+) {
+    val totalCount: Int get() = tasks.size + events.size + habits.size + countdowns.size + courses.size
+}
+
+data class HiddenPurgedEntry(
+    val kind: String,
+    val kindLabel: String,
+    val id: Long,
+    val title: String,
+    val purgedAt: Long
+)
