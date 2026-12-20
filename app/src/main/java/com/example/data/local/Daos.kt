@@ -24,6 +24,15 @@ interface TaskDao {
     @Query("SELECT * FROM tasks WHERE id = :id")
     suspend fun getTaskById(id: Long): TaskEntity?
 
+    @Query("SELECT * FROM tasks WHERE id IN (:ids)")
+    suspend fun getTasksByIds(ids: Collection<Long>): List<TaskEntity>
+
+    @Query("SELECT id FROM tasks WHERE status = 3")
+    suspend fun getTrashedTaskIdsOnce(): List<Long>
+
+    @Query("SELECT id FROM tasks WHERE status = 1 AND (recurrenceRule IS NULL OR recurrenceRule = '')")
+    suspend fun getClearableCompletedTaskIdsOnce(): List<Long>
+
     @Query("SELECT * FROM tasks WHERE id = :id")
     fun observeTaskById(id: Long): Flow<TaskEntity?>
 
@@ -79,6 +88,9 @@ interface TaskDao {
 
     @Query("SELECT * FROM subtasks WHERE taskId = :taskId ORDER BY sortOrder ASC, id ASC")
     suspend fun getSubtasksOnce(taskId: Long): List<SubtaskEntity>
+
+    @Query("SELECT * FROM subtasks WHERE taskId IN (:taskIds)")
+    suspend fun getSubtasksByTaskIds(taskIds: Collection<Long>): List<SubtaskEntity>
 
     @Query("SELECT * FROM subtasks WHERE id = :id LIMIT 1")
     fun observeSubtaskById(id: Long): Flow<SubtaskEntity?>
@@ -141,6 +153,9 @@ interface TaskDao {
 
     @Query("SELECT * FROM task_attachments WHERE taskId = :taskId")
     suspend fun getAttachmentsForTaskOnce(taskId: Long): List<TaskAttachmentEntity>
+
+    @Query("SELECT * FROM task_attachments WHERE taskId IN (:taskIds)")
+    suspend fun getAttachmentsByTaskIds(taskIds: Collection<Long>): List<TaskAttachmentEntity>
 
     @Query("SELECT * FROM task_attachments")
     suspend fun getAllAttachmentsOnce(): List<TaskAttachmentEntity>
@@ -430,6 +445,9 @@ interface HabitDao {
 
     @Query("SELECT * FROM habit_logs WHERE habitId = :habitId AND dateIso = :dateIso LIMIT 1")
     suspend fun getLogForDate(habitId: Long, dateIso: String): HabitLogEntity?
+
+    @Query("SELECT * FROM habit_logs WHERE dateIso = :dateIso")
+    suspend fun getLogsForDateOnce(dateIso: String): List<HabitLogEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertLog(log: HabitLogEntity): Long

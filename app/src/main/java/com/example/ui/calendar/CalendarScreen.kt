@@ -192,9 +192,16 @@ fun CalendarScreen(
     }
 
     val tasksById = remember(tasks) { tasks.associateBy { it.id } }
-    val eventsByDate = remember(expandedEvents) { expandedEvents.groupBy { it.date } }
-    val overviewEventsByDate = remember(expandedEvents) {
-        expandedEvents.filterNot { TimeboxEventUtil.isTaskTimeboxEvent(it.event) }.groupBy { it.date }
+    val (eventsByDate, overviewEventsByDate) = remember(expandedEvents) {
+        val all = HashMap<DateYmd, MutableList<EventOccurrence>>()
+        val overview = HashMap<DateYmd, MutableList<EventOccurrence>>()
+        expandedEvents.forEach { item ->
+            all.getOrPut(item.date) { mutableListOf() }.add(item)
+            if (!TimeboxEventUtil.isTaskTimeboxEvent(item.event)) {
+                overview.getOrPut(item.date) { mutableListOf() }.add(item)
+            }
+        }
+        all to overview
     }
     val coursesByDate = remember(prefs.calendarShowCourses, courses, periodMap, prefs.semesterStartDateIso, expansionRange) {
         if (!prefs.calendarShowCourses) emptyMap()

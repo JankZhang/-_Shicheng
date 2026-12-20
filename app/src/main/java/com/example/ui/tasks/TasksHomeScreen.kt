@@ -694,6 +694,14 @@ fun TasksHomeScreen(
             val tomorrowDate = today.plusDays(1)
             val next7End = today.plusDays(6).toEndOfDayMillis()
 
+            val needTagMap = (selectedSmartListId != null && smartLists.firstOrNull { it.id == selectedSmartListId }?.tagContains?.isNotBlank() == true) ||
+                !activeTag.isNullOrBlank()
+            val parsedTagsByTaskId = if (needTagMap) {
+                tasks.associate { it.id to ShichengRepository.parseTagNames(it.tagsCsv) }
+            } else {
+                emptyMap()
+            }
+
             val base = when {
                 selectedSmartListId != null -> {
                     val sl = smartLists.firstOrNull { it.id == selectedSmartListId }
@@ -712,7 +720,7 @@ fun TasksHomeScreen(
                             else -> true
                         }
                         val tagOk = sl.tagContains.isBlank() ||
-                            ShichengRepository.parseTagNames(t.tagsCsv).any { it.contains(sl.tagContains, ignoreCase = true) }
+                            parsedTagsByTaskId[t.id].orEmpty().any { it.contains(sl.tagContains, ignoreCase = true) }
                         statusOk && prioOk && dueOk && tagOk
                     }
                 }
@@ -736,7 +744,7 @@ fun TasksHomeScreen(
             }
 
             val tagFiltered = if (!activeTag.isNullOrBlank()) {
-                base.filter { activeTag in ShichengRepository.parseTagNames(it.tagsCsv) }
+                base.filter { activeTag in parsedTagsByTaskId[it.id].orEmpty() }
             } else base
 
             if (isTrashView) {
@@ -3445,10 +3453,7 @@ fun TasksHomeScreen(
     }
 
     quickTimeboxTarget?.let { target ->
-        val estMap = remember(prefs.taskEstimatedPomodorosJson) {
-            com.example.core.MotivationAdvancedEngine.parseTaskEstimatedPomodoros(prefs.taskEstimatedPomodorosJson)
-        }
-        val estDur = ((estMap[target.id] ?: 1) * prefs.focusPomodoroMinutes).coerceIn(25, 120)
+        val estDur = ((estimatedPomosMap[target.id] ?: 1) * prefs.focusPomodoroMinutes).coerceIn(25, 120)
         QuickTimeboxTaskDialog(
             taskTitle = target.title,
             taskDueAt = target.dueAt,
@@ -4039,9 +4044,7 @@ fun TasksHomeScreen(
             tasks = nowPickerCandidates,
             subtasksByTask = subtasksByTask,
             mitIdsToday = mitHighlightTaskIdsToday,
-            estimatedPomos = remember(prefs.taskEstimatedPomodorosJson) {
-                com.example.core.MotivationAdvancedEngine.parseTaskEstimatedPomodoros(prefs.taskEstimatedPomodorosJson)
-            },
+            estimatedPomos = estimatedPomosMap,
             postponeCounts = postponeCountMap,
             pomodoroMinutes = prefs.focusPomodoroMinutes,
             initialEnergyCode = todayMorningEnergy?.code ?: 1,

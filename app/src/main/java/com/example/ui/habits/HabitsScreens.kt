@@ -594,12 +594,12 @@ fun HabitsScreen(
 
                         // Compact Habit Stacking Pills (long-press for info & slot config)
                         item(key = "habit_stack_routine_bar") {
-                            val scheduledTodayList = remember(habits, freezesByHabit, today) {
+                            val scheduledTodayList = remember(habits, habitStatsById, today) {
                                 habits.filter { h ->
                                     !h.isTrashed &&
                                         !h.isArchived &&
                                         HabitStatsEngine.isScheduledDay(h, today) &&
-                                        HabitStatsEngine.isFrozenOn(freezesByHabit[h.id].orEmpty(), today) == null
+                                        habitStatsById[h.id]?.isTodayFrozen != true
                                 }.sortedWith(compareByDescending<HabitEntity> { it.isPinned }.thenBy { it.sortOrder }.thenBy { it.id })
                             }
                             val checkedTodayIds = remember(scheduledTodayList, habitStatsById) {

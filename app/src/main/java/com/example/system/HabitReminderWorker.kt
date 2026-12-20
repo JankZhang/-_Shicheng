@@ -21,7 +21,9 @@ import com.example.data.local.HabitEntity
 import com.example.data.local.HabitFreezeEntity
 import com.example.data.local.ShichengDatabase
 import com.example.ui.habits.HabitHaptics
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * WorkManager-backed daily habit reminder scheduler.
@@ -36,6 +38,15 @@ object HabitReminderWorkManager {
     const val KEY_SCHEDULED_TRIGGER_MS = "scheduled_trigger_ms"
     const val DEFAULT_REMINDER_HM = "20:00"
     const val MAX_DAILY_REMINDERS = 12
+
+    private data class HabitScheduleSig(
+        val nextTriggerMillis: Long,
+        val reminderCsv: String?,
+        val repeatDaysCsv: String
+    )
+
+    private val scheduledSignatures = ConcurrentHashMap<Long, HabitScheduleSig>()
+    private val hasCompletedInitialSync = AtomicBoolean(false)
 
     fun uniqueWorkName(habitId: Long): String = "shicheng_habit_reminder_$habitId"
 
@@ -158,13 +169,25 @@ object HabitReminderWorkManager {
         freezes: List<HabitFreezeEntity>,
         nowMillis: Long = System.currentTimeMillis(),
         skipToday: Boolean = false,
-        searchAfterMillis: Long = nowMillis
+        searchAfterMillis: Long = nowMillis,
+        skipIfUnchanged: Boolean = false
     ): Long? {
         val wm = WorkManager.getInstance(context)
         val nextTrigger = computeNextTriggerMillis(habit, freezes, searchAfterMillis, skipToday)
         if (nextTrigger == null) {
-            wm.cancelUniqueWork(uniqueWorkName(habit.id))
+            if (!skipIfUnchanged || scheduledSignatures.remove(habit.id) != null || !hasCompletedInitialSync.get()) {
+                wm.cancelUniqueWork(uniqueWorkName(habit.id))
+            }
             return null
+        }
+
+        val sig = HabitScheduleSig(
+            nextTriggerMillis = nextTrigger,
+            reminderCsv = habit.reminderTimeHm,
+            repeatDaysCsv = habit.repeatDaysCsv
+        )
+        if (skipIfUnchanged && scheduledSignatures[habit.id] == sig) {
+            return nextTrigger
         }
 
         val delayMs = (nextTrigger - nowMillis).coerceAtLeast(1_000L)
@@ -186,6 +209,7 @@ object HabitReminderWorkManager {
             ExistingWorkPolicy.REPLACE,
             request
         )
+        scheduledSignatures[habit.id] = sig
         return nextTrigger
     }
 
@@ -220,6 +244,7 @@ object HabitReminderWorkManager {
      * Cancels both daily and snoozed WorkManager tasks and dismisses any active notification for [habitId].
      */
     fun cancelForHabit(context: Context, habitId: Long) {
+        scheduledSignatures.remove(habitId)
         val wm = WorkManager.getInstance(context)
         wm.cancelUniqueWork(uniqueWorkName(habitId))
         wm.cancelUniqueWork(snoozeWorkName(habitId))
@@ -228,6 +253,7 @@ object HabitReminderWorkManager {
     }
 
     fun cancelAll(context: Context) {
+        scheduledSignatures.clear()
         WorkManager.getInstance(context).cancelAllWorkByTag(TAG_HABIT_REMINDERS)
     }
 
@@ -246,19 +272,31 @@ object HabitReminderWorkManager {
 
     /**
      * Synchronizes WorkManager schedules for all habits in Room (used on app start, boot, restore, self-check).
+     * Diffs against in-memory signatures after the first sync to avoid redundant WorkManager IPC calls.
      */
     suspend fun syncAll(context: Context, db: ShichengDatabase): Int {
+        val isInitialSync = !hasCompletedInitialSync.get()
         val habits = db.habitDao().getAllHabitsOnce()
         val freezesByHabit = db.habitDao().getAllFreezesOnce().groupBy { it.habitId }
+        val presentIds = HashSet<Long>(habits.size)
         var scheduledCount = 0
         habits.forEach { h ->
+            presentIds.add(h.id)
             if (!h.isArchived && !h.isTrashed && parseReminderTimes(h.reminderTimeHm).isNotEmpty()) {
-                val next = scheduleForHabit(context, h, freezesByHabit[h.id].orEmpty())
+                val next = scheduleForHabit(
+                    context = context,
+                    habit = h,
+                    freezes = freezesByHabit[h.id].orEmpty(),
+                    skipIfUnchanged = !isInitialSync
+                )
                 if (next != null) scheduledCount++
-            } else {
+            } else if (isInitialSync || scheduledSignatures.containsKey(h.id)) {
                 cancelForHabit(context, h.id)
             }
         }
+        val orphanIds = scheduledSignatures.keys.filter { it !in presentIds }
+        orphanIds.forEach { cancelForHabit(context, it) }
+        hasCompletedInitialSync.set(true)
         return scheduledCount
     }
 }

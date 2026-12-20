@@ -222,7 +222,7 @@ class BackupExportManager(
                 todayIso
             ).map { it.taskId }.toMutableSet()
 
-            var recoveredLedger = 0
+            val recordsToUpsert = mutableListOf<CompletedTaskRecordEntity>()
             val recoveredMitDonePairs = LinkedHashMap<Long, String>()
 
             backups.forEach { info ->
@@ -236,7 +236,7 @@ class BackupExportManager(
                     val completedAt = o.optLong("completedAt", 0L).takeIf { it > 0L } ?: return@forEachObj
                     val title = o.optString("title", "")
                     if (tid !in existingRecordIds) {
-                        db.taskDao().upsertCompletedTaskRecord(
+                        recordsToUpsert.add(
                             CompletedTaskRecordEntity(
                                 taskId = tid,
                                 title = title,
@@ -246,7 +246,6 @@ class BackupExportManager(
                             )
                         )
                         existingRecordIds.add(tid)
-                        recoveredLedger++
                     }
                     if (tid in todayMitIds && tid !in existingMitSnapIds) {
                         recoveredMitDonePairs[tid] = title.ifBlank { "(无标题)" }
@@ -265,7 +264,7 @@ class BackupExportManager(
                     val title = o.optString("title", "")
                     val doneTs = (completedAt ?: o.optLong("updatedAt", o.optLong("createdAt", System.currentTimeMillis())))
                     if (tid !in existingRecordIds) {
-                        db.taskDao().upsertCompletedTaskRecord(
+                        recordsToUpsert.add(
                             CompletedTaskRecordEntity(
                                 taskId = tid,
                                 title = title,
@@ -275,11 +274,18 @@ class BackupExportManager(
                             )
                         )
                         existingRecordIds.add(tid)
-                        recoveredLedger++
                     }
                     if (tid in todayMitIds && tid !in existingMitSnapIds) {
                         recoveredMitDonePairs[tid] = title.ifBlank { "(无标题)" }
                     }
+                }
+            }
+
+            val recoveredLedger = recordsToUpsert.size
+            if (recordsToUpsert.isNotEmpty()) {
+                val taskDao = db.taskDao()
+                db.withTransaction {
+                    recordsToUpsert.forEach { taskDao.upsertCompletedTaskRecord(it) }
                 }
             }
 

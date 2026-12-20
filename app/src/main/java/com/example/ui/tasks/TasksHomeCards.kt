@@ -676,7 +676,10 @@ internal fun TaskRowCard(
                                 )
                             }
                         }
-                        ShichengRepository.parseTagNames(task.tagsCsv).take(3).forEach { tag ->
+                        val displayTags = remember(task.tagsCsv) {
+                            ShichengRepository.parseTagNames(task.tagsCsv).take(3)
+                        }
+                        displayTags.forEach { tag ->
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))

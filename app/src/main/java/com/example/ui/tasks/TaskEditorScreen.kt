@@ -304,7 +304,7 @@ fun TaskEditorScreen(
             if (!isNote) {
                 vm.prefs.setTaskEstimatedPomodoros(savedId, estimatedPomodoros)
                 vm.prefs.setTaskWoopPlan(savedId, woopPlan)
-                vm.prefs.setTaskPrerequisites(savedId, prerequisiteIds, allSubtasks.associateBy { it.id })
+                vm.prefs.setTaskPrerequisites(savedId, prerequisiteIds, allSubtasksById)
                 if (taskId == null) {
                     if (draftExcludeFromFocusGoal) {
                         vm.prefs.toggleTaskExcludedFromFocusGoal(savedId, true)
@@ -314,8 +314,8 @@ fun TaskEditorScreen(
                         val pendingText = newSubtaskTitle.trim()
                         if (pendingText.isNotEmpty()) add(pendingText)
                     }
-                    pendingSubs.forEach { subTitle ->
-                        vm.repo.addSubtask(savedId, subTitle)
+                    if (pendingSubs.isNotEmpty()) {
+                        vm.repo.addSubtasksBatch(savedId, pendingSubs)
                     }
                 }
             }

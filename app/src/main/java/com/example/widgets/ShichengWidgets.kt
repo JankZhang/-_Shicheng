@@ -1294,21 +1294,24 @@ class WidgetActionReceiver : BroadcastReceiver() {
         val pref = app.container.prefs.getSnapshot()
         if (pref.habitHapticsEnabled) {
             val today = DateTimeUtil.today()
-            val habits = app.container.db.habitDao().getAllHabitsOnce()
-            val target = habits.firstOrNull { it.id == id }
+            val habitDao = app.container.db.habitDao()
+            val target = habitDao.getHabitById(id)
             if (target != null) {
-                val allLogs = app.container.db.habitDao().getAllLogsOnce().groupBy { it.habitId }
-                val allFreezes = app.container.db.habitDao().getAllFreezesOnce().groupBy { it.habitId }
+                val targetLogs = habitDao.getLogsForHabitOnce(target.id)
+                val targetFreezes = habitDao.getFreezesForHabitOnce(target.id)
                 val st = HabitStatsEngine.computeStats(
                     habit = target,
-                    logs = allLogs[target.id].orEmpty(),
-                    freezes = allFreezes[target.id].orEmpty(),
+                    logs = targetLogs,
+                    freezes = targetFreezes,
                     today = today
                 )
                 if (!st.isTodayFrozen && !st.isTodayChecked) {
-                    val activeHabits = habits.filter { !it.isArchived && !it.isTrashed && HabitStatsEngine.isScheduledDay(it, today) }
+                    val todayIso = today.toIsoString()
+                    val activeHabits = habitDao.getAllHabitsOnce()
+                        .filter { !it.isArchived && !it.isTrashed && HabitStatsEngine.isScheduledDay(it, today) }
+                    val todayLogByHabit = habitDao.getLogsForDateOnce(todayIso).associateBy { it.habitId }
                     val activeChecked = activeHabits.count { h ->
-                        HabitStatsEngine.computeStats(h, allLogs[h.id].orEmpty(), allFreezes[h.id].orEmpty(), today).isTodayChecked
+                        HabitStatsEngine.isLogCompleted(h, todayLogByHabit[h.id])
                     }
                     val plan = HabitCheckInFeedbackPlanner.planCheckInFeedback(
                         habit = target,

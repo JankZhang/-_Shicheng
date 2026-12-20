@@ -21,6 +21,21 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.4.8",
+            versionCode = 202,
+            releaseTime = "2026-12-20 06:30",
+            headline = "第三轮全链路逻辑优化：习惯提醒差分调度、批量 SQL 查询、无闹钟回调与界面缓存复用",
+            items = listOf(
+                ChangelogItem("优化", "习惯提醒 WorkManager 调度引入内存签名差分比对与首次全量校准守卫，跳过未变更习惯的重复入队/取消并自动清理已删除习惯的孤儿任务"),
+                ChangelogItem("优化", "新增任务/子任务/附件分批 IN 查询（每批 500 项）及回收站/可清理已完成任务 ID 专属 SQL 查询，消除批量改期、延期、移入清单、删除、回收站恢复、排序与过期清理中的 N+1 逐条查询，并避免批量创建重复读取标签表"),
+                ChangelogItem("优化", "批量/单个更新象限、进度未满 100%、移入清单、新增子任务、习惯打卡/撤销/额外累加等不影响提醒的变更统一改用无闹钟重建回调，进一步减少系统闹钟与 WorkManager 无效抖动"),
+                ChangelogItem("优化", "新增 addSubtasksBatch 单事务批量创建子任务接口，新建任务页保存时批量写入待办子任务并复用已构建的 allSubtasksById 映射"),
+                ChangelogItem("优化", "桌面小组件习惯打卡反馈优先仅查询目标习惯及其日志与冻结记录，仅在未打卡且未冻结时按当日日期单天查询习惯日志，告别全表扫描 habit_logs"),
+                ChangelogItem("优化", "从本地备份补录已完成任务记录时改为内存收集后单事务批量写入，降低磁盘事务提交次数"),
+                ChangelogItem("优化", "任务首页缓存标签解析并复用 estimatedPomosMap，任务卡片缓存显示标签，习惯页复用 habitStatsById 冻结状态，日历页合并 eventsByDate 与 overviewEventsByDate 为单次遍历")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.4.7",
             versionCode = 201,
             releaseTime = "2026-12-20 06:20",
