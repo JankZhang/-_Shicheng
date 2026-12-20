@@ -3669,7 +3669,7 @@ fun TasksHomeScreen(
             onUpdateWindDownTime = { hm ->
                 scope.launch {
                     vm.prefs.setEveningWindDownTime(hm)
-                    com.example.system.RitualReminderScheduler.syncAll(context, vm.prefs.getSnapshot())
+                    com.example.system.RitualReminderScheduler.syncKind(context, vm.prefs.getSnapshot(), com.example.system.RitualReminderScheduler.KIND_EVENING)
                     vm.showMessage("已将晚间收尾提醒时段调整为 $hm")
                 }
             },

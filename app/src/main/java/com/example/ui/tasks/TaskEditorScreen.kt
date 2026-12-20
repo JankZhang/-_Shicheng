@@ -257,6 +257,9 @@ fun TaskEditorScreen(
     val savedTaskDirectPrereqs = remember(prereqMap, taskId) {
         if (taskId == null) emptyList() else prereqMap[taskId].orEmpty()
     }
+    val postponeMap = remember(prefs.taskPostponeCountsJson) {
+        com.example.core.RetentionAndRitualEngine.parseTaskPostponeCounts(prefs.taskPostponeCountsJson)
+    }
 
     fun guardTaskActionWithDraftPrereqs(actionLabel: String, onAllowed: () -> Unit) {
         if (taskId == null) {
@@ -1618,9 +1621,6 @@ fun TaskEditorScreen(
     }
 
     if (showDetoxSheet && taskId != null && liveOpenTask != null) {
-        val postponeMap = remember(prefs.taskPostponeCountsJson) {
-            com.example.core.RetentionAndRitualEngine.parseTaskPostponeCounts(prefs.taskPostponeCountsJson)
-        }
         ProcrastinationDetoxSheet(
             task = liveOpenTask.copy(title = title.ifBlank { liveOpenTask.title }),
             postponeCount = postponeMap[taskId] ?: 0,

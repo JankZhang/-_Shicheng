@@ -21,6 +21,22 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.4.9",
+            versionCode = 203,
+            releaseTime = "2026-12-20 06:42",
+            headline = "第四轮全链路逻辑优化：仪式提醒差分调度、任务保存智能差分、批量查询与索引缓存复用",
+            items = listOf(
+                ChangelogItem("优化", "仪式提醒调度引入内存签名差分与首次校准守卫，设置页与晚间收尾弹窗改按类型调用 syncKind，避免修改单一开关或时间时重排其余未变更任务"),
+                ChangelogItem("优化", "全局搜索补查父任务改用分批 IN 查询消除 N+1，通知中心批量已读/删除改用分片 SQL 批量操作，模板创建任务改用 getListById 主键直查清单"),
+                ChangelogItem("优化", "saveTask 复用单次标签快照消除 N+1 查询，仅在提醒列表实际变化时重建提醒记录，且仅当标题、时间、状态、类型、重复规则、例外日期或提醒变更时才重建系统闹钟"),
+                ChangelogItem("优化", "专注记录增改删、手动补录专注、习惯跳过与任务存为模板等不影响提醒的变更统一改用无闹钟重建回调"),
+                ChangelogItem("优化", "updateSubtask 在未触发周期推进时复用并原地修补前置依赖快照，省去写入后的第二次三表全扫"),
+                ChangelogItem("优化", "ViewModel 前置依赖校验按列表引用缓存 tasksById、subtasksById 与 completedRecordIds，避免每次点击重复分配索引映射"),
+                ChangelogItem("优化", "专注页与全屏专注层复用 subtasksById 与 subtasksByTask 实现 O(1) 查找，通知中心复用 unreadCount 并在稳态下复用 visibleNotifications 过滤结果"),
+                ChangelogItem("优化", "将日历页预计番茄数、全屏专注页 WOOP 计划及任务编辑页拖延计数 JSON 解析提升至外层缓存复用")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.4.8",
             versionCode = 202,
             releaseTime = "2026-12-20 06:30",

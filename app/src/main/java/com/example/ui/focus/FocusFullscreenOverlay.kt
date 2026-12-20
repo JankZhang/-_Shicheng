@@ -234,6 +234,11 @@ fun FocusFullscreenOverlay(
     }
 
     val prefs by vm.appPrefs.collectAsStateWithLifecycle()
+    val subtasksById = remember(allSubtasks) { allSubtasks.associateBy { it.id } }
+    val subtasksByTask = remember(allSubtasks) { allSubtasks.groupBy { it.taskId } }
+    val woopMap = remember(prefs.taskWoopPlansJson) {
+        com.example.core.DisciplinePlusEngine.parseTaskWoopPlans(prefs.taskWoopPlansJson)
+    }
     val pendingFocusPrelude by vm.pendingFocusPrelude.collectAsStateWithLifecycle()
     val dialText = when {
         focusState.phase == FocusPhase.IDLE && prefs.focusSelectedTab == 1 -> "00:00"
@@ -292,12 +297,12 @@ fun FocusFullscreenOverlay(
         animationSpec = tween(650, easing = FastOutSlowInEasing),
         label = "fs_photo_alpha"
     )
-    val boundSubtasks = remember(focusState.boundTaskId, allSubtasks) {
+    val boundSubtasks = remember(focusState.boundTaskId, subtasksById, subtasksByTask) {
         val tid = focusState.boundTaskId ?: return@remember emptyList()
         val resolvedParentId = com.example.core.FocusGoalFilter.decodeSubtaskId(tid)
-            ?.let { sid -> allSubtasks.firstOrNull { it.id == sid }?.taskId }
+            ?.let { sid -> subtasksById[sid]?.taskId }
             ?: tid
-        allSubtasks.filter { it.taskId == resolvedParentId }.sortedBy { it.sortOrder }
+        subtasksByTask[resolvedParentId].orEmpty().sortedBy { it.sortOrder }
     }
     var chromeVisible by remember { mutableStateOf(true) }
     var chromeInteractionNonce by remember { mutableIntStateOf(0) }
@@ -547,17 +552,17 @@ fun FocusFullscreenOverlay(
                             )
                         }
 
-                        val boundSubtask = remember(focusState.boundTaskId, allSubtasks) {
+                        val boundSubtask = remember(focusState.boundTaskId, subtasksById) {
                             com.example.core.FocusGoalFilter.decodeSubtaskId(focusState.boundTaskId)
-                                ?.let { sid -> allSubtasks.firstOrNull { it.id == sid } }
+                                ?.let { sid -> subtasksById[sid] }
                         }
                         val boundTask = remember(focusState.boundTaskId, boundSubtask, allTasks) {
                             val parentId = boundSubtask?.taskId ?: focusState.boundTaskId
                             parentId?.let { tid -> allTasks.firstOrNull { it.id == tid && !it.isNote } }
                         }
-                        val nextUndoneSubtask = remember(boundSubtask, boundTask?.id, allSubtasks) {
+                        val nextUndoneSubtask = remember(boundSubtask, boundTask?.id, subtasksByTask) {
                             boundSubtask?.takeIf { !it.isDone }
-                                ?: boundTask?.let { bt -> allSubtasks.firstOrNull { it.taskId == bt.id && !it.isDone } }
+                                ?: boundTask?.let { bt -> subtasksByTask[bt.id]?.firstOrNull { !it.isDone } }
                         }
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -648,17 +653,17 @@ fun FocusFullscreenOverlay(
                         }
                     }
                 } else {
-                    val boundSubtask = remember(focusState.boundTaskId, allSubtasks) {
+                    val boundSubtask = remember(focusState.boundTaskId, subtasksById) {
                         com.example.core.FocusGoalFilter.decodeSubtaskId(focusState.boundTaskId)
-                            ?.let { sid -> allSubtasks.firstOrNull { it.id == sid } }
+                            ?.let { sid -> subtasksById[sid] }
                     }
                     val boundTask = remember(focusState.boundTaskId, boundSubtask, allTasks) {
                         val parentId = boundSubtask?.taskId ?: focusState.boundTaskId
                         parentId?.let { tid -> allTasks.firstOrNull { it.id == tid && !it.isNote } }
                     }
-                    val nextUndoneSubtask = remember(boundSubtask, boundTask?.id, allSubtasks) {
+                    val nextUndoneSubtask = remember(boundSubtask, boundTask?.id, subtasksByTask) {
                         boundSubtask?.takeIf { !it.isDone }
-                            ?: boundTask?.let { bt -> allSubtasks.firstOrNull { it.taskId == bt.id && !it.isDone } }
+                            ?: boundTask?.let { bt -> subtasksByTask[bt.id]?.firstOrNull { !it.isDone } }
                     }
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -880,12 +885,9 @@ fun FocusFullscreenOverlay(
                 .coerceAtLeast(vm.focusEngine.currentElapsedActiveSeconds())
             val elapsedMins = elapsedSecs / 60
             val remainingMins = (focusState.displaySeconds + 59) / 60
-            val woopMap = remember(prefs.taskWoopPlansJson) {
-                com.example.core.DisciplinePlusEngine.parseTaskWoopPlans(prefs.taskWoopPlansJson)
-            }
             val resolvedWoopTaskId = focusState.boundTaskId?.let { bid ->
                 com.example.core.FocusGoalFilter.decodeSubtaskId(bid)?.let { sid ->
-                    allSubtasks.firstOrNull { it.id == sid }?.taskId
+                    subtasksById[sid]?.taskId
                 } ?: bid
             }
             val boundWoop = resolvedWoopTaskId?.let { woopMap[it] }.orEmpty()

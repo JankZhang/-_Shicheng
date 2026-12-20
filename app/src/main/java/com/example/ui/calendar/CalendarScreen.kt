@@ -140,6 +140,9 @@ fun CalendarScreen(
     val routineSegments = remember(routineConfig) {
         DailyRoutineConfig.expandSegmentsForDay(routineConfig)
     }
+    val estPomoMap = remember(prefs.taskEstimatedPomodorosJson) {
+        com.example.core.MotivationAdvancedEngine.parseTaskEstimatedPomodoros(prefs.taskEstimatedPomodorosJson)
+    }
 
     val periodOrderKey = remember(mode, selectedDate, prefs.weekStartDay) {
         when (mode) {
@@ -585,9 +588,6 @@ fun CalendarScreen(
                                                 .filter { it.isSubtask && !it.isDone }
                                                 .groupBy { it.taskId }
                                                 .mapValues { (_, items) -> items.joinToString(" / ") { it.title } }
-                                        }
-                                        val estPomoMap = remember(prefs.taskEstimatedPomodorosJson) {
-                                            com.example.core.MotivationAdvancedEngine.parseTaskEstimatedPomodoros(prefs.taskEstimatedPomodorosJson)
                                         }
                                         val timeboxCandidates = remember(tasks, mitIdSet, selectedDate) {
                                             val selEnd = selectedDate.toEndOfDayMillis()

@@ -496,7 +496,7 @@ private fun NotificationsSectionContent(
     ) { enabled ->
         scope.launch {
             vm.prefs.updateRitualReminders(morningEnabled = enabled)
-            com.example.system.RitualReminderScheduler.syncAll(context, vm.prefs.getSnapshot())
+            com.example.system.RitualReminderScheduler.syncKind(context, vm.prefs.getSnapshot(), com.example.system.RitualReminderScheduler.KIND_MORNING)
         }
     }
     if (prefs.morningReminderEnabled) {
@@ -510,7 +510,7 @@ private fun NotificationsSectionContent(
                     onClick = {
                         scope.launch {
                             vm.prefs.updateRitualReminders(morningTimeHm = hm)
-                            com.example.system.RitualReminderScheduler.syncAll(context, vm.prefs.getSnapshot())
+                            com.example.system.RitualReminderScheduler.syncKind(context, vm.prefs.getSnapshot(), com.example.system.RitualReminderScheduler.KIND_MORNING)
                         }
                     },
                     label = { Text(hm) }
@@ -525,7 +525,7 @@ private fun NotificationsSectionContent(
     ) { enabled ->
         scope.launch {
             vm.prefs.updateRitualReminders(eveningEnabled = enabled)
-            com.example.system.RitualReminderScheduler.syncAll(context, vm.prefs.getSnapshot())
+            com.example.system.RitualReminderScheduler.syncKind(context, vm.prefs.getSnapshot(), com.example.system.RitualReminderScheduler.KIND_EVENING)
         }
     }
     SettingsSwitchRow(
@@ -535,7 +535,7 @@ private fun NotificationsSectionContent(
     ) { enabled ->
         scope.launch {
             vm.prefs.updateRitualReminders(streakRescueEnabled = enabled)
-            com.example.system.RitualReminderScheduler.syncAll(context, vm.prefs.getSnapshot())
+            com.example.system.RitualReminderScheduler.syncKind(context, vm.prefs.getSnapshot(), com.example.system.RitualReminderScheduler.KIND_EVENING)
         }
     }
     if (prefs.eveningReminderEnabled || prefs.streakRescueReminderEnabled) {
@@ -549,7 +549,7 @@ private fun NotificationsSectionContent(
                     onClick = {
                         scope.launch {
                             vm.prefs.updateRitualReminders(eveningTimeHm = hm)
-                            com.example.system.RitualReminderScheduler.syncAll(context, vm.prefs.getSnapshot())
+                            com.example.system.RitualReminderScheduler.syncKind(context, vm.prefs.getSnapshot(), com.example.system.RitualReminderScheduler.KIND_EVENING)
                         }
                     },
                     label = { Text(hm) }
@@ -564,7 +564,7 @@ private fun NotificationsSectionContent(
     ) { enabled ->
         scope.launch {
             vm.prefs.updateRitualReminders(weeklyReviewEnabled = enabled)
-            com.example.system.RitualReminderScheduler.syncAll(context, vm.prefs.getSnapshot())
+            com.example.system.RitualReminderScheduler.syncKind(context, vm.prefs.getSnapshot(), com.example.system.RitualReminderScheduler.KIND_WEEKLY)
         }
     }
     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))

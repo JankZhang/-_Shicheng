@@ -930,9 +930,9 @@ fun FocusScreen(
                             val boundTask = boundSubtask?.let { tasksById[it.taskId] }
                                 ?: focusState.boundTaskId?.let { tasksById[it] }
                             if (boundTask != null && !boundTask.isNote) {
-                                val nextSub = remember(boundSubtask, allSubtasks, boundTask.id) {
+                                val nextSub = remember(boundSubtask, subtasksByTask, boundTask.id) {
                                     boundSubtask?.takeIf { !it.isDone }
-                                        ?: allSubtasks.firstOrNull { it.taskId == boundTask.id && !it.isDone }
+                                        ?: subtasksByTask[boundTask.id]?.firstOrNull { !it.isDone }
                                 }
                                 FocusCompletionTaskCheckOffBar(
                                     task = boundTask,

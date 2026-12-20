@@ -185,6 +185,9 @@ interface OrganizationDao {
     @Query("SELECT * FROM task_lists ORDER BY isDefault DESC, sortOrder ASC, id ASC")
     suspend fun getListsOnce(): List<TaskListEntity>
 
+    @Query("SELECT * FROM task_lists WHERE id = :id LIMIT 1")
+    suspend fun getListById(id: Long): TaskListEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertList(list: TaskListEntity): Long
 
@@ -600,11 +603,17 @@ interface UtilityDao {
     @Query("UPDATE notification_records SET isRead = 1 WHERE id = :id")
     suspend fun markNotificationRead(id: Long)
 
+    @Query("UPDATE notification_records SET isRead = 1 WHERE id IN (:ids)")
+    suspend fun markNotificationsReadByIds(ids: Collection<Long>)
+
     @Query("UPDATE notification_records SET isRead = 1")
     suspend fun markAllNotificationsRead()
 
     @Query("DELETE FROM notification_records WHERE id = :id")
     suspend fun deleteNotificationById(id: Long)
+
+    @Query("DELETE FROM notification_records WHERE id IN (:ids)")
+    suspend fun deleteNotificationsByIds(ids: Collection<Long>)
 
     @Query("DELETE FROM notification_records")
     suspend fun clearAllNotifications()

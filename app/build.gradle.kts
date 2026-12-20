@@ -17,9 +17,9 @@ android {
     minSdk = 24
     targetSdk = 36
     // 版本号十进制逢十进一约定：每次递增 versionCode +1，versionName 严格按十进制进位
-    // 规则：X.Y.9 -> X.(Y+1).0，X.9.9 -> (X+1).0.0（对应 versionCode + 46 = XYZ，如 202 -> 2.4.8）
-    versionCode = 202
-    versionName = "2.4.8"
+    // 规则：X.Y.9 -> X.(Y+1).0，X.9.9 -> (X+1).0.0（对应 versionCode + 46 = XYZ，如 203 -> 2.4.9）
+    versionCode = 203
+    versionName = "2.4.9"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

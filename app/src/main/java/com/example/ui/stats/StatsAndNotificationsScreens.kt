@@ -1967,6 +1967,7 @@ fun NotificationCenterScreen(
                 (!onlyUnread || !item.isRead)
         }
     }
+    val unreadCount = remember(notifications) { notifications.count { !it.isRead } }
 
     LaunchedEffect(notifications) {
         val validIds = notifications.map { it.id }.toSet()
@@ -2044,7 +2045,7 @@ fun NotificationCenterScreen(
                                 modifier = Modifier.testTag("notif_multi_select_btn")
                             ) { Text("多选") }
                         }
-                        if (notifications.any { !it.isRead }) {
+                        if (unreadCount > 0) {
                             TextButton(onClick = { scope.launch { vm.repo.markAllNotificationsRead() } }) { Text("全部已读") }
                         }
                         if (notifications.isNotEmpty()) {
@@ -2055,7 +2056,6 @@ fun NotificationCenterScreen(
             }
         }
     ) { innerPadding ->
-        val unreadCount = remember(notifications) { notifications.count { !it.isRead } }
         Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
             Row(
                 modifier = Modifier
@@ -2082,10 +2082,14 @@ fun NotificationCenterScreen(
                 label = "notifications_filter_tab",
                 modifier = Modifier.weight(1f)
             ) { (currentFilter, unreadOnly) ->
-                val tabFiltered = remember(notifications, currentFilter, unreadOnly) {
-                    notifications.filter { item ->
-                        (currentFilter < 0 || item.category == currentFilter) &&
-                            (!unreadOnly || !item.isRead)
+                val tabFiltered = remember(notifications, currentFilter, unreadOnly, filter, onlyUnread, visibleNotifications) {
+                    if (currentFilter == filter && unreadOnly == onlyUnread) {
+                        visibleNotifications
+                    } else {
+                        notifications.filter { item ->
+                            (currentFilter < 0 || item.category == currentFilter) &&
+                                (!unreadOnly || !item.isRead)
+                        }
                     }
                 }
                 if (tabFiltered.isEmpty()) {

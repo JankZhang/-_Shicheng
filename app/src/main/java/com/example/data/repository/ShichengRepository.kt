@@ -291,13 +291,16 @@ class ShichengRepository(
             updatedAt = now
         )
 
+        var remindersChanged = false
         val savedId = db.withTransaction {
             val id = taskDao.insertTask(toSave)
-            // Auto-register any new tags
+            // Auto-register any new tags (single snapshot read, no N+1 lookup)
             if (normalizedTags.isNotEmpty()) {
-                var nextColorIdx = orgDao.getTagsOnce().size
+                val existingTags = orgDao.getTagsOnce()
+                var nextColorIdx = existingTags.size
+                val knownTags = existingTags.mapTo(HashSet(existingTags.size)) { it.name }
                 normalizedTags.forEach { tagName ->
-                    if (orgDao.getTagByName(tagName) == null) {
+                    if (knownTags.add(tagName)) {
                         val color = PresetSixColors[nextColorIdx % PresetSixColors.size]
                         orgDao.insertTagIgnore(TagEntity(name = tagName, colorArgb = color))
                         nextColorIdx++
@@ -305,9 +308,17 @@ class ShichengRepository(
                 }
             }
             if (reminders != null) {
-                taskDao.deleteRemindersByTaskId(id)
-                reminders.forEach { r ->
-                    taskDao.insertReminder(r.copy(id = 0, taskId = id))
+                val existingRems = if (existingTask != null) taskDao.getRemindersForTaskOnce(id) else emptyList()
+                val oldKey = existingRems.map { it.offsetMinutes to it.absoluteTimeHm }
+                    .sortedWith(compareBy({ it.first }, { it.second.orEmpty() }))
+                val newKey = reminders.map { it.offsetMinutes to it.absoluteTimeHm }
+                    .sortedWith(compareBy({ it.first }, { it.second.orEmpty() }))
+                if (oldKey != newKey) {
+                    remindersChanged = true
+                    taskDao.deleteRemindersByTaskId(id)
+                    reminders.forEach { r ->
+                        taskDao.insertReminder(r.copy(id = 0, taskId = id))
+                    }
                 }
             }
             if (!toSave.isNote) {
@@ -338,7 +349,17 @@ class ShichengRepository(
             }
             id
         }
-        onDataMutated()
+        val alarmRelevantChanged = existingTask == null ||
+            existingTask.title != toSave.title ||
+            existingTask.dueAt != toSave.dueAt ||
+            existingTask.isAllDay != toSave.isAllDay ||
+            existingTask.status != toSave.status ||
+            existingTask.isNote != toSave.isNote ||
+            existingTask.recurrenceRule != toSave.recurrenceRule ||
+            existingTask.recurrenceAnchorDate != toSave.recurrenceAnchorDate ||
+            existingTask.exceptionDatesCsv != toSave.exceptionDatesCsv ||
+            remindersChanged
+        if (alarmRelevantChanged) onDataMutated() else onDataMutatedNoAlarms()
         return savedId
     }
 
@@ -1401,10 +1422,13 @@ class ShichengRepository(
         val encodedSubId = FocusGoalFilter.encodeSubtaskFocusId(subtask.id)
         val prereqMap = TaskDependencyEngine.parsePrerequisites(prefs.getSnapshot().taskPrerequisitesJson)
         val markingDoneNow = prev != null && !prev.isDone && subtask.isDone
+        var cachedTasksById: Map<Long, TaskEntity>? = null
+        var cachedSubtasksById: Map<Long, SubtaskEntity>? = null
+        var cachedCompletedIds: Set<Long>? = null
         if (markingDoneNow && prereqMap.isNotEmpty()) {
-            val allTasksById = taskDao.getAllTasksOnce().associateBy { it.id }
-            val allSubtasksById = taskDao.getAllSubtasksOnce().associateBy { it.id }
-            val completedIds = TaskDependencyEngine.extractCompletedRecordIds(taskDao.getAllCompletedTaskRecordsOnce())
+            val allTasksById = taskDao.getAllTasksOnce().associateBy { it.id }.also { cachedTasksById = it }
+            val allSubtasksById = taskDao.getAllSubtasksOnce().associateBy { it.id }.also { cachedSubtasksById = it }
+            val completedIds = TaskDependencyEngine.extractCompletedRecordIds(taskDao.getAllCompletedTaskRecordsOnce()).also { cachedCompletedIds = it }
             val blocking = TaskDependencyEngine.blockingPrerequisitesForNode(
                 nodeId = encodedSubId,
                 tasksById = allTasksById,
@@ -1498,9 +1522,23 @@ class ShichengRepository(
             }
         }
         if ((recurringAdvanced || (markingDoneNow && finalSubtask.isDone)) && prereqMap.isNotEmpty()) {
-            val allTasksAfter = taskDao.getAllTasksOnce()
-            val allSubtasksAfter = taskDao.getAllSubtasksOnce()
-            val completedIdsAfter = TaskDependencyEngine.extractCompletedRecordIds(taskDao.getAllCompletedTaskRecordsOnce())
+            val preTasks = cachedTasksById
+            val preSubs = cachedSubtasksById
+            val preCompleted = cachedCompletedIds
+            val allTasksAfter: List<TaskEntity>
+            val allSubtasksAfter: List<SubtaskEntity>
+            val completedIdsAfter: Set<Long>
+            if (!recurringAdvanced && preTasks != null && preSubs != null && preCompleted != null) {
+                allTasksAfter = preTasks.values.toList()
+                val patchedSubs = HashMap(preSubs)
+                patchedSubs[finalSubtask.id] = finalSubtask
+                allSubtasksAfter = patchedSubs.values.toList()
+                completedIdsAfter = preCompleted
+            } else {
+                allTasksAfter = taskDao.getAllTasksOnce()
+                allSubtasksAfter = taskDao.getAllSubtasksOnce()
+                completedIdsAfter = TaskDependencyEngine.extractCompletedRecordIds(taskDao.getAllCompletedTaskRecordsOnce())
+            }
             val newlyUnlocked = TaskDependencyEngine.nodesNewlyUnlockedByCompleting(
                 completedNodeIds = setOf(encodedSubId),
                 tasksAfterCompletion = allTasksAfter,
@@ -1910,7 +1948,7 @@ class ShichengRepository(
                 remindersJson = remsJson
             )
         )
-        onDataMutated()
+        onDataMutatedNoAlarms()
         return Result.success(id)
     }
 
@@ -1926,7 +1964,7 @@ class ShichengRepository(
             today.toMillisAt(hm.hour, hm.minute)
         }
         val validListId = tpl.listId?.takeIf { targetId ->
-            orgDao.getListsOnce().any { it.id == targetId }
+            orgDao.getListById(targetId) != null
         }
         val now = System.currentTimeMillis()
         val effectiveRecurrenceRule = if (dueAt != null) tpl.recurrenceRule else null
@@ -2527,7 +2565,7 @@ class ShichengRepository(
             )
         )
         evaluateAndLockAchievements()
-        onDataMutated()
+        onDataMutatedNoAlarms()
     }
 
     suspend fun toggleSkipHabit(habitId: Long, date: DateYmd) {
@@ -2546,7 +2584,7 @@ class ShichengRepository(
                 advanceHabitCycleIfCompleted(rolledBack, date, freezes, today)
             }
         }
-        onDataMutated()
+        onDataMutatedNoAlarms()
     }
 
     suspend fun freezeHabit(habitId: Long, durationDays: Int?) {
@@ -3006,19 +3044,19 @@ class ShichengRepository(
     suspend fun recordFocusSession(session: FocusSessionEntity): Long {
         val id = utilDao.insertFocusSession(session)
         evaluateAndLockAchievements()
-        onDataMutated()
+        onDataMutatedNoAlarms()
         return id
     }
 
     suspend fun updateFocusSession(session: FocusSessionEntity) {
         utilDao.updateFocusSession(session)
         evaluateAndLockAchievements()
-        onDataMutated()
+        onDataMutatedNoAlarms()
     }
 
     suspend fun deleteFocusSessionForUndo(session: FocusSessionEntity): UndoSnapshot.DeletedFocusSession {
         utilDao.deleteFocusSessionById(session.id)
-        onDataMutated()
+        onDataMutatedNoAlarms()
         return UndoSnapshot.DeletedFocusSession(session)
     }
 
@@ -3077,14 +3115,14 @@ class ShichengRepository(
     suspend fun batchMarkNotificationsRead(ids: Set<Long>) {
         if (ids.isEmpty()) return
         db.withTransaction {
-            ids.forEach { utilDao.markNotificationRead(it) }
+            ids.chunked(500).forEach { chunk -> utilDao.markNotificationsReadByIds(chunk) }
         }
     }
 
     suspend fun batchDeleteNotifications(ids: Set<Long>) {
         if (ids.isEmpty()) return
         db.withTransaction {
-            ids.forEach { utilDao.deleteNotificationById(it) }
+            ids.chunked(500).forEach { chunk -> utilDao.deleteNotificationsByIds(chunk) }
         }
     }
 
@@ -3108,9 +3146,13 @@ class ShichengRepository(
 
         val mergedTasks = LinkedHashMap<Long, TaskEntity>(directTasks.size + subtasksByTaskId.size)
         directTasks.forEach { mergedTasks[it.id] = it }
-        for (parentId in subtasksByTaskId.keys) {
-            if (parentId !in mergedTasks) {
-                val parent = taskDao.getTaskById(parentId)
+        val missingParentIds = subtasksByTaskId.keys.filter { it !in mergedTasks }
+        if (missingParentIds.isNotEmpty()) {
+            val parentsById = missingParentIds.chunked(500)
+                .flatMap { taskDao.getTasksByIds(it) }
+                .associateBy { it.id }
+            for (parentId in missingParentIds) {
+                val parent = parentsById[parentId]
                 if (parent != null && parent.status != TaskStatus.ARCHIVED && parent.status != TaskStatus.TRASHED && parent.status != TaskStatus.PURGED_HIDDEN) {
                     mergedTasks[parent.id] = parent
                 }

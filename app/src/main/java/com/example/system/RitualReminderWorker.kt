@@ -20,6 +20,7 @@ import com.example.core.MotivationEngine
 import com.example.core.TimeHm
 import com.example.data.local.AppPreferences
 import com.example.data.local.ShichengDatabase
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
@@ -42,6 +43,14 @@ object RitualReminderScheduler {
     private const val NOTIF_ID_WEEKLY = 92_103
     internal const val NOTIF_ID_CAPSULE = 92_104
 
+    private data class RitualScheduleSig(
+        val enabled: Boolean,
+        val timeHm: String
+    )
+
+    private val scheduledSignatures = ConcurrentHashMap<String, RitualScheduleSig>()
+    private val syncedKinds = ConcurrentHashMap.newKeySet<String>()
+
     fun syncAll(context: Context, prefs: AppPreferences) {
         syncKind(context, prefs, KIND_MORNING, forceNextCycle = false)
         syncKind(context, prefs, KIND_EVENING, forceNextCycle = false)
@@ -56,33 +65,50 @@ object RitualReminderScheduler {
     ) {
         val wm = WorkManager.getInstance(context.applicationContext)
         val now = System.currentTimeMillis()
+        val isInitialForKind = !syncedKinds.contains(kind)
         when (kind) {
             KIND_MORNING -> {
+                val timeHm = prefs.morningReminderTimeHm
+                val sig = RitualScheduleSig(prefs.morningReminderEnabled, timeHm)
+                if (!forceNextCycle && !isInitialForKind && scheduledSignatures[kind] == sig) return
                 if (prefs.morningReminderEnabled) {
-                    val hm = TimeHm.parse(prefs.morningReminderTimeHm) ?: TimeHm(8, 30)
+                    val hm = TimeHm.parse(timeHm) ?: TimeHm(8, 30)
                     val delayMs = computeNextDailyDelayMs(hm, now, forceNextCycle)
                     enqueue(wm, WORK_MORNING, KIND_MORNING, delayMs)
                 } else {
                     wm.cancelUniqueWork(WORK_MORNING)
                 }
+                scheduledSignatures[kind] = sig
+                syncedKinds.add(kind)
             }
             KIND_EVENING -> {
-                if (prefs.eveningReminderEnabled || prefs.streakRescueReminderEnabled) {
-                    val hm = TimeHm.parse(prefs.eveningWindDownTimeHm) ?: TimeHm(21, 30)
+                val enabled = prefs.eveningReminderEnabled || prefs.streakRescueReminderEnabled
+                val timeHm = prefs.eveningWindDownTimeHm
+                val sig = RitualScheduleSig(enabled, timeHm)
+                if (!forceNextCycle && !isInitialForKind && scheduledSignatures[kind] == sig) return
+                if (enabled) {
+                    val hm = TimeHm.parse(timeHm) ?: TimeHm(21, 30)
                     val delayMs = computeNextDailyDelayMs(hm, now, forceNextCycle)
                     enqueue(wm, WORK_EVENING, KIND_EVENING, delayMs)
                 } else {
                     wm.cancelUniqueWork(WORK_EVENING)
                 }
+                scheduledSignatures[kind] = sig
+                syncedKinds.add(kind)
             }
             KIND_WEEKLY -> {
+                val timeHm = prefs.weeklyReviewReminderTimeHm
+                val sig = RitualScheduleSig(prefs.weeklyReviewReminderEnabled, timeHm)
+                if (!forceNextCycle && !isInitialForKind && scheduledSignatures[kind] == sig) return
                 if (prefs.weeklyReviewReminderEnabled) {
-                    val hm = TimeHm.parse(prefs.weeklyReviewReminderTimeHm) ?: TimeHm(20, 30)
+                    val hm = TimeHm.parse(timeHm) ?: TimeHm(20, 30)
                     val delayMs = computeNextSundayDelayMs(hm, now, forceNextCycle)
                     enqueue(wm, WORK_WEEKLY, KIND_WEEKLY, delayMs)
                 } else {
                     wm.cancelUniqueWork(WORK_WEEKLY)
                 }
+                scheduledSignatures[kind] = sig
+                syncedKinds.add(kind)
             }
         }
     }

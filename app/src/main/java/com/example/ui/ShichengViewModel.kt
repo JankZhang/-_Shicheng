@@ -257,6 +257,18 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
     private var cachedPrereqJson: String? = null
     @Volatile
     private var cachedPrereqMap: Map<Long, List<Long>> = emptyMap()
+    @Volatile
+    private var cachedTasksRef: List<TaskEntity>? = null
+    @Volatile
+    private var cachedTasksById: Map<Long, TaskEntity> = emptyMap()
+    @Volatile
+    private var cachedSubtasksRef: List<SubtaskEntity>? = null
+    @Volatile
+    private var cachedSubtasksById: Map<Long, SubtaskEntity> = emptyMap()
+    @Volatile
+    private var cachedCompletedRef: List<CompletedTaskRecordEntity>? = null
+    @Volatile
+    private var cachedCompletedIds: Set<Long> = emptySet()
 
     private fun parsedPrereqMap(json: String = appPrefs.value.taskPrerequisitesJson): Map<Long, List<Long>> {
         if (json == cachedPrereqJson) return cachedPrereqMap
@@ -266,20 +278,44 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
         return parsed
     }
 
+    private fun cachedTasksMap(): Map<Long, TaskEntity> {
+        val current = tasks.value
+        if (current === cachedTasksRef) return cachedTasksById
+        return current.associateBy { it.id }.also {
+            cachedTasksById = it
+            cachedTasksRef = current
+        }
+    }
+
+    private fun cachedSubtasksMap(): Map<Long, SubtaskEntity> {
+        val current = subtasks.value
+        if (current === cachedSubtasksRef) return cachedSubtasksById
+        return current.associateBy { it.id }.also {
+            cachedSubtasksById = it
+            cachedSubtasksRef = current
+        }
+    }
+
+    private fun cachedCompletedIdSet(): Set<Long> {
+        val current = completedTaskRecords.value
+        if (current === cachedCompletedRef) return cachedCompletedIds
+        return TaskDependencyEngine.extractCompletedRecordIds(current).also {
+            cachedCompletedIds = it
+            cachedCompletedRef = current
+        }
+    }
+
     fun findBlockingPrerequisitesForTask(rawNodeId: Long?): List<com.example.core.PrerequisiteNodeRef> {
         val nodeId = rawNodeId ?: return emptyList()
         if (!TaskDependencyEngine.isValidNodeId(nodeId)) return emptyList()
         val prereqMap = parsedPrereqMap()
         if (prereqMap.isEmpty()) return emptyList()
-        val tasksById = tasks.value.associateBy { it.id }
-        val subtasksById = subtasks.value.associateBy { it.id }
-        val completedIds = TaskDependencyEngine.extractCompletedRecordIds(completedTaskRecords.value)
         return TaskDependencyEngine.blockingPrerequisitesForNode(
             nodeId = nodeId,
-            tasksById = tasksById,
-            subtasksById = subtasksById,
+            tasksById = cachedTasksMap(),
+            subtasksById = cachedSubtasksMap(),
             prerequisitesMap = prereqMap,
-            completedRecordIds = completedIds,
+            completedRecordIds = cachedCompletedIdSet(),
             today = DateTimeUtil.today()
         )
     }
@@ -289,15 +325,14 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
         if (!TaskDependencyEngine.isValidNodeId(nodeId)) return true
         val prereqMap = parsedPrereqMap()
         if (prereqMap.isEmpty()) return true
-        val tasksById = tasks.value.associateBy { it.id }
-        val subtasksById = subtasks.value.associateBy { it.id }
-        val completedIds = TaskDependencyEngine.extractCompletedRecordIds(completedTaskRecords.value)
+        val tasksById = cachedTasksMap()
+        val subtasksById = cachedSubtasksMap()
         val blocking = TaskDependencyEngine.blockingPrerequisitesForNode(
             nodeId = nodeId,
             tasksById = tasksById,
             subtasksById = subtasksById,
             prerequisitesMap = prereqMap,
-            completedRecordIds = completedIds,
+            completedRecordIds = cachedCompletedIdSet(),
             today = DateTimeUtil.today()
         )
         if (blocking.isEmpty()) return true
@@ -327,15 +362,14 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
         } else {
             prereqMap[nodeId] = sanitizedDraft
         }
-        val tasksById = tasks.value.associateBy { it.id }
-        val subtasksById = subtasks.value.associateBy { it.id }
-        val completedIds = TaskDependencyEngine.extractCompletedRecordIds(completedTaskRecords.value)
+        val tasksById = cachedTasksMap()
+        val subtasksById = cachedSubtasksMap()
         val blocking = TaskDependencyEngine.blockingPrerequisitesForNode(
             nodeId = nodeId,
             tasksById = tasksById,
             subtasksById = subtasksById,
             prerequisitesMap = prereqMap,
-            completedRecordIds = completedIds,
+            completedRecordIds = cachedCompletedIdSet(),
             today = DateTimeUtil.today()
         )
         if (blocking.isEmpty()) return true
