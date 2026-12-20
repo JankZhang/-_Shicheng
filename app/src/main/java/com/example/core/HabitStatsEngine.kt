@@ -74,7 +74,16 @@ object HabitStatsEngine {
         val logMap = logs.associateBy { it.dateIso }
         val todayIso = today.toIsoString()
         val todayLog = logMap[todayIso]
-        val todayFreeze = isFrozenOn(freezes, today)
+        val parsedFreezes = freezes.mapNotNull { f ->
+            val fStart = DateYmd.parse(f.startDateIso) ?: return@mapNotNull null
+            val fEnd = f.endDateIso?.let { DateYmd.parse(it) }
+            f to (fStart to fEnd)
+        }
+        val todayFreeze = parsedFreezes.firstOrNull { (_, range) ->
+            val (fStart, fEnd) = range
+            today >= fStart && (fEnd == null || today <= fEnd)
+        }?.first
+        val scheduledDays = scheduledWeekdays(habit)
 
         val checkInLogs = logs.filter { isLogCompleted(habit, it) }
         val totalCheckIns = checkInLogs.size
@@ -90,8 +99,11 @@ object HabitStatsEngine {
         while (cursor <= today && safety++ < 4000) {
             val iso = cursor.toIsoString()
             val log = logMap[iso]
-            val frozen = isFrozenOn(freezes, cursor) != null
-            val scheduled = isScheduledDay(habit, cursor)
+            val frozen = parsedFreezes.any { (_, range) ->
+                val (fStart, fEnd) = range
+                cursor >= fStart && (fEnd == null || cursor <= fEnd)
+            }
+            val scheduled = cursor.dayOfWeekIso() in scheduledDays
 
             when {
                 isLogCompleted(habit, log) -> {

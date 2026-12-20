@@ -48,6 +48,10 @@ class AppContainer(context: Context) {
             backupManager.notifyDataMutated()
             widgetUpdateBus.requestRefresh()
         },
+        onDataMutatedNoAlarms = {
+            backupManager.notifyDataMutated()
+            widgetUpdateBus.requestRefresh()
+        },
         onSourceInvalidated = { type, id ->
             reminderScheduler.cancelForSourceAsync(type, id)
         },

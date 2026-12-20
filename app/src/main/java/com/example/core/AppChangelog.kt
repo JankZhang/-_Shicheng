@@ -21,6 +21,20 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.4.6",
+            versionCode = 200,
+            releaseTime = "2026-12-20 06:00",
+            headline = "全链路逻辑与性能优化：批处理事务、原子写入、差异化闹钟调度与统计去重",
+            items = listOf(
+                ChangelogItem("优化", "批处理任务完成、延期明天、一键批量创建与永久删除/清空回收站统一复用单次快照、批量事务与集中后置回调，避免循环读写数据库与重复评估成就"),
+                ChangelogItem("优化", "任务时间盒查询改为 SQL 精准过滤，并仅在影响提醒的字段变更时触发闹钟重建；置顶、看板列切换与手动排序不再无谓重建系统闹钟"),
+                ChangelogItem("优化", "「不做什么」守戒契约与「时光胶囊」全部改为原子化 DataStore 事务写入，并保留超过 180 条时的历史守成归档统计，避免并发快照互相覆盖"),
+                ChangelogItem("优化", "习惯统计引擎预解析重复周期与冻结区间，习惯页统一共享一份 habitStatsById 计算结果，消除多处重复遍历与未缓存计算"),
+                ChangelogItem("优化", "任务首页复用预计番茄数解析结果及任务/子任务索引映射，并拆分今日汇总的已完成与待办切片，降低编辑待办时的无效重算"),
+                ChangelogItem("优化", "闹钟调度引入签名差分比对，仅取消过期/变更的主闹钟并仅注册新增/变更项，减少系统 AlarmManager 无效抖动")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.4.5",
             versionCode = 199,
             releaseTime = "2026-12-20 05:36",

@@ -75,6 +75,7 @@ class ShichengRepository(
     val db: ShichengDatabase,
     val prefs: PreferencesRepository,
     private val onDataMutated: () -> Unit = {},
+    private val onDataMutatedNoAlarms: () -> Unit = onDataMutated,
     private val onSourceInvalidated: (String, Long) -> Unit = { _, _ -> },
     private val onAchievementUnlocked: (AchievementCelebrationEvent) -> Unit = {}
 ) {
@@ -293,11 +294,14 @@ class ShichengRepository(
         val savedId = db.withTransaction {
             val id = taskDao.insertTask(toSave)
             // Auto-register any new tags
-            normalizedTags.forEach { tagName ->
-                if (orgDao.getTagByName(tagName) == null) {
-                    val existingCount = orgDao.getTagsOnce().size
-                    val color = PresetSixColors[existingCount % PresetSixColors.size]
-                    orgDao.insertTagIgnore(TagEntity(name = tagName, colorArgb = color))
+            if (normalizedTags.isNotEmpty()) {
+                var nextColorIdx = orgDao.getTagsOnce().size
+                normalizedTags.forEach { tagName ->
+                    if (orgDao.getTagByName(tagName) == null) {
+                        val color = PresetSixColors[nextColorIdx % PresetSixColors.size]
+                        orgDao.insertTagIgnore(TagEntity(name = tagName, colorArgb = color))
+                        nextColorIdx++
+                    }
                 }
             }
             if (reminders != null) {
@@ -324,7 +328,7 @@ class ShichengRepository(
             // Keep linked Day View timebox event titles in sync when a task is renamed
             if (existingTask != null && existingTask.title != toSave.title) {
                 val expectedTitle = TimeboxEventUtil.formatTitle(toSave.title)
-                calDao.getAllEventsOnce()
+                calDao.getTimeboxEventsOnce()
                     .filter { !it.isTrashed && TimeboxEventUtil.extractLinkedTaskId(it) == id }
                     .forEach { ev ->
                         if (ev.title != expectedTitle) {
@@ -374,19 +378,29 @@ class ShichengRepository(
         return "🔒 需先完成前置任务「$firstTitle」$suffix"
     }
 
-    suspend fun toggleTaskCompletion(taskId: Long): String? {
-        val task = taskDao.getTaskById(taskId) ?: return null
-        if (task.isNote) return null
+    suspend fun toggleTaskCompletion(taskId: Long): String? =
+        toggleTaskCompletionInternal(taskId = taskId, skipPostHooks = false).first
+
+    private suspend fun toggleTaskCompletionInternal(
+        taskId: Long,
+        skipPostHooks: Boolean,
+        prereqMapOverride: Map<Long, List<Long>>? = null,
+        tasksByIdOverride: Map<Long, TaskEntity>? = null,
+        subtasksByIdOverride: Map<Long, SubtaskEntity>? = null,
+        completedIdsOverride: Set<Long>? = null
+    ): Pair<String?, List<Long>> {
+        val task = tasksByIdOverride?.get(taskId) ?: taskDao.getTaskById(taskId) ?: return null to emptyList()
+        if (task.isNote) return null to emptyList()
         val now = System.currentTimeMillis()
         var toastMsg: String? = null
 
         val today = DateTimeUtil.today()
         val todayIso = today.toIsoString()
-        val prereqMap = TaskDependencyEngine.parsePrerequisites(prefs.getSnapshot().taskPrerequisitesJson)
+        val prereqMap = prereqMapOverride ?: TaskDependencyEngine.parsePrerequisites(prefs.getSnapshot().taskPrerequisitesJson)
         if (task.status == TaskStatus.TODO && prereqMap[taskId]?.isNotEmpty() == true) {
-            val allTasksById = taskDao.getAllTasksOnce().associateBy { it.id }
-            val allSubtasksById = taskDao.getAllSubtasksOnce().associateBy { it.id }
-            val completedIds = TaskDependencyEngine.extractCompletedRecordIds(taskDao.getAllCompletedTaskRecordsOnce())
+            val allTasksById = tasksByIdOverride ?: taskDao.getAllTasksOnce().associateBy { it.id }
+            val allSubtasksById = subtasksByIdOverride ?: taskDao.getAllSubtasksOnce().associateBy { it.id }
+            val completedIds = completedIdsOverride ?: TaskDependencyEngine.extractCompletedRecordIds(taskDao.getAllCompletedTaskRecordsOnce())
             val blocking = TaskDependencyEngine.blockingPrerequisitesForNode(
                 nodeId = taskId,
                 tasksById = allTasksById,
@@ -398,7 +412,7 @@ class ShichengRepository(
             if (blocking.isNotEmpty()) {
                 val firstTitle = blocking.first().displayTitle
                 val suffix = if (blocking.size > 1) " 等 ${blocking.size} 项" else ""
-                return "🔒 需先完成前置任务「$firstTitle」$suffix"
+                return "🔒 需先完成前置任务「$firstTitle」$suffix" to emptyList()
             }
         }
         var markedDoneNow = false
@@ -512,7 +526,7 @@ class ShichengRepository(
         }
         if (markedDoneNow) {
             recordMitCompletionIfApplicable(task.id, task.title, todayIso)
-            if (prereqMap.isNotEmpty()) {
+            if (!skipPostHooks && prereqMap.isNotEmpty()) {
                 val allTasksAfter = taskDao.getAllTasksOnce()
                 val allSubtasksAfter = taskDao.getAllSubtasksOnce()
                 val completedIdsAfter = TaskDependencyEngine.extractCompletedRecordIds(taskDao.getAllCompletedTaskRecordsOnce())
@@ -544,9 +558,11 @@ class ShichengRepository(
         }
         onSourceInvalidated("task", taskId)
         subtaskIdsToInvalidate.forEach { onSourceInvalidated("subtask", it) }
-        evaluateAndLockAchievements()
-        onDataMutated()
-        return toastMsg
+        if (!skipPostHooks) {
+            evaluateAndLockAchievements()
+            onDataMutated()
+        }
+        return toastMsg to subtaskIdsToInvalidate
     }
 
     private suspend fun recordMitCompletionIfApplicable(rawMitId: Long, title: String, todayIso: String) {
@@ -596,7 +612,7 @@ class ShichengRepository(
                 updatedAt = now
             )
         )
-        onDataMutated()
+        onDataMutatedNoAlarms()
     }
 
     suspend fun archiveTask(taskId: Long) {
@@ -681,7 +697,7 @@ class ShichengRepository(
             )
             // Clean up any linked Day View timebox blocks so orphaned blocks don't linger,
             // while capturing them in the UndoSnapshot so Undo restores them intact
-            linkedTimeboxes = calDao.getAllEventsOnce()
+            linkedTimeboxes = calDao.getTimeboxEventsOnce()
                 .filter { TimeboxEventUtil.extractLinkedTaskId(it) == taskId }
             linkedTimeboxes.forEach { ev -> calDao.deleteEventById(ev.id) }
         }
@@ -737,7 +753,7 @@ class ShichengRepository(
             taskDao.deleteRemindersByTaskId(taskId)
             taskDao.deleteAttachmentsByTaskId(taskId)
             taskDao.deleteTaskById(taskId)
-            linkedTimeboxes = calDao.getAllEventsOnce()
+            linkedTimeboxes = calDao.getTimeboxEventsOnce()
                 .filter { TimeboxEventUtil.extractLinkedTaskId(it) == taskId }
             linkedTimeboxes.forEach { ev -> calDao.deleteEventById(ev.id) }
         }
@@ -796,7 +812,7 @@ class ShichengRepository(
                 listOf(taskId) + subIds.map { FocusGoalFilter.encodeSubtaskFocusId(it) }
             )
         }
-        calDao.getAllEventsOnce()
+        calDao.getTimeboxEventsOnce()
             .filter { TimeboxEventUtil.extractLinkedTaskId(it) == taskId }
             .forEach { ev -> calDao.deleteEventById(ev.id) }
         onSourceInvalidated("task", taskId)
@@ -876,16 +892,31 @@ class ShichengRepository(
      * in the next pass. Returns `(completedCount, blockedCount)`.
      */
     suspend fun batchCompleteTasks(ids: Set<Long>): Pair<Int, Int> {
-        val pending = ids.mapNotNull { id ->
-            val t = taskDao.getTaskById(id)
-            if (t != null && !t.isNote && t.status == TaskStatus.TODO) id else null
+        if (ids.isEmpty()) return 0 to 0
+        val prereqMap = TaskDependencyEngine.parsePrerequisites(prefs.getSnapshot().taskPrerequisitesJson)
+        var tasksById = taskDao.getAllTasksOnce().associateBy { it.id }
+        var subtasksById = if (prereqMap.isNotEmpty()) taskDao.getAllSubtasksOnce().associateBy { it.id } else emptyMap()
+        var completedIds = if (prereqMap.isNotEmpty()) {
+            TaskDependencyEngine.extractCompletedRecordIds(taskDao.getAllCompletedTaskRecordsOnce())
+        } else emptySet()
+
+        val pending = ids.filter { id ->
+            val t = tasksById[id]
+            t != null && !t.isNote && t.status == TaskStatus.TODO
         }.toMutableList()
         var completedCount = 0
         while (pending.isNotEmpty()) {
             var progressed = false
             val remaining = mutableListOf<Long>()
             for (id in pending) {
-                val msg = toggleTaskCompletion(id)
+                val (msg, _) = toggleTaskCompletionInternal(
+                    taskId = id,
+                    skipPostHooks = true,
+                    prereqMapOverride = prereqMap,
+                    tasksByIdOverride = tasksById,
+                    subtasksByIdOverride = subtasksById,
+                    completedIdsOverride = completedIds
+                )
                 if (msg != null && msg.startsWith("🔒")) {
                     remaining.add(id)
                 } else {
@@ -896,6 +927,16 @@ class ShichengRepository(
             pending.clear()
             pending.addAll(remaining)
             if (!progressed) break
+            if (pending.isNotEmpty() && prereqMap.isNotEmpty()) {
+                // Refresh snapshots once per dependency pass so newly completed prerequisites unlock dependents
+                tasksById = taskDao.getAllTasksOnce().associateBy { it.id }
+                subtasksById = taskDao.getAllSubtasksOnce().associateBy { it.id }
+                completedIds = TaskDependencyEngine.extractCompletedRecordIds(taskDao.getAllCompletedTaskRecordsOnce())
+            }
+        }
+        if (completedCount > 0) {
+            evaluateAndLockAchievements()
+            onDataMutated()
         }
         return completedCount to pending.size
     }
@@ -929,6 +970,86 @@ class ShichengRepository(
         }
         if (updated > 0) onDataMutated()
         return updated
+    }
+
+    suspend fun batchPostponeTasksToTomorrow(ids: Collection<Long>, tomorrow: DateYmd): Int {
+        if (ids.isEmpty()) return 0
+        val now = System.currentTimeMillis()
+        var updated = 0
+        db.withTransaction {
+            ids.forEach { id ->
+                val t = taskDao.getTaskById(id) ?: return@forEach
+                if (!t.isNote && t.status == TaskStatus.TODO) {
+                    val targetMs = if (t.dueAt != null && !t.isAllDay) {
+                        val hm = DateTimeUtil.timeFromMillis(t.dueAt)
+                        tomorrow.toMillisAt(hm.hour, hm.minute)
+                    } else {
+                        tomorrow.toMillisAt(9, 0)
+                    }
+                    val targetIsAllDay = if (t.dueAt == null) true else t.isAllDay
+                    val nextAnchor = if (!t.recurrenceRule.isNullOrBlank()) {
+                        tomorrow.toIsoString()
+                    } else {
+                        t.recurrenceAnchorDate
+                    }
+                    taskDao.updateTask(
+                        t.copy(
+                            dueAt = targetMs,
+                            isAllDay = targetIsAllDay,
+                            recurrenceAnchorDate = nextAnchor,
+                            updatedAt = now
+                        )
+                    )
+                    updated++
+                }
+            }
+        }
+        if (updated > 0) onDataMutated()
+        return updated
+    }
+
+    suspend fun batchCreateTasks(tasks: List<TaskEntity>): List<Long> {
+        if (tasks.isEmpty()) return emptyList()
+        val now = System.currentTimeMillis()
+        val insertedIds = mutableListOf<Long>()
+        db.withTransaction {
+            var nextColorIdx = orgDao.getTagsOnce().size
+            val knownTags = orgDao.getTagsOnce().mapTo(HashSet()) { it.name }
+            tasks.forEach { raw ->
+                val normalizedTags = parseTagNames(raw.tagsCsv)
+                val normalizedTagsCsv = normalizedTags.joinToString(",")
+                normalizedTags.forEach { tagName ->
+                    if (knownTags.add(tagName)) {
+                        val color = PresetSixColors[nextColorIdx % PresetSixColors.size]
+                        orgDao.insertTagIgnore(TagEntity(name = tagName, colorArgb = color))
+                        nextColorIdx++
+                    }
+                }
+                val normalizedQuadrant = if (raw.quadrant != TaskQuadrant.UNASSIGNED) {
+                    raw.quadrant
+                } else {
+                    TaskQuadrant.fromPriority(raw.priority)
+                }
+                val normalizedPriority = TaskQuadrant.toPriority(normalizedQuadrant)
+                val nextDueDate = raw.dueAt?.let { DateTimeUtil.fromMillis(it) }
+                val anchorDate = if (!raw.recurrenceRule.isNullOrBlank()) {
+                    raw.recurrenceAnchorDate ?: nextDueDate?.toIsoString() ?: DateTimeUtil.today().toIsoString()
+                } else null
+                val toSave = raw.copy(
+                    id = 0,
+                    quadrant = normalizedQuadrant,
+                    priority = normalizedPriority,
+                    tagsCsv = normalizedTagsCsv,
+                    sectionId = if (raw.listId == null) null else raw.sectionId,
+                    recurrenceAnchorDate = anchorDate,
+                    createdAt = now,
+                    updatedAt = now
+                )
+                insertedIds.add(taskDao.insertTask(toSave))
+            }
+        }
+        if (insertedIds.isNotEmpty()) onDataMutated()
+        return insertedIds
     }
 
     suspend fun batchUpdateTasksQuadrant(ids: Set<Long>, quadrant: Int): Int {
@@ -1027,7 +1148,7 @@ class ShichengRepository(
             }
             if (trashedTaskIds.isNotEmpty()) {
                 // Clean up any linked Day View timebox blocks for batch-trashed tasks
-                calDao.getAllEventsOnce()
+                calDao.getTimeboxEventsOnce()
                     .filter { TimeboxEventUtil.extractLinkedTaskId(it) in trashedTaskIds }
                     .forEach { ev -> calDao.deleteEventById(ev.id) }
             }
@@ -1057,14 +1178,87 @@ class ShichengRepository(
         onDataMutated()
     }
 
+    suspend fun batchDeleteTasksPermanently(ids: Set<Long>, forceImmediate: Boolean = false): Int {
+        if (ids.isEmpty()) return 0
+        val pref = prefs.getSnapshot()
+        val delayDays = if (forceImmediate) 0 else pref.trashPurgeDelayDays
+        val now = System.currentTimeMillis()
+        val todayIso = DateTimeUtil.today().toIsoString()
+        val filesToDelete = mutableListOf<String>()
+        val nodeIdsToPrune = mutableListOf<Long>()
+        val taskIdsProcessed = mutableListOf<Long>()
+        val subtaskIdsToInvalidate = mutableListOf<Long>()
+        val mitCandidates = mutableListOf<Pair<Long, String>>()
+
+        db.withTransaction {
+            val timeboxesByTaskId = calDao.getTimeboxEventsOnce()
+                .mapNotNull { ev -> TimeboxEventUtil.extractLinkedTaskId(ev)?.let { tid -> tid to ev.id } }
+                .groupBy({ it.first }, { it.second })
+
+            ids.forEach { taskId ->
+                val task = taskDao.getTaskById(taskId) ?: return@forEach
+                val subIds = taskDao.getSubtasksOnce(taskId).map { it.id }
+                if (!task.isNote && task.completedAt != null) {
+                    taskDao.upsertCompletedTaskRecord(
+                        CompletedTaskRecordEntity(
+                            taskId = task.id,
+                            title = task.title,
+                            tagsCsv = task.tagsCsv,
+                            createdAt = task.createdAt,
+                            completedAt = task.completedAt
+                        )
+                    )
+                    if (pref.dailyMitDateIso == todayIso && task.id in pref.dailyMitTaskIds) {
+                        mitCandidates.add(task.id to task.title)
+                    }
+                }
+                if (delayDays > 0) {
+                    taskDao.updateTask(
+                        task.copy(
+                            status = TaskStatus.PURGED_HIDDEN,
+                            purgedAt = now,
+                            isPinned = false,
+                            pinnedAt = 0L,
+                            updatedAt = now
+                        )
+                    )
+                } else {
+                    taskDao.getAttachmentsForTaskOnce(taskId).forEach { filesToDelete.add(it.filePath) }
+                    taskDao.deleteSubtasksByTaskId(taskId)
+                    taskDao.deleteRemindersByTaskId(taskId)
+                    taskDao.deleteAttachmentsByTaskId(taskId)
+                    taskDao.deleteTaskById(taskId)
+                    nodeIdsToPrune.add(taskId)
+                    subIds.forEach { nodeIdsToPrune.add(FocusGoalFilter.encodeSubtaskFocusId(it)) }
+                }
+                timeboxesByTaskId[taskId]?.forEach { evId -> calDao.deleteEventById(evId) }
+                taskIdsProcessed.add(taskId)
+                subtaskIdsToInvalidate.addAll(subIds)
+            }
+        }
+        if (taskIdsProcessed.isEmpty()) return 0
+        mitCandidates.forEach { (id, title) -> recordMitCompletionIfApplicable(id, title, todayIso) }
+        filesToDelete.forEach { path -> runCatching { File(path).delete() } }
+        if (nodeIdsToPrune.isNotEmpty()) {
+            prefs.removeNodesFromPrerequisites(nodeIdsToPrune)
+        }
+        taskIdsProcessed.forEach { onSourceInvalidated("task", it) }
+        subtaskIdsToInvalidate.forEach { onSourceInvalidated("subtask", it) }
+        onDataMutated()
+        return taskIdsProcessed.size
+    }
+
     suspend fun batchDeleteTasks(ids: Set<Long>) {
-        ids.forEach { deleteTaskPermanently(it) }
+        batchDeleteTasksPermanently(ids)
     }
 
     suspend fun emptyTrash(): Int {
-        val trashed = taskDao.getAllTasksOnce().filter { it.status == TaskStatus.TRASHED }
-        trashed.forEach { deleteTaskPermanently(it.id) }
-        return trashed.size
+        val trashedIds = taskDao.getAllTasksOnce()
+            .asSequence()
+            .filter { it.status == TaskStatus.TRASHED }
+            .map { it.id }
+            .toSet()
+        return batchDeleteTasksPermanently(trashedIds)
     }
 
     suspend fun clearCompletedTasks(): Int {
@@ -1091,7 +1285,7 @@ class ShichengRepository(
     suspend fun updateTaskKanbanColumn(taskId: Long, columnId: Long?) {
         val t = taskDao.getTaskById(taskId) ?: return
         taskDao.updateTask(t.copy(kanbanColumnId = columnId, updatedAt = System.currentTimeMillis()))
-        onDataMutated()
+        onDataMutatedNoAlarms()
     }
 
     suspend fun reorderTasksManually(orderedIds: List<Long>) {
@@ -1101,7 +1295,7 @@ class ShichengRepository(
                 taskDao.updateTask(t.copy(manualOrder = index.toDouble()))
             }
         }
-        onDataMutated()
+        onDataMutatedNoAlarms()
     }
 
     // --- Subtasks ---

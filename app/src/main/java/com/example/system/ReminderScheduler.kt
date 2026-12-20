@@ -44,8 +44,19 @@ class ReminderScheduler(
     private val db: ShichengDatabase,
     private val prefs: PreferencesRepository
 ) {
+    private data class AlarmSignature(
+        val sourceType: String,
+        val sourceId: Long,
+        val triggerAtMillis: Long,
+        val channelId: String,
+        val title: String,
+        val body: String,
+        val route: String
+    )
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val rebuildMutex = Mutex()
+    private val scheduledSignatures = ConcurrentHashMap<Int, AlarmSignature>()
     private var rescheduleJob: kotlinx.coroutines.Job? = null
 
     fun scheduleDebouncedRebuild() {
@@ -220,6 +231,7 @@ class ReminderScheduler(
             nm?.cancel(rec.notificationId)
             utilDao.deleteScheduledAlarm(rec.requestCode)
         }
+        scheduledSignatures.clear()
         HabitReminderWorkManager.cancelAll(context)
     }
 
@@ -237,28 +249,9 @@ class ReminderScheduler(
         val utilDao = db.utilityDao()
         val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return@withLock 0
 
-        // Cancel existing non-snooze alarms cleanly
-        val oldAlarms = utilDao.getAllScheduledAlarms()
-        oldAlarms.forEach { rec ->
-            if (rec.retryCount == 0) {
-                val pi = buildAlarmPendingIntent(
-                    requestCode = rec.requestCode,
-                    sourceType = rec.sourceType,
-                    sourceId = rec.sourceId,
-                    channelId = NotificationChannels.TASK,
-                    title = "",
-                    body = "",
-                    route = DeepLinkRouter.ROUTE_TASKS,
-                    retryCount = 0,
-                    createIfMissing = false
-                )
-                if (pi != null) {
-                    am.cancel(pi)
-                    pi.cancel()
-                }
-                utilDao.deleteScheduledAlarm(rec.requestCode)
-            }
-        }
+        val oldPrimaryByReqCode = utilDao.getAllScheduledAlarms()
+            .filter { it.retryCount == 0 }
+            .associateBy { it.requestCode }
 
         data class Candidate(
             val sourceType: String,
@@ -496,12 +489,65 @@ class ReminderScheduler(
         val topUpcoming = filteredCandidates.filter { it.sourceType != "digest" }.sortedBy { it.triggerAt }.take(20)
         val toSchedule = topUpcoming + digestList
 
-        var scheduledCount = 0
+        val targetMap = LinkedHashMap<Int, Pair<Candidate, AlarmSignature>>(toSchedule.size * 2)
         val usedPrimaryReqCodes = HashSet<Int>(toSchedule.size * 2)
         toSchedule.forEachIndexed { idx, cand ->
             var reqCode = stableRequestCode(cand.sourceType, cand.sourceId, idx)
             while (!usedPrimaryReqCodes.add(reqCode)) {
                 reqCode = if (reqCode >= 10_019_999) 20_000 else reqCode + 1
+            }
+            val sig = AlarmSignature(
+                sourceType = cand.sourceType,
+                sourceId = cand.sourceId,
+                triggerAtMillis = cand.triggerAt,
+                channelId = cand.channelId,
+                title = cand.title,
+                body = cand.body,
+                route = cand.route
+            )
+            targetMap[reqCode] = cand to sig
+        }
+
+        // Cancel only obsolete or changed primary alarms
+        oldPrimaryByReqCode.forEach { (reqCode, rec) ->
+            val next = targetMap[reqCode]
+            val unchanged = next != null &&
+                rec.triggerAtMillis == next.second.triggerAtMillis &&
+                scheduledSignatures[reqCode] == next.second
+            if (!unchanged) {
+                val pi = buildAlarmPendingIntent(
+                    requestCode = rec.requestCode,
+                    sourceType = rec.sourceType,
+                    sourceId = rec.sourceId,
+                    channelId = NotificationChannels.TASK,
+                    title = "",
+                    body = "",
+                    route = DeepLinkRouter.ROUTE_TASKS,
+                    retryCount = 0,
+                    createIfMissing = false
+                )
+                if (pi != null) {
+                    am.cancel(pi)
+                    pi.cancel()
+                }
+                if (next == null) {
+                    utilDao.deleteScheduledAlarm(rec.requestCode)
+                    scheduledSignatures.remove(reqCode)
+                }
+            }
+        }
+
+        // Register only new or changed primary alarms
+        var scheduledCount = 0
+        targetMap.forEach { (reqCode, pair) ->
+            val (cand, sig) = pair
+            val existing = oldPrimaryByReqCode[reqCode]
+            val unchanged = existing != null &&
+                existing.triggerAtMillis == sig.triggerAtMillis &&
+                scheduledSignatures[reqCode] == sig
+            if (unchanged) {
+                scheduledCount++
+                return@forEach
             }
             val notifId = stableNotificationId(cand.sourceType, cand.sourceId)
             val pi = buildAlarmPendingIntent(
@@ -515,7 +561,7 @@ class ReminderScheduler(
                 retryCount = 0,
                 createIfMissing = true,
                 triggerAtMillis = cand.triggerAt
-            ) ?: return@forEachIndexed
+            ) ?: return@forEach
             setAlarmCompat(am, cand.triggerAt, pi)
             utilDao.insertScheduledAlarm(
                 ScheduledAlarmEntity(
@@ -527,6 +573,7 @@ class ReminderScheduler(
                     retryCount = 0
                 )
             )
+            scheduledSignatures[reqCode] = sig
             scheduledCount++
         }
 

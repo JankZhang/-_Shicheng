@@ -217,12 +217,21 @@ fun HabitsScreen(
     var activeStackFlow by remember { mutableStateOf<Pair<com.example.core.HabitRoutineSlot, List<HabitEntity>>?>(null) }
     val today by vm.currentDate.collectAsStateWithLifecycle()
 
-    val activeTodayStats = remember(habits, logsByHabit, freezesByHabit, today) {
+    val habitStatsById = remember(habits, logsByHabit, freezesByHabit, today) {
+        habits.associate { h ->
+            h.id to HabitStatsEngine.computeStats(
+                habit = h,
+                logs = logsByHabit[h.id].orEmpty(),
+                freezes = freezesByHabit[h.id].orEmpty(),
+                today = today
+            )
+        }
+    }
+
+    val activeTodayStats = remember(habits, habitStatsById, today) {
         val active = habits.filter { !it.isArchived && !it.isTrashed }
         val scheduledToday = active.filter { HabitStatsEngine.isScheduledDay(it, today) }
-        val checked = scheduledToday.count { h ->
-            HabitStatsEngine.computeStats(h, logsByHabit[h.id].orEmpty(), freezesByHabit[h.id].orEmpty(), today).isTodayChecked
-        }
+        val checked = scheduledToday.count { h -> habitStatsById[h.id]?.isTodayChecked == true }
         Triple(checked, scheduledToday.size, active.size - scheduledToday.size)
     }
 
@@ -481,9 +490,7 @@ fun HabitsScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         items(archivedHabits, key = { "arch_${it.id}" }) { h ->
-                            val stats = remember(h, logsByHabit[h.id], freezesByHabit[h.id], today) {
-                                HabitStatsEngine.computeStats(h, logsByHabit[h.id].orEmpty(), freezesByHabit[h.id].orEmpty(), today)
-                            }
+                            val stats = habitStatsById[h.id] ?: HabitStatsEngine.computeStats(h, logsByHabit[h.id].orEmpty(), freezesByHabit[h.id].orEmpty(), today)
                             EditorialSurfaceCard(
                                 onClick = { onOpenHabitDetail(h.id) },
                                 cornerRadius = 18.dp,
@@ -595,9 +602,9 @@ fun HabitsScreen(
                                         HabitStatsEngine.isFrozenOn(freezesByHabit[h.id].orEmpty(), today) == null
                                 }.sortedWith(compareByDescending<HabitEntity> { it.isPinned }.thenBy { it.sortOrder }.thenBy { it.id })
                             }
-                            val checkedTodayIds = remember(scheduledTodayList, logsByHabit, freezesByHabit, today) {
+                            val checkedTodayIds = remember(scheduledTodayList, habitStatsById) {
                                 scheduledTodayList.filter { h ->
-                                    HabitStatsEngine.computeStats(h, logsByHabit[h.id].orEmpty(), freezesByHabit[h.id].orEmpty(), today).isTodayChecked
+                                    habitStatsById[h.id]?.isTodayChecked == true
                                 }.map { it.id }.toSet()
                             }
                             HabitStackRoutineBar(
@@ -638,9 +645,7 @@ fun HabitsScreen(
                             }
                             items(pinnedHabits, key = { it.id }) { habit ->
                                 val isScheduledToday = remember(habit, today) { HabitStatsEngine.isScheduledDay(habit, today) }
-                                val st = remember(habit, logsByHabit[habit.id], freezesByHabit[habit.id], today) {
-                                    HabitStatsEngine.computeStats(habit, logsByHabit[habit.id].orEmpty(), freezesByHabit[habit.id].orEmpty(), today)
-                                }
+                                val st = habitStatsById[habit.id] ?: HabitStatsEngine.computeStats(habit, logsByHabit[habit.id].orEmpty(), freezesByHabit[habit.id].orEmpty(), today)
                                 val missedYesterday = remember(habit, logsByHabit[habit.id], freezesByHabit[habit.id], today) {
                                     com.example.core.MotivationAdvancedEngine.isHabitMissedYesterday(
                                         habit = habit,
@@ -699,8 +704,8 @@ fun HabitsScreen(
                         if (useFolderMode) {
                             itemsIndexed(groups, key = { _, g -> "hgrp_${g.id}" }) { _, group ->
                                 val children = regularByGroup[group.id].orEmpty()
-                                val checkedInGroup = children.count { h ->
-                                    HabitStatsEngine.computeStats(h, logsByHabit[h.id].orEmpty(), freezesByHabit[h.id].orEmpty(), today).isTodayChecked
+                                val checkedInGroup = remember(children, habitStatsById) {
+                                    children.count { h -> habitStatsById[h.id]?.isTodayChecked == true }
                                 }
                                 val isExpanded = group.id in expandedHabitGroupIds
                                 val isHabitDropTarget = dragState.payload is HabitDragPayload.HabitItem &&
@@ -867,9 +872,7 @@ fun HabitsScreen(
                                                     } else {
                                                         children.forEach { habit ->
                                                             val isScheduledToday = remember(habit, today) { HabitStatsEngine.isScheduledDay(habit, today) }
-                                                            val st = remember(habit, logsByHabit[habit.id], freezesByHabit[habit.id], today) {
-                                                                HabitStatsEngine.computeStats(habit, logsByHabit[habit.id].orEmpty(), freezesByHabit[habit.id].orEmpty(), today)
-                                                            }
+                                                            val st = habitStatsById[habit.id] ?: HabitStatsEngine.computeStats(habit, logsByHabit[habit.id].orEmpty(), freezesByHabit[habit.id].orEmpty(), today)
                                                             val missedYesterday = remember(habit, logsByHabit[habit.id], freezesByHabit[habit.id], today) {
                                                                 com.example.core.MotivationAdvancedEngine.isHabitMissedYesterday(
                                                                     habit = habit,
@@ -987,9 +990,7 @@ fun HabitsScreen(
 
                             items(ungroupedRegularHabits, key = { it.id }) { habit ->
                                 val isScheduledToday = remember(habit, today) { HabitStatsEngine.isScheduledDay(habit, today) }
-                                val st = remember(habit, logsByHabit[habit.id], freezesByHabit[habit.id], today) {
-                                    HabitStatsEngine.computeStats(habit, logsByHabit[habit.id].orEmpty(), freezesByHabit[habit.id].orEmpty(), today)
-                                }
+                                val st = habitStatsById[habit.id] ?: HabitStatsEngine.computeStats(habit, logsByHabit[habit.id].orEmpty(), freezesByHabit[habit.id].orEmpty(), today)
                                 val missedYesterday = remember(habit, logsByHabit[habit.id], freezesByHabit[habit.id], today) {
                                     com.example.core.MotivationAdvancedEngine.isHabitMissedYesterday(
                                         habit = habit,
@@ -1067,9 +1068,7 @@ fun HabitsScreen(
 
                             items(regularHabits, key = { it.id }) { habit ->
                                 val isScheduledToday = remember(habit, today) { HabitStatsEngine.isScheduledDay(habit, today) }
-                                val st = remember(habit, logsByHabit[habit.id], freezesByHabit[habit.id], today) {
-                                    HabitStatsEngine.computeStats(habit, logsByHabit[habit.id].orEmpty(), freezesByHabit[habit.id].orEmpty(), today)
-                                }
+                                val st = habitStatsById[habit.id] ?: HabitStatsEngine.computeStats(habit, logsByHabit[habit.id].orEmpty(), freezesByHabit[habit.id].orEmpty(), today)
                                 val missedYesterday = remember(habit, logsByHabit[habit.id], freezesByHabit[habit.id], today) {
                                     com.example.core.MotivationAdvancedEngine.isHabitMissedYesterday(
                                         habit = habit,
@@ -1173,14 +1172,12 @@ fun HabitsScreen(
     }
 
     habitActionSheetTarget?.let { target ->
-        val targetStats = remember(target, logsByHabit[target.id], freezesByHabit[target.id], today) {
-            HabitStatsEngine.computeStats(
-                target,
-                logsByHabit[target.id].orEmpty(),
-                freezesByHabit[target.id].orEmpty(),
-                today
-            )
-        }
+        val targetStats = habitStatsById[target.id] ?: HabitStatsEngine.computeStats(
+            target,
+            logsByHabit[target.id].orEmpty(),
+            freezesByHabit[target.id].orEmpty(),
+            today
+        )
         ModalBottomSheet(
             onDismissRequest = { habitActionSheetTarget = null },
             containerColor = MaterialTheme.colorScheme.surface
@@ -1392,9 +1389,9 @@ fun HabitsScreen(
                 HabitStatsEngine.isFrozenOn(freezesByHabit[h.id].orEmpty(), today) == null
             }
         }
-        val checkedTodayIds = remember(actionableQueue, logsByHabit, freezesByHabit, today) {
+        val checkedTodayIds = remember(actionableQueue, habitStatsById) {
             actionableQueue.filter { h ->
-                HabitStatsEngine.computeStats(h, logsByHabit[h.id].orEmpty(), freezesByHabit[h.id].orEmpty(), today).isTodayChecked
+                habitStatsById[h.id]?.isTodayChecked == true
             }.map { it.id }.toSet()
         }
         val routineWinText = "完成「${slot.flowTitle}」连打"

@@ -513,14 +513,17 @@ fun TasksHomeScreen(
             vm.prefs.recordActiveDate(todayIso)
         }
     }
+    val estimatedPomosMap = remember(prefs.taskEstimatedPomodorosJson) {
+        com.example.core.MotivationAdvancedEngine.parseTaskEstimatedPomodoros(prefs.taskEstimatedPomodorosJson)
+    }
     val dayPlanRealism = remember(
-        tasks, mitHighlightTaskIdsToday, prefs.taskEstimatedPomodorosJson,
+        tasks, mitHighlightTaskIdsToday, estimatedPomosMap,
         prefs.focusPomodoroMinutes, todayDayLoad, today
     ) {
         com.example.core.MomentumProEngine.computeDayPlanRealism(
             tasks = tasks,
             mitIdsToday = mitHighlightTaskIdsToday,
-            estimatedPomos = com.example.core.MotivationAdvancedEngine.parseTaskEstimatedPomodoros(prefs.taskEstimatedPomodorosJson),
+            estimatedPomos = estimatedPomosMap,
             pomodoroMinutes = prefs.focusPomodoroMinutes,
             dayLoad = todayDayLoad,
             today = today
@@ -571,25 +574,20 @@ fun TasksHomeScreen(
         }.sortedByDescending { it.createdAt }
     }
     val goalTractionInfo by vm.goalTractionInfo.collectAsStateWithLifecycle()
-    val estimatedPomosMap = remember(prefs.taskEstimatedPomodorosJson) {
-        com.example.core.MotivationAdvancedEngine.parseTaskEstimatedPomodoros(prefs.taskEstimatedPomodorosJson)
-    }
     val prereqMap = remember(prefs.taskPrerequisitesJson) {
         com.example.core.TaskDependencyEngine.parsePrerequisites(prefs.taskPrerequisitesJson)
     }
     val completedRecordIds = remember(completedTaskRecords) {
         com.example.core.TaskDependencyEngine.extractCompletedRecordIds(completedTaskRecords)
     }
-    val blockingPrereqTitlesByTask = remember(tasks, subtasks, prereqMap, completedRecordIds, today) {
+    val blockingPrereqTitlesByTask = remember(tasksById, subtasksById, prereqMap, completedRecordIds, today) {
         if (prereqMap.isEmpty()) emptyMap()
         else {
-            val byId = tasks.associateBy { it.id }
-            val subsById = subtasks.associateBy { it.id }
             prereqMap.keys.filter { it > 0L }.associateWith { tid ->
                 com.example.core.TaskDependencyEngine.blockingPrerequisitesForNode(
                     nodeId = tid,
-                    tasksById = byId,
-                    subtasksById = subsById,
+                    tasksById = tasksById,
+                    subtasksById = subtasksById,
                     prerequisitesMap = prereqMap,
                     completedRecordIds = completedRecordIds,
                     today = today
@@ -597,11 +595,9 @@ fun TasksHomeScreen(
             }.filterValues { it.isNotEmpty() }
         }
     }
-    val blockingPrereqTitlesBySubtask = remember(tasks, subtasks, prereqMap, completedRecordIds, today) {
+    val blockingPrereqTitlesBySubtask = remember(tasksById, subtasks, subtasksById, prereqMap, completedRecordIds, today) {
         if (prereqMap.isEmpty()) emptyMap()
         else {
-            val byId = tasks.associateBy { it.id }
-            val subsById = subtasks.associateBy { it.id }
             val map = HashMap<Long, List<String>>()
             subtasks.forEach { sub ->
                 if (!sub.isDone) {
@@ -609,8 +605,8 @@ fun TasksHomeScreen(
                     if (prereqMap.containsKey(encId) || prereqMap.containsKey(sub.taskId)) {
                         val blocking = com.example.core.TaskDependencyEngine.blockingPrerequisitesForNode(
                             nodeId = encId,
-                            tasksById = byId,
-                            subtasksById = subsById,
+                            tasksById = tasksById,
+                            subtasksById = subtasksById,
                             prerequisitesMap = prereqMap,
                             completedRecordIds = completedRecordIds,
                             today = today
@@ -625,20 +621,18 @@ fun TasksHomeScreen(
         }
     }
     val lockedTaskIds = remember(blockingPrereqTitlesByTask) { blockingPrereqTitlesByTask.keys }
-    val unlocksCountByNode = remember(tasks, subtasks, prereqMap) {
+    val unlocksCountByNode = remember(tasksById, subtasksById, prereqMap) {
         if (prereqMap.isEmpty()) emptyMap()
         else {
-            val byId = tasks.associateBy { it.id }
-            val subsById = subtasks.associateBy { it.id }
             val counts = HashMap<Long, Int>()
             prereqMap.forEach { (depId, prereqs) ->
                 val depActive = if (depId > 0L) {
-                    val dep = byId[depId]
+                    val dep = tasksById[depId]
                     dep != null && !dep.isNote && dep.status == TaskStatus.TODO
                 } else {
                     val subId = FocusGoalFilter.decodeSubtaskId(depId)
-                    val sub = subId?.let { subsById[it] }
-                    val parent = sub?.let { byId[it.taskId] }
+                    val sub = subId?.let { subtasksById[it] }
+                    val parent = sub?.let { tasksById[it.taskId] }
                     sub != null && !sub.isDone && parent != null && !parent.isNote && parent.status == TaskStatus.TODO
                 }
                 if (depActive) {
@@ -669,18 +663,26 @@ fun TasksHomeScreen(
         val startMs = today.toStartOfDayMillis()
         tasks.filter { !it.isNote && it.status == TaskStatus.TODO && it.dueAt != null && it.dueAt < startMs }
     }
-    val todaySummary = remember(tasks, completedTaskRecords, today) {
+    val completedTasksForLedger = remember(tasks) {
+        tasks.filter { !it.isNote && (it.status == TaskStatus.DONE || it.completedAt != null) }
+    }
+    val completedTodayCount = remember(completedTasksForLedger, completedTaskRecords, today) {
         val todayEnd = today.toEndOfDayMillis()
         val todayStart = today.toStartOfDayMillis()
-        val completedToday = com.example.core.CompletedTaskLedger.mergeCompletedTasks(tasks, completedTaskRecords).count {
+        com.example.core.CompletedTaskLedger.mergeCompletedTasks(completedTasksForLedger, completedTaskRecords).count {
             it.completedAt != null && it.completedAt in todayStart..todayEnd
         }
-        val remainingToday = tasks.count {
+    }
+    val remainingTodayCount = remember(tasks, today) {
+        val todayEnd = today.toEndOfDayMillis()
+        tasks.count {
             !it.isNote && it.status == TaskStatus.TODO && it.dueAt != null && it.dueAt <= todayEnd
         }
-        val denom = (completedToday + remainingToday).coerceAtLeast(1)
-        val ratio = if (completedToday == 0 && remainingToday == 0) 0f else completedToday.toFloat() / denom.toFloat()
-        Triple(completedToday, remainingToday, ratio)
+    }
+    val todaySummary = remember(completedTodayCount, remainingTodayCount) {
+        val denom = (completedTodayCount + remainingTodayCount).coerceAtLeast(1)
+        val ratio = if (completedTodayCount == 0 && remainingTodayCount == 0) 0f else completedTodayCount.toFloat() / denom.toFloat()
+        Triple(completedTodayCount, remainingTodayCount, ratio)
     }
 
     val filteredTasks by remember(
@@ -1285,26 +1287,11 @@ fun TasksHomeScreen(
                             if (ids.isNotEmpty()) {
                                 val tomorrow = today.plusDays(1)
                                 scope.launch {
-                                    ids.forEach { id ->
-                                        tasksById[id]?.let { t ->
-                                            val targetMs = if (t.dueAt != null && !t.isAllDay) {
-                                                val hm = DateTimeUtil.timeFromMillis(t.dueAt)
-                                                tomorrow.toMillisAt(hm.hour, hm.minute)
-                                            } else {
-                                                tomorrow.toMillisAt(9, 0)
-                                            }
-                                            val targetIsAllDay = if (t.dueAt == null) true else t.isAllDay
-                                            vm.repo.saveTask(
-                                                t.copy(
-                                                    dueAt = targetMs,
-                                                    isAllDay = targetIsAllDay,
-                                                    updatedAt = System.currentTimeMillis()
-                                                )
-                                            )
-                                        }
+                                    val moved = vm.repo.batchPostponeTasksToTomorrow(ids, tomorrow)
+                                    if (moved > 0) {
+                                        vm.prefs.incrementTaskPostponeCounts(ids)
+                                        vm.showMessage("🍃 已将 $moved 条非核心待办移至明天，今天轻装聚焦！")
                                     }
-                                    vm.prefs.incrementTaskPostponeCounts(ids)
-                                    vm.showMessage("🍃 已将 ${ids.size} 条非核心待办移至明天，今天轻装聚焦！")
                                 }
                             }
                         },
@@ -2487,16 +2474,14 @@ fun TasksHomeScreen(
                         todayRules = todayNotToDoRules,
                         yesterdayRules = yesterdayNotToDoRules,
                         onToggleKept = { rule ->
-                            val updated = allNotToDoRules.map { if (it.id == rule.id) it.copy(kept = !it.kept) else it }
                             scope.launch {
-                                vm.prefs.saveNotToDoRules(updated)
-                                if (!rule.kept) vm.showMessage("🛡️ 守住「${rule.title}」(+8 拾光豆)")
+                                val toggled = vm.prefs.toggleNotToDoRuleKept(rule.id)
+                                if (toggled?.kept == true) vm.showMessage("🛡️ 守住「${toggled.title}」(+8 拾光豆)")
                             }
                         },
                         onDeleteRule = { rule ->
-                            val updated = allNotToDoRules.filterNot { it.id == rule.id }
                             scope.launch {
-                                vm.prefs.saveNotToDoRules(updated)
+                                vm.prefs.deleteNotToDoRule(rule.id)
                             }
                         },
                         onCarryYesterday = {
@@ -2511,7 +2496,7 @@ fun TasksHomeScreen(
                                 )
                             }
                             scope.launch {
-                                vm.prefs.saveNotToDoRules(allNotToDoRules + carried)
+                                vm.prefs.addNotToDoRules(carried)
                                 vm.showMessage("🛡️ 已沿用昨日 ${carried.size} 条克制契约")
                             }
                         },
@@ -3652,9 +3637,8 @@ fun TasksHomeScreen(
             windDownTimeHm = prefs.eveningWindDownTimeHm,
             todayNotToDoRules = todayNotToDoRules,
             onToggleNotToDoKept = { rule ->
-                val updated = allNotToDoRules.map { if (it.id == rule.id) it.copy(kept = !it.kept) else it }
                 scope.launch {
-                    vm.prefs.saveNotToDoRules(updated)
+                    vm.prefs.toggleNotToDoRuleKept(rule.id)
                 }
             },
             tomorrowDominoCandidates = dominoCandidates,
@@ -3949,8 +3933,8 @@ fun TasksHomeScreen(
             },
             onCreateBatch = { drafts, targetListId ->
                 scope.launch {
-                    drafts.forEach { d ->
-                        val savedId = vm.repo.saveTask(
+                    val savedIds = vm.repo.batchCreateTasks(
+                        drafts.map { d ->
                             TaskEntity(
                                 title = d.title,
                                 listId = targetListId,
@@ -3959,12 +3943,18 @@ fun TasksHomeScreen(
                                 priority = d.priority,
                                 tagsCsv = d.tagsCsv
                             )
-                        )
-                        if (d.estimatedPomodoros > 0) {
-                            vm.prefs.setTaskEstimatedPomodoros(savedId, d.estimatedPomodoros)
+                        }
+                    )
+                    val estEntries = buildMap<Long, Int> {
+                        savedIds.forEachIndexed { idx, savedId ->
+                            val est = drafts.getOrNull(idx)?.estimatedPomodoros ?: 0
+                            if (est > 0) put(savedId, est)
                         }
                     }
-                    vm.showMessage("📝 已一键创建 ${drafts.size} 项任务！")
+                    if (estEntries.isNotEmpty()) {
+                        vm.prefs.setTaskEstimatedPomodorosBatch(estEntries)
+                    }
+                    vm.showMessage("📝 已一键创建 ${savedIds.size} 项任务！")
                 }
             },
             onDismiss = { showBatchAddSheet = false }
@@ -3975,15 +3965,16 @@ fun TasksHomeScreen(
         NotToDoAddDialog(
             existingTitlesToday = todayNotToDoRules.map { it.title }.toSet(),
             onAddRule = { title ->
+                val now = System.currentTimeMillis()
                 val newRule = com.example.core.NotToDoRule(
-                    id = "ntd_${System.currentTimeMillis()}",
+                    id = "ntd_$now",
                     dateIso = todayIso,
                     title = title,
                     kept = false,
-                    createdAt = System.currentTimeMillis()
+                    createdAt = now
                 )
                 scope.launch {
-                    vm.prefs.saveNotToDoRules(allNotToDoRules + newRule)
+                    vm.prefs.addNotToDoRules(listOf(newRule))
                     vm.showMessage("🛡️ 已立下今日守戒「$title」")
                 }
             },

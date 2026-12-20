@@ -1085,29 +1085,20 @@ fun StatsScreen(
                                             createdTasksDoneSnapshot = totalTasksDoneAllTime,
                                             createdStreakSnapshot = disciplineStreak.currentStreakDays
                                         )
-                                        val updated = timeCapsules + newLetter
                                         scope.launch {
-                                            vm.prefs.saveTimeCapsulesJson(
-                                                com.example.core.MomentumProEngine.serializeTimeCapsules(updated)
-                                            )
+                                            vm.prefs.addTimeCapsule(newLetter)
                                             vm.showMessage("✉️ 时光胶囊已封存，将于 $unlockIso 解锁")
                                         }
                                     },
                                     onMarkOpened = { id ->
                                         val now = System.currentTimeMillis()
-                                        val updated = timeCapsules.map { if (it.id == id && it.openedAt == null) it.copy(openedAt = now) else it }
                                         scope.launch {
-                                            vm.prefs.saveTimeCapsulesJson(
-                                                com.example.core.MomentumProEngine.serializeTimeCapsules(updated)
-                                            )
+                                            vm.prefs.markTimeCapsuleOpened(id, now)
                                         }
                                     },
                                     onDeleteLetter = { id ->
-                                        val updated = timeCapsules.filterNot { it.id == id }
                                         scope.launch {
-                                            vm.prefs.saveTimeCapsulesJson(
-                                                com.example.core.MomentumProEngine.serializeTimeCapsules(updated)
-                                            )
+                                            vm.prefs.deleteTimeCapsule(id)
                                             vm.showMessage("已删除时光胶囊")
                                         }
                                     }

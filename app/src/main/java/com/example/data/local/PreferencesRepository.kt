@@ -1043,6 +1043,24 @@ class PreferencesRepository(private val context: Context) {
         p[Keys.TASK_ESTIMATED_POMODOROS_JSON] = obj.toString()
     }
 
+    suspend fun setTaskEstimatedPomodorosBatch(entries: Map<Long, Int>) {
+        if (entries.isEmpty()) return
+        ds.edit { p ->
+            val obj = runCatching { org.json.JSONObject(p[Keys.TASK_ESTIMATED_POMODOROS_JSON] ?: "{}") }
+                .getOrElse { org.json.JSONObject() }
+            entries.forEach { (taskId, count) ->
+                if (taskId <= 0L) return@forEach
+                val key = taskId.toString()
+                if (count <= 0) {
+                    obj.remove(key)
+                } else {
+                    obj.put(key, count.coerceIn(1, 20))
+                }
+            }
+            p[Keys.TASK_ESTIMATED_POMODOROS_JSON] = obj.toString()
+        }
+    }
+
     suspend fun setHabitCueAndFallback(habitId: Long, cue: String, fallback: String) = ds.edit { p ->
         val obj = runCatching { org.json.JSONObject(p[Keys.HABIT_CUE_FALLBACK_JSON] ?: "{}") }
             .getOrElse { org.json.JSONObject() }
@@ -1414,11 +1432,50 @@ class PreferencesRepository(private val context: Context) {
         p[Keys.TIME_CAPSULES_JSON] = json
     }
 
+    suspend fun addTimeCapsule(letter: com.example.core.TimeCapsuleLetter) = ds.edit { p ->
+        val existing = com.example.core.MomentumProEngine.parseTimeCapsules(
+            p[Keys.TIME_CAPSULES_JSON] ?: "[]"
+        )
+        p[Keys.TIME_CAPSULES_JSON] =
+            com.example.core.MomentumProEngine.serializeTimeCapsules(existing + letter)
+    }
+
+    suspend fun markTimeCapsuleOpened(capsuleId: String, openedAt: Long = System.currentTimeMillis()) = ds.edit { p ->
+        val existing = com.example.core.MomentumProEngine.parseTimeCapsules(
+            p[Keys.TIME_CAPSULES_JSON] ?: "[]"
+        )
+        var changed = false
+        val updated = existing.map {
+            if (it.id == capsuleId && it.openedAt == null) {
+                changed = true
+                it.copy(openedAt = openedAt)
+            } else it
+        }
+        if (changed) {
+            p[Keys.TIME_CAPSULES_JSON] =
+                com.example.core.MomentumProEngine.serializeTimeCapsules(updated)
+        }
+    }
+
+    suspend fun deleteTimeCapsule(capsuleId: String) = ds.edit { p ->
+        val existing = com.example.core.MomentumProEngine.parseTimeCapsules(
+            p[Keys.TIME_CAPSULES_JSON] ?: "[]"
+        )
+        val updated = existing.filterNot { it.id == capsuleId }
+        if (updated.size != existing.size) {
+            p[Keys.TIME_CAPSULES_JSON] =
+                com.example.core.MomentumProEngine.serializeTimeCapsules(updated)
+        }
+    }
+
     suspend fun saveNotToDoJson(json: String) = ds.edit { p ->
         p[Keys.NOT_TO_DO_JSON] = json
     }
 
-    suspend fun saveNotToDoRules(rules: List<com.example.core.NotToDoRule>) = ds.edit { p ->
+    private fun writeNotToDoRulesLocked(
+        p: androidx.datastore.preferences.core.MutablePreferences,
+        rules: List<com.example.core.NotToDoRule>
+    ) {
         val droppedKept = if (rules.size > 180) {
             rules.dropLast(180).count { it.kept }
         } else 0
@@ -1427,6 +1484,50 @@ class PreferencesRepository(private val context: Context) {
             p[Keys.ARCHIVED_NOT_TO_DO_KEPT_COUNT] = prevArchived + droppedKept
         }
         p[Keys.NOT_TO_DO_JSON] = com.example.core.DisciplinePlusEngine.serializeNotToDoRules(rules)
+    }
+
+    suspend fun saveNotToDoRules(rules: List<com.example.core.NotToDoRule>) = ds.edit { p ->
+        writeNotToDoRulesLocked(p, rules)
+    }
+
+    suspend fun addNotToDoRules(newRules: List<com.example.core.NotToDoRule>) {
+        if (newRules.isEmpty()) return
+        ds.edit { p ->
+            val existing = com.example.core.DisciplinePlusEngine.parseNotToDoRules(
+                p[Keys.NOT_TO_DO_JSON] ?: "[]"
+            )
+            writeNotToDoRulesLocked(p, existing + newRules)
+        }
+    }
+
+    suspend fun toggleNotToDoRuleKept(ruleId: String): com.example.core.NotToDoRule? {
+        var updatedRule: com.example.core.NotToDoRule? = null
+        ds.edit { p ->
+            val existing = com.example.core.DisciplinePlusEngine.parseNotToDoRules(
+                p[Keys.NOT_TO_DO_JSON] ?: "[]"
+            )
+            val updated = existing.map { r ->
+                if (r.id == ruleId) {
+                    val toggled = r.copy(kept = !r.kept)
+                    updatedRule = toggled
+                    toggled
+                } else r
+            }
+            if (updatedRule != null) {
+                writeNotToDoRulesLocked(p, updated)
+            }
+        }
+        return updatedRule
+    }
+
+    suspend fun deleteNotToDoRule(ruleId: String) = ds.edit { p ->
+        val existing = com.example.core.DisciplinePlusEngine.parseNotToDoRules(
+            p[Keys.NOT_TO_DO_JSON] ?: "[]"
+        )
+        val updated = existing.filterNot { it.id == ruleId }
+        if (updated.size != existing.size) {
+            writeNotToDoRulesLocked(p, updated)
+        }
     }
 
     suspend fun setNextMorningDomino(
