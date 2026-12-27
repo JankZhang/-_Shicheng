@@ -104,7 +104,9 @@ object FocusHistoryEngine {
         val monthEndMs = lastOfMonth.toEndOfDayMillis()
 
         val monthSessions = focusSessions.filter {
-            it.completed && it.finishedAt in monthStartMs..monthEndMs
+            it.completed &&
+                it.effectiveSeconds >= FocusGoalFilter.EFFECTIVE_FOCUS_MIN_SECONDS &&
+                it.finishedAt in monthStartMs..monthEndMs
         }
         val byDate = monthSessions.groupBy { DateTimeUtil.fromMillis(it.finishedAt) }
 
@@ -341,24 +343,12 @@ object FocusHistoryEngine {
         DateTimeUtil.timeFromMillis(session.finishedAt).toHmString()
 
     fun formatTimeRange(session: FocusSessionEntity): String {
-        val cal = java.util.Calendar.getInstance()
-        cal.timeInMillis = session.startedAt
-        val sYear = cal.get(java.util.Calendar.YEAR)
-        val sDayOfYear = cal.get(java.util.Calendar.DAY_OF_YEAR)
-        val startHm = com.example.core.TimeHm(
-            cal.get(java.util.Calendar.HOUR_OF_DAY),
-            cal.get(java.util.Calendar.MINUTE)
-        ).toHmString()
+        val startDate = DateTimeUtil.fromMillis(session.startedAt)
+        val endDate = DateTimeUtil.fromMillis(session.finishedAt)
+        val startHm = DateTimeUtil.timeFromMillis(session.startedAt).toHmString()
+        val endHm = DateTimeUtil.timeFromMillis(session.finishedAt).toHmString()
 
-        cal.timeInMillis = session.finishedAt
-        val eYear = cal.get(java.util.Calendar.YEAR)
-        val eDayOfYear = cal.get(java.util.Calendar.DAY_OF_YEAR)
-        val endHm = com.example.core.TimeHm(
-            cal.get(java.util.Calendar.HOUR_OF_DAY),
-            cal.get(java.util.Calendar.MINUTE)
-        ).toHmString()
-
-        return if (sYear != eYear || sDayOfYear != eDayOfYear) {
+        return if (startDate != endDate) {
             "$startHm – 次日 $endHm"
         } else {
             "$startHm – $endHm"

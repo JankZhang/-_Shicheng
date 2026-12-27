@@ -68,6 +68,7 @@ fun SubtaskEditorScreen(
     val today by vm.currentDate.collectAsStateWithLifecycle()
 
     var loaded by remember(subtaskId) { mutableStateOf(false) }
+    var isSaving by remember(subtaskId) { mutableStateOf(false) }
     var existingSubtask by remember(subtaskId) { mutableStateOf<SubtaskEntity?>(null) }
     var parentTask by remember(subtaskId) { mutableStateOf<TaskEntity?>(null) }
 
@@ -191,6 +192,7 @@ fun SubtaskEditorScreen(
     }
 
     fun saveAndExit() {
+        if (isSaving) return
         val current = existingSubtask ?: run {
             onBack()
             return
@@ -202,27 +204,32 @@ fun SubtaskEditorScreen(
         val encodedReminders = TaskReminderEngine.encodeRemindersCsv(draftReminders)
         val legacySingleHm = draftReminders.firstOrNull { TaskReminderEngine.isDailyBeforeDue(it) }?.absoluteTimeHm
         val explicitExcluded = focusEncodedId in prefs.focusGoalExcludedTaskIds
+        isSaving = true
         scope.launch {
-            vm.prefs.setTaskPrerequisites(focusEncodedId, prerequisiteIds, subtasksByIdMap)
-            val advanceMsg = vm.repo.updateSubtask(
-                current.copy(
-                    title = finalTitle,
-                    content = content,
-                    isDone = isDone,
-                    dueAt = dueAt,
-                    isAllDay = isAllDay,
-                    priority = TaskQuadrant.toPriority(quadrant),
-                    progress = progress,
-                    quadrant = quadrant,
-                    recurrenceRule = recurrenceRule,
-                    reminderTimeHm = legacySingleHm,
-                    remindersCsv = encodedReminders,
-                    tagsCsv = selectedTags.joinToString(","),
-                    excludeFromFocusGoal = explicitExcluded
+            try {
+                vm.prefs.setTaskPrerequisites(focusEncodedId, prerequisiteIds, subtasksByIdMap)
+                val advanceMsg = vm.repo.updateSubtask(
+                    current.copy(
+                        title = finalTitle,
+                        content = content,
+                        isDone = isDone,
+                        dueAt = dueAt,
+                        isAllDay = isAllDay,
+                        priority = TaskQuadrant.toPriority(quadrant),
+                        progress = progress,
+                        quadrant = quadrant,
+                        recurrenceRule = recurrenceRule,
+                        reminderTimeHm = legacySingleHm,
+                        remindersCsv = encodedReminders,
+                        tagsCsv = selectedTags.joinToString(","),
+                        excludeFromFocusGoal = explicitExcluded
+                    )
                 )
-            )
-            vm.showMessage(advanceMsg ?: "子任务已保存")
-            onBack()
+                vm.showMessage(advanceMsg ?: "子任务已保存")
+                onBack()
+            } finally {
+                isSaving = false
+            }
         }
     }
 
@@ -263,11 +270,11 @@ fun SubtaskEditorScreen(
                 },
                 actions = {
                     Button(
-                        enabled = existingSubtask != null && title.trim().isNotEmpty(),
+                        enabled = existingSubtask != null && title.trim().isNotEmpty() && !isSaving,
                         onClick = { saveAndExit() },
                         modifier = Modifier.testTag("subtask_save_button")
                     ) {
-                        Text("保存")
+                        Text(if (isSaving) "保存中…" else "保存")
                     }
                     if (existingSubtask != null) {
                         Box {

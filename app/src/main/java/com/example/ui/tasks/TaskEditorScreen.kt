@@ -1605,8 +1605,8 @@ fun TaskEditorScreen(
             initialListId = listId,
             onCreateBatch = { drafts, targetListId ->
                 scope.launch {
-                    drafts.forEach { d ->
-                        val savedId = vm.repo.saveTask(
+                    val savedIds = vm.repo.batchCreateTasks(
+                        drafts.map { d ->
                             TaskEntity(
                                 title = d.title,
                                 listId = targetListId,
@@ -1615,12 +1615,18 @@ fun TaskEditorScreen(
                                 priority = d.priority,
                                 tagsCsv = d.tagsCsv
                             )
-                        )
-                        if (d.estimatedPomodoros > 0) {
-                            vm.prefs.setTaskEstimatedPomodoros(savedId, d.estimatedPomodoros)
+                        }
+                    )
+                    val estEntries = buildMap<Long, Int> {
+                        savedIds.forEachIndexed { idx, savedId ->
+                            val est = drafts.getOrNull(idx)?.estimatedPomodoros ?: 0
+                            if (est > 0) put(savedId, est)
                         }
                     }
-                    vm.showMessage("📝 已一键创建 ${drafts.size} 项任务！")
+                    if (estEntries.isNotEmpty()) {
+                        vm.prefs.setTaskEstimatedPomodorosBatch(estEntries)
+                    }
+                    vm.showMessage("📝 已一键创建 ${savedIds.size} 项任务！")
                     onBack()
                 }
             },

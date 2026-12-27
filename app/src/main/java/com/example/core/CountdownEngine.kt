@@ -154,10 +154,15 @@ object CountdownEngine {
 
         val milestoneLabel = formatMilestoneLabel(mode, milestoneCount)
 
+        val cycleDays = if (item.repeatYearly) {
+            DateTimeUtil.daysBetween(nextSolar.plusYears(-1), nextSolar).coerceIn(365, 366)
+        } else {
+            if (DateTimeUtil.isLeapYear(nextSolar.year)) 366 else 365
+        }
         val annualProgress = when {
             daysRemaining <= 0 -> 1f
-            daysRemaining >= 365 -> 0f
-            else -> ((365 - daysRemaining).toFloat() / 365f).coerceIn(0f, 1f)
+            daysRemaining >= cycleDays -> 0f
+            else -> ((cycleDays - daysRemaining).toFloat() / cycleDays.toFloat()).coerceIn(0f, 1f)
         }
 
         return CountdownDisplayInfo(

@@ -253,7 +253,8 @@ fun EventEditorScreen(
                                         val endDate = DateTimeUtil.fromMillis(endTime)
                                         val endHm = DateTimeUtil.timeFromMillis(endTime)
                                         val busyStartMs = busyDate.toMillisAt(startHm.hour, startHm.minute)
-                                        val rawEndMs = if (endDate == busyDate) {
+                                        val clampedMultiDay = endDate != busyDate
+                                        val rawEndMs = if (!clampedMultiDay) {
                                             busyDate.toMillisAt(endHm.hour, endHm.minute)
                                         } else {
                                             busyDate.toMillisAt(23, 55)
@@ -264,6 +265,15 @@ fun EventEditorScreen(
                                             (busyStartMs + 30 * 60_000L).coerceAtMost(busyDate.toMillisAt(23, 59))
                                         }
                                         val busyNote = title.trim().ifBlank { notes.trim() }
+                                        var scopeWarn: String? = null
+                                        if (eventId != null && splitInstanceDate != null) {
+                                            val (ok, msg) = vm.repo.deleteRecurringEventScope(eventId, splitInstanceDate, 0)
+                                            if (!ok) {
+                                                vm.showMessage(msg ?: "无法移除原重复日程实例，未创建占用时段")
+                                                return@launch
+                                            }
+                                            scopeWarn = msg
+                                        }
                                         vm.repo.addBusyBlock(
                                             BusyBlockEntity(
                                                 dateIso = busyDate.toIsoString(),
@@ -272,14 +282,15 @@ fun EventEditorScreen(
                                                 note = busyNote
                                             )
                                         )
-                                        if (eventId != null) {
-                                            if (splitInstanceDate != null) {
-                                                vm.repo.deleteRecurringEventScope(eventId, splitInstanceDate, 0)
-                                            } else {
-                                                vm.repo.moveEventToTrash(eventId)
-                                            }
+                                        if (eventId != null && splitInstanceDate == null) {
+                                            vm.repo.moveEventToTrash(eventId)
                                         }
-                                        vm.showMessage(if (eventId == null) "已添加占用时段" else "已转为占用时段")
+                                        val baseMsg = if (eventId == null) "已添加占用时段" else "已转为占用时段"
+                                        val clampHint = if (clampedMultiDay) "（跨天部分已截断至当日 23:55）" else ""
+                                        vm.showMessage(
+                                            if (!scopeWarn.isNullOrBlank()) "$baseMsg$clampHint · $scopeWarn"
+                                            else "$baseMsg$clampHint"
+                                        )
                                         onBack()
                                     } finally {
                                         isSaving = false

@@ -246,7 +246,7 @@ internal object WidgetListQueries {
                 t.isPinned -> WidgetThemeResolver.buildPinnedText("", "[置顶] ", displayTitle, palette.pinnedText)
                 else -> displayTitle
             }
-            val prioColor = WidgetThemeResolver.priorityColor(t.priority, palette.isDark, palette.secondaryText)
+            val prioColor = WidgetThemeResolver.priorityColor(t.effectivePriority(), palette.isDark, palette.secondaryText)
             WidgetListRowModel(
                 stableId = t.id,
                 actionGlyph = "☐",
@@ -400,10 +400,11 @@ internal object WidgetListQueries {
                     val dueDate = DateTimeUtil.fromMillis(due)
                     if (dueDate >= targetDate) return@forEach
                     val anchorDate = t.recurrenceAnchorDate?.let { DateYmd.parse(it) } ?: dueDate
+                    val exceptions = RecurrenceEngine.parseExceptions(t.exceptionDatesCsv).toSet()
                     val hitsTomorrow = RecurrenceEngine.expand(
                         anchorDate = anchorDate,
                         rawRule = t.recurrenceRule,
-                        exceptionDates = emptySet(),
+                        exceptionDates = exceptions,
                         windowStart = targetDate,
                         windowEnd = targetDate,
                         maxResults = 1

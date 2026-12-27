@@ -479,10 +479,28 @@ class FocusEngine(
 
     fun startPomodoro(
         taskId: Long? = _state.value.boundTaskId,
-        taskTitle: String? = _state.value.boundTaskTitle
+        taskTitle: String? = _state.value.boundTaskTitle,
+        onStarted: (() -> Unit)? = null
     ) {
         scope.launch {
             val p = prefs.getSnapshot()
+            startTimedPhase(
+                phase = FocusPhase.FOCUSING,
+                durationSeconds = p.focusPomodoroMinutes * 60,
+                taskId = taskId,
+                taskTitle = taskTitle,
+                resetSessionCount = _state.value.phase == FocusPhase.IDLE
+            )
+            onStarted?.invoke()
+        }
+    }
+
+    suspend fun startPomodoroAndWait(
+        taskId: Long? = _state.value.boundTaskId,
+        taskTitle: String? = _state.value.boundTaskTitle
+    ) {
+        val p = prefs.getSnapshot()
+        withContext(Dispatchers.Main.immediate) {
             startTimedPhase(
                 phase = FocusPhase.FOCUSING,
                 durationSeconds = p.focusPomodoroMinutes * 60,

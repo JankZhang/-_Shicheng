@@ -1153,7 +1153,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
                             withContext(Dispatchers.Main) {
                                 android.widget.Toast.makeText(context.applicationContext, resultMsg, android.widget.Toast.LENGTH_SHORT).show()
                             }
-                        } else if (before != null && before.status == TaskStatus.TODO) {
+                        } else if (before != null && !before.isNote && before.status == TaskStatus.TODO) {
                             WidgetInstanceStore.recordTaskUndo(
                                 WidgetTaskUndoState(
                                     taskId = before.id,
@@ -1207,7 +1207,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
                                 android.widget.Toast.makeText(context.applicationContext, lockMsg, android.widget.Toast.LENGTH_SHORT).show()
                             }
                         } else {
-                            withContext(Dispatchers.Main) { app.container.focusEngine.startPomodoro() }
+                            app.container.focusEngine.startPomodoroAndWait()
                         }
                         bus.refreshFocusAndQuickAddNow()
                     }

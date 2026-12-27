@@ -99,7 +99,11 @@ object RecurrenceEngine {
         }
 
         // Standard RRULE subset: FREQ=...;INTERVAL=...;BYDAY=...;BYMONTH=...;BYMONTHDAY=...;BYSETPOS=...;COUNT=...;UNTIL=...
-        val normalized = text.removePrefix("RRULE:").trim()
+        val normalized = if (text.startsWith("RRULE:", ignoreCase = true)) {
+            text.substring(6).trim()
+        } else {
+            text
+        }
         val parts = normalized.split(";").map { it.trim() }.filter { it.isNotEmpty() }
         var freq: String? = null
         var interval = 1
@@ -123,11 +127,15 @@ object RecurrenceEngine {
                 "INTERVAL" -> interval = v.toIntOrNull()?.takeIf { it in 1..366 } ?: return null
                 "BYDAY" -> {
                     val parsedDays = mutableListOf<Int>()
+                    val seenOrdinals = mutableSetOf<Int>()
                     for (token in v.split(",")) {
                         val trimmed = token.trim()
                         val m = BYDAY_TOKEN_REGEX.matchEntire(trimmed) ?: return null
                         if (m.groupValues[1].isNotEmpty()) {
-                            bySetPos = m.groupValues[1].toIntOrNull()
+                            val ord = m.groupValues[1].toIntOrNull() ?: return null
+                            seenOrdinals.add(ord)
+                            if (seenOrdinals.size > 1) return null
+                            bySetPos = ord
                         }
                         val dow = tokenToDow(m.groupValues[2]) ?: return null
                         parsedDays.add(dow)
@@ -348,8 +356,14 @@ object RecurrenceEngine {
     fun truncateUntil(rawRule: String, exclusiveDate: DateYmd): String {
         val untilDate = exclusiveDate.plusDays(-1)
         val cleaned = rawRule.split(";")
-            .filter { !it.trim().uppercase().startsWith("UNTIL=") && !it.trim().uppercase().startsWith("COUNT=") }
+            .map { it.trim() }
+            .filter {
+                it.isNotEmpty() &&
+                    !it.uppercase().startsWith("UNTIL=") &&
+                    !it.uppercase().startsWith("COUNT=")
+            }
             .joinToString(";")
+        if (cleaned.isEmpty()) return ""
         return "$cleaned;UNTIL=${untilDate.toIsoString()}"
     }
 

@@ -1452,9 +1452,7 @@ private fun UsageGuideCoachBanner(
                 )
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier
-                        .size(28.dp)
-                        .testTag("usage_guide_coach_close")
+                    modifier = Modifier.testTag("usage_guide_coach_close")
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Close,

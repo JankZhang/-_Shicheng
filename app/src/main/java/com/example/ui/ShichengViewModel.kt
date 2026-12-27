@@ -537,9 +537,6 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
      * Background-computed shared motivation summaries (Dispatchers.Default) so Tasks, Focus,
      * and Stats tabs reuse cached results instead of recomputing synchronously on the UI thread.
      */
-    @Volatile
-    private var hasWalletComputed: Boolean = false
-
     private val rewardWalletFlow: Flow<RewardWalletSummary> = combine(
         combine(tasks, completedTaskRecords, focusSessions, habits, habitLogs) { t, c, f, h, hl ->
             WalletDataSlice(t, c, f, h, hl)
@@ -577,9 +574,7 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
             archivedReflectionCount = pref.archivedEveningReflectionCount,
             archivedUnplannedWinsCount = pref.archivedUnplannedWinsCount,
             archivedNotToDoKeptCount = pref.archivedNotToDoKeptCount
-        ).also {
-            hasWalletComputed = true
-        }
+        )
     }.flowOn(Dispatchers.Default)
 
     val rewardWallet: StateFlow<RewardWalletSummary> = rewardWalletFlow.stateIn(
@@ -589,7 +584,7 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
     )
 
     private suspend fun awaitCurrentRewardWallet(): RewardWalletSummary =
-        if (hasWalletComputed) rewardWallet.value else rewardWalletFlow.first()
+        rewardWalletFlow.first()
 
     suspend fun redeemRewardItem(item: com.example.core.RewardShopItem): Boolean {
         val snapPrefs = prefs.getSnapshot()

@@ -91,13 +91,15 @@ class FocusQuickTileService : TileService() {
                         if (lockMsg != null) {
                             android.widget.Toast.makeText(applicationContext, lockMsg, android.widget.Toast.LENGTH_SHORT).show()
                         } else if (engine.state.value.phase == FocusPhase.IDLE) {
-                            engine.startPomodoro()
+                            engine.startPomodoro(onStarted = { renderTile(engine.state.value) })
+                            return@launch
                         }
                         renderTile(engine.state.value)
                     }
                     return
                 }
-                engine.startPomodoro()
+                engine.startPomodoro(onStarted = { renderTile(engine.state.value) })
+                return
             }
             st.pendingCompletion != null -> engine.confirmStartNextPhase()
             st.isPaused -> engine.resume()
