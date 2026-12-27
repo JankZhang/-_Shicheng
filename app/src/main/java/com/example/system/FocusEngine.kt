@@ -160,6 +160,7 @@ class FocusEngine(
 
     private var tickJob: Job? = null
     private var blockerMonitorJob: Job? = null
+    private var secondaryVolumeSaveJob: Job? = null
 
     private var phaseStartedWallMs: Long = 0L
     private var accumulatedActiveMs: Long = 0L
@@ -1146,7 +1147,9 @@ class FocusEngine(
         secondarySoundscape.setVolume(clamped)
         val trackName = _state.value.secondarySoundTrack?.name ?: "NONE"
         _state.value = _state.value.copy(secondarySoundVolume = clamped)
-        scope.launch {
+        secondaryVolumeSaveJob?.cancel()
+        secondaryVolumeSaveJob = scope.launch {
+            delay(250L)
             prefs.setFocusSecondarySound(trackName, clamped)
         }
     }
@@ -1172,12 +1175,16 @@ class FocusEngine(
         sessionGeneration.incrementAndGet()
         phaseCompleting = false
         lastCompletedSessionEntity = null
+        flowBaseSessionDeferred = null
+        restoredFlowBaseSessionId = 0L
         accumulatedActiveMs = 0L
         phaseStartedWallMs = 0L
         lastResumeElapsedMs = 0L
         lastResumeWallMs = 0L
         targetDurationMs = 0L
 
+        secondaryVolumeSaveJob?.cancel()
+        secondaryVolumeSaveJob = null
         tickJob?.cancel()
         tickJob = null
         stopBlockerMonitor()

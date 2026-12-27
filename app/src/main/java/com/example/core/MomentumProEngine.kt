@@ -392,7 +392,7 @@ object MomentumProEngine {
             )
         }
         val actualByTask = focusSessions
-            .filter { it.completed && it.effectiveSeconds >= 300 && it.taskId != null }
+            .filter { it.completed && it.effectiveSeconds >= FocusGoalFilter.DEEP_FOCUS_MIN_SECONDS && it.taskId != null }
             .mapNotNull { session ->
                 val rawId = session.taskId ?: return@mapNotNull null
                 val subId = FocusGoalFilter.decodeSubtaskId(rawId)
@@ -461,9 +461,13 @@ object MomentumProEngine {
             claimedIdsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         } else emptySet()
 
-        val thisWeekFocus = focusSessions.filter { it.completed && it.effectiveSeconds >= 300 && it.finishedAt in weekStartMs..weekEndMs }
+        val thisWeekFocus = focusSessions.filter {
+            it.completed && it.effectiveSeconds >= FocusGoalFilter.DEEP_FOCUS_MIN_SECONDS && it.finishedAt in weekStartMs..weekEndMs
+        }
         val prevWeekFocusMins = focusSessions
-            .filter { it.completed && it.effectiveSeconds >= 60 && it.finishedAt in prevWeekStartMs..prevWeekEndMs }
+            .filter {
+                it.completed && it.effectiveSeconds >= FocusGoalFilter.DEEP_FOCUS_MIN_SECONDS && it.finishedAt in prevWeekStartMs..prevWeekEndMs
+            }
             .sumOf { it.effectiveSeconds } / 60
 
         val focusTarget = ((prevWeekFocusMins * 1.15).roundToInt() / 15 * 15).coerceIn(60, 360)
@@ -614,7 +618,7 @@ object MomentumProEngine {
             }
         }
         focusSessions.forEach { s ->
-            if (s.completed && s.effectiveSeconds >= 300 && s.finishedAt in windowStartMs..windowEndMs) {
+            if (s.completed && s.effectiveSeconds >= FocusGoalFilter.DEEP_FOCUS_MIN_SECONDS && s.finishedAt in windowStartMs..windowEndMs) {
                 markDate(DateTimeUtil.fromMillis(s.finishedAt))
             }
         }
@@ -636,8 +640,8 @@ object MomentumProEngine {
         }
         val elapsed = ((todayEpoch - startEpoch).toInt() + 1).coerceIn(1, duration)
         val required = ((duration * 0.80).roundToInt()).coerceAtLeast(1)
-        val finished = today > endDate || litCount >= duration
-        val success = litCount >= required && (today >= endDate || litCount >= duration)
+        val finished = today > endDate || litCount >= duration || (today == endDate && litCount >= required)
+        val success = finished && litCount >= required
         return DisciplineContractProgress(
             contract = contract,
             elapsedDays = elapsed,
@@ -690,7 +694,7 @@ object MomentumProEngine {
         var earliestMin: Int? = null
         var latestMin: Int? = null
         focusSessions.forEach { s ->
-            if (!s.completed || s.effectiveSeconds < 60 || s.finishedAt !in startMs..endMs) return@forEach
+            if (!s.completed || s.effectiveSeconds < FocusGoalFilter.EFFECTIVE_FOCUS_MIN_SECONDS || s.finishedAt !in startMs..endMs) return@forEach
             totalFocusSecs += s.effectiveSeconds
             val d = DateTimeUtil.fromMillis(s.finishedAt)
             if (d.day in 1..daysInMonth) {

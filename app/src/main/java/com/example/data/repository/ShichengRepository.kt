@@ -702,7 +702,15 @@ class ShichengRepository(
     suspend fun archiveTask(taskId: Long) {
         val task = taskDao.getTaskById(taskId) ?: return
         val subIds = taskDao.getSubtasksOnce(taskId).map { it.id }
-        taskDao.updateTask(task.copy(status = TaskStatus.ARCHIVED, updatedAt = System.currentTimeMillis()))
+        db.withTransaction {
+            taskDao.updateTask(task.copy(status = TaskStatus.ARCHIVED, updatedAt = System.currentTimeMillis()))
+            val linkedIds = calDao.getTimeboxEventsOnce()
+                .filter { TimeboxEventUtil.extractLinkedTaskId(it) == taskId }
+                .map { it.id }
+            if (linkedIds.isNotEmpty()) {
+                linkedIds.chunked(500).forEach { calDao.deleteEventsByIds(it) }
+            }
+        }
         onSourceInvalidated("task", taskId)
         subIds.forEach { onSourceInvalidated("subtask", it) }
         onDataMutated()
@@ -1710,7 +1718,10 @@ class ShichengRepository(
                 taskDao.touchTaskUpdatedAt(parentTaskId, now)
             }
         }
-        prefs.removeTaskFromPrerequisites(FocusGoalFilter.encodeSubtaskFocusId(id))
+        prefs.pruneDeletedTaskPreferences(
+            taskIds = emptyList(),
+            subtaskNodeIds = listOf(FocusGoalFilter.encodeSubtaskFocusId(id))
+        )
         onSourceInvalidated("subtask", id)
         onDataMutated()
     }

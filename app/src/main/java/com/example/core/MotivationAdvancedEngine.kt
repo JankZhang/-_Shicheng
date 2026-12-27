@@ -344,7 +344,27 @@ object MotivationAdvancedEngine {
         if (windowEnd - cursor >= dur) {
             return TimeboxSlot(cursor, cursor + dur)
         }
-        // Fallback: try earlier in the day (07:30..windowStart) if evening is full
+        // Fallback: actually scan earlier in the day (07:30..windowStart) if evening is full
+        val earliestFallback = if (date == today) {
+            maxOf(7 * 60 + 30, ((nowMinute + 14) / 15) * 15)
+        } else {
+            7 * 60 + 30
+        }
+        if (earliestFallback + dur <= windowStart) {
+            val earlyMerged = mergeIntervals(busyIntervals, earliestFallback, windowStart)
+            var earlyCursor = earliestFallback
+            for ((bs, be) in earlyMerged) {
+                if (bs - earlyCursor >= dur) {
+                    return TimeboxSlot(earlyCursor, earlyCursor + dur)
+                }
+                if (be > earlyCursor) {
+                    earlyCursor = ((be + 14) / 15) * 15
+                }
+            }
+            if (windowStart - earlyCursor >= dur) {
+                return TimeboxSlot(earlyCursor, earlyCursor + dur)
+            }
+        }
         if (date != today || nowMinute < 21 * 60) {
             val fallbackStart = windowStart.coerceAtMost(23 * 60 - dur)
             return TimeboxSlot(fallbackStart, fallbackStart + dur)
@@ -567,6 +587,11 @@ object MotivationAdvancedEngine {
             tasks.forEach { put(it.id, it) }
         }
 
+        fun tagsCsvContainsExact(csv: String, target: String): Boolean {
+            if (csv.isBlank() || target.isEmpty()) return false
+            return csv.split(',').any { it.trim().equals(target, ignoreCase = true) }
+        }
+
         val weekFocusMins = focusSessions
             .filter { s ->
                 if (!s.completed || s.finishedAt !in weekStartMs..weekEndMs) return@filter false
@@ -580,11 +605,11 @@ object MotivationAdvancedEngine {
                     else -> null
                 }
                 (sub != null && (
-                    sub.tagsCsv.contains(cleanTag, ignoreCase = true) ||
+                    tagsCsvContainsExact(sub.tagsCsv, cleanTag) ||
                         sub.title.contains(cleanTag, ignoreCase = true)
                     )) ||
                     (parentTask != null && (
-                        parentTask.tagsCsv.contains(cleanTag, ignoreCase = true) ||
+                        tagsCsvContainsExact(parentTask.tagsCsv, cleanTag) ||
                             parentTask.title.contains(cleanTag, ignoreCase = true)
                         ))
             }
@@ -594,7 +619,7 @@ object MotivationAdvancedEngine {
             t.completedAt != null &&
                 t.completedAt in weekStartMs..weekEndMs && (
                 cleanTag.isEmpty() ||
-                    t.tagsCsv.contains(cleanTag, ignoreCase = true) ||
+                    tagsCsvContainsExact(t.tagsCsv, cleanTag) ||
                     t.title.contains(cleanTag, ignoreCase = true)
                 )
         }

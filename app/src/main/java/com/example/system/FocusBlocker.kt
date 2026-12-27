@@ -486,7 +486,7 @@ object FocusBlockerDispatcher {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val labelText = if (!appLabel.isNullOrBlank()) "「$appLabel」不在专注白名单中" else "当前应用不在专注白名单中"
-        val notification = NotificationCompat.Builder(context, NotificationChannels.FOCUS_BLOCK_ALERT)
+        val builder = NotificationCompat.Builder(context, NotificationChannels.FOCUS_BLOCK_ALERT)
             .setSmallIcon(R.drawable.ic_notif_blocker)
             .setContentTitle("正在专注中 · 请回到任务")
             .setContentText("$labelText（开启「显示在其他应用上层」可直接拦截跳转）")
@@ -494,10 +494,12 @@ object FocusBlockerDispatcher {
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setAutoCancel(true)
             .setContentIntent(contentPi)
-            .setFullScreenIntent(contentPi, true)
             .addAction(0, "回到专注", focusPi)
-            .build()
-        runCatching { nm.notify(BLOCK_ALERT_NOTIFICATION_ID, notification) }
+        val canUseFsi = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE || nm.canUseFullScreenIntent()
+        if (canUseFsi) {
+            builder.setFullScreenIntent(contentPi, true)
+        }
+        runCatching { nm.notify(BLOCK_ALERT_NOTIFICATION_ID, builder.build()) }
     }
 }
 
@@ -872,7 +874,7 @@ class FocusBlockedActivity : ComponentActivity() {
                                     text = if (focusState.activeStakeBeans > 0) {
                                         "🪙 本轮押注 ${focusState.activeStakeBeans} 豆 · 坚持完成额外奖 +${(focusState.activeStakeBeans + 1) / 2} 豆"
                                     } else {
-                                        "🪙 坚持完成本轮预计收获 +$expectedBeans 拾光豆"
+                                        "🪙 坚持完成本轮基础预计 +$expectedBeans 拾光豆（当日连续专注另享连击加成）"
                                     },
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.SemiBold,

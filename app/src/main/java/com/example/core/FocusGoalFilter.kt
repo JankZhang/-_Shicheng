@@ -19,6 +19,8 @@ data class TodayFocusGoalBreakdown(
  * fully preserved in focus history records and heatmaps.
  */
 object FocusGoalFilter {
+    const val EFFECTIVE_FOCUS_MIN_SECONDS = 60
+    const val DEEP_FOCUS_MIN_SECONDS = 300
     private const val SUBTASK_FOCUS_ID_OFFSET = 100_000L
 
     /** Encodes a positive subtask ID into a negative ID that never collides with TaskEntity IDs or the -1L unbound sentinel. */

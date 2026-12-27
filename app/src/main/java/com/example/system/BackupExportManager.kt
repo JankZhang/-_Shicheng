@@ -1471,6 +1471,15 @@ class BackupExportManager(
         return if (dates.isEmpty()) null else dates.joinToString(",")
     }
 
+    private fun normalizeRruleBody(raw: String): String {
+        val trimmed = raw.trim()
+        return if (trimmed.startsWith("RRULE:", ignoreCase = true)) {
+            trimmed.substring(6).trim()
+        } else {
+            trimmed
+        }
+    }
+
     // --- ICS Export & Import (Fixes B-15 with per-item error report) ---
     suspend fun exportIcsToUri(uri: Uri): Result<Int> = withContext(Dispatchers.IO) {
         backupOpMutex.withLock {
@@ -1511,7 +1520,8 @@ class BackupExportManager(
                     if (ev.location.isNotBlank()) sb.appendLine("LOCATION:${escapeIcs(ev.location)}")
                     if (ev.notes.isNotBlank()) sb.appendLine("DESCRIPTION:${escapeIcs(ev.notes)}")
                     if (!ev.recurrenceRule.isNullOrBlank() && !ev.recurrenceRule.startsWith("LUNAR:")) {
-                        sb.appendLine("RRULE:${ev.recurrenceRule}")
+                        val ruleBody = normalizeRruleBody(ev.recurrenceRule)
+                        if (ruleBody.isNotEmpty()) sb.appendLine("RRULE:$ruleBody")
                     }
                     formatIcsExDates(ev.exceptionDatesCsv)?.let { exDates ->
                         sb.appendLine("EXDATE;VALUE=DATE:$exDates")
@@ -1521,20 +1531,29 @@ class BackupExportManager(
                 }
                 tasks.forEach { t ->
                     val due = t.dueAt ?: return@forEach
+                    val isSolarRecurring = !t.recurrenceRule.isNullOrBlank() && !t.recurrenceRule.startsWith("LUNAR:")
+                    val anchorDate = if (isSolarRecurring) t.recurrenceAnchorDate?.let { com.example.core.DateYmd.parse(it) } else null
+                    val dtStartDate = anchorDate ?: DateTimeUtil.fromMillis(due)
+                    val dtStartMillis = if (anchorDate != null && !t.isAllDay) {
+                        val hm = DateTimeUtil.timeFromMillis(due)
+                        anchorDate.toMillisAt(hm.hour, hm.minute)
+                    } else {
+                        due
+                    }
                     sb.appendLine("BEGIN:VEVENT")
                     sb.appendLine("UID:shicheng-task-${t.id}@local")
                     sb.appendLine("SUMMARY:${escapeIcs(t.title)}")
                     if (t.isAllDay) {
-                        val dDay = DateTimeUtil.fromMillis(due)
-                        sb.appendLine("DTSTART;VALUE=DATE:${dDay.toIsoString().replace("-", "")}")
-                        sb.appendLine("DTEND;VALUE=DATE:${dDay.plusDays(1).toIsoString().replace("-", "")}")
+                        sb.appendLine("DTSTART;VALUE=DATE:${dtStartDate.toIsoString().replace("-", "")}")
+                        sb.appendLine("DTEND;VALUE=DATE:${dtStartDate.plusDays(1).toIsoString().replace("-", "")}")
                     } else {
-                        sb.appendLine("DTSTART:${utcFmt.format(Date(due))}")
-                        sb.appendLine("DTEND:${utcFmt.format(Date(due + 3_600_000L))}")
+                        sb.appendLine("DTSTART:${utcFmt.format(Date(dtStartMillis))}")
+                        sb.appendLine("DTEND:${utcFmt.format(Date(dtStartMillis + 3_600_000L))}")
                     }
                     if (t.content.isNotBlank()) sb.appendLine("DESCRIPTION:${escapeIcs(t.content)}")
-                    if (!t.recurrenceRule.isNullOrBlank() && !t.recurrenceRule.startsWith("LUNAR:")) {
-                        sb.appendLine("RRULE:${t.recurrenceRule}")
+                    if (isSolarRecurring) {
+                        val ruleBody = normalizeRruleBody(t.recurrenceRule!!)
+                        if (ruleBody.isNotEmpty()) sb.appendLine("RRULE:$ruleBody")
                     }
                     formatIcsExDates(t.exceptionDatesCsv)?.let { exDates ->
                         sb.appendLine("EXDATE;VALUE=DATE:$exDates")
@@ -1692,37 +1711,42 @@ class BackupExportManager(
 
     // --- CSV Export ---
     suspend fun exportCsvToUri(uri: Uri): Result<Int> = withContext(Dispatchers.IO) {
-        try {
-            val tasks = db.taskDao().getAllTasksOnce().filter {
-                it.status != TaskStatus.TRASHED && it.status != TaskStatus.PURGED_HIDDEN
-            }
-            val listNames = db.organizationDao().getListsOnce().associate { it.id to it.name }
-            val sb = StringBuilder()
-            sb.append('\uFEFF') // UTF-8 BOM for Excel Chinese compatibility
-            sb.appendLine("类型,标题,状态,所属清单,截止时间,优先级,标签,创建时间,最新编辑时间,备注")
-            tasks.forEach { t ->
-                val kindLabel = if (t.isNote) "笔记" else "任务"
-                val statusLabel = when (t.status) {
-                    TaskStatus.DONE -> "已完成"
-                    TaskStatus.ARCHIVED -> "已归档"
-                    TaskStatus.TRASHED -> "回收站"
-                    else -> "未完成"
+        backupOpMutex.withLock {
+            try {
+                val (tasks, listNames) = db.withTransaction {
+                    val t = db.taskDao().getAllTasksOnce().filter {
+                        it.status != TaskStatus.TRASHED && it.status != TaskStatus.PURGED_HIDDEN
+                    }
+                    val names = db.organizationDao().getListsOnce().associate { it.id to it.name }
+                    t to names
                 }
-                val listLabel = t.listId?.let { listNames[it] } ?: "收集箱"
-                val dueStr = t.dueAt?.let { DateTimeUtil.formatFullDateTime(it) }.orEmpty()
-                val prioStr = TaskPriority.label(t.priority)
-                val createdStr = DateTimeUtil.formatFullDateTime(t.createdAt)
-                val updatedStr = DateTimeUtil.formatFullDateTime(t.updatedAt)
-                sb.appendLine(
-                    listOf(kindLabel, t.title, statusLabel, listLabel, dueStr, prioStr, t.tagsCsv, createdStr, updatedStr, t.content)
-                        .joinToString(",") { csvCell(it) }
-                )
+                val sb = StringBuilder()
+                sb.append('\uFEFF') // UTF-8 BOM for Excel Chinese compatibility
+                sb.appendLine("类型,标题,状态,所属清单,截止时间,优先级,标签,创建时间,最新编辑时间,备注")
+                tasks.forEach { t ->
+                    val kindLabel = if (t.isNote) "笔记" else "任务"
+                    val statusLabel = when (t.status) {
+                        TaskStatus.DONE -> "已完成"
+                        TaskStatus.ARCHIVED -> "已归档"
+                        TaskStatus.TRASHED -> "回收站"
+                        else -> "未完成"
+                    }
+                    val listLabel = t.listId?.let { listNames[it] } ?: "收集箱"
+                    val dueStr = t.dueAt?.let { DateTimeUtil.formatFullDateTime(it) }.orEmpty()
+                    val prioStr = TaskPriority.label(t.priority)
+                    val createdStr = DateTimeUtil.formatFullDateTime(t.createdAt)
+                    val updatedStr = DateTimeUtil.formatFullDateTime(t.updatedAt)
+                    sb.appendLine(
+                        listOf(kindLabel, t.title, statusLabel, listLabel, dueStr, prioStr, t.tagsCsv, createdStr, updatedStr, t.content)
+                            .joinToString(",") { csvCell(it) }
+                    )
+                }
+                context.contentResolver.openOutputStream(uri)?.use { it.write(sb.toString().toByteArray(Charsets.UTF_8)) }
+                    ?: return@withLock Result.failure(IllegalStateException("无法写入目标文件"))
+                Result.success(tasks.size)
+            } catch (t: Throwable) {
+                Result.failure(t)
             }
-            context.contentResolver.openOutputStream(uri)?.use { it.write(sb.toString().toByteArray(Charsets.UTF_8)) }
-                ?: return@withContext Result.failure(IllegalStateException("无法写入目标文件"))
-            Result.success(tasks.size)
-        } catch (t: Throwable) {
-            Result.failure(t)
         }
     }
 

@@ -166,8 +166,10 @@ object StatsAndAchievementEngine {
         val monthCreated = allCountedTasks.count { it.createdAt in monthStartMs..monthEndMs }
         val monthCompleted = mergedDone.count { it.completedAt != null && it.completedAt in monthStartMs..monthEndMs }
 
-        // Focus stats (completed sessions only)
-        val completedFocus = focusSessions.filter { it.completed }
+        // Focus stats (valid completed sessions >= 60s only, aligned with wallet & journal)
+        val completedFocus = focusSessions.filter {
+            it.completed && it.effectiveSeconds >= FocusGoalFilter.EFFECTIVE_FOCUS_MIN_SECONDS
+        }
         val sevenDaysStartMs = today.plusDays(-6).toStartOfDayMillis()
         val todayEndMs = today.toEndOfDayMillis()
         val todayStartMs = today.toStartOfDayMillis()

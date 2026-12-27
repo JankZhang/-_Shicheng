@@ -124,9 +124,8 @@ object HabitStatsEngine {
         // Forward scan for longest streak and current streak (pure epochDay arithmetic, zero string allocations)
         var longest = 0
         var running = 0
-        var curEpoch = earliestCheckInEpoch
-        var safety = 0
-        while (curEpoch <= todayEpoch && safety++ < 4000) {
+        var curEpoch = maxOf(earliestCheckInEpoch, todayEpoch - 36_500L)
+        while (curEpoch <= todayEpoch) {
             val log = logByEpoch[curEpoch]
             var frozen = false
             for (i in 0 until freezeCount) {

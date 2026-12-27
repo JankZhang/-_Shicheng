@@ -198,7 +198,21 @@ object DisciplinePlusEngine {
     private val MONTH_DAY_DOT_CN_REGEX = Regex("(?<![0-9A-Za-z\\.第])(\\d{1,2})\\.(\\d{1,2})\\s*[日号](?![0-9])")
     private val MONTH_ONLY_REGEX = Regex("(?<![0-9A-Za-z个])(\\d{1,2})\\s*月(?!\\s*\\d)")
     private val WEEKDAY_REGEX = Regex("(下星期|本星期|这星期|下周|本周|这周|周|星期)([一二三四五六日天])")
+    private val PRIO_HIGH_TOKEN_REGEX = Regex("(?:!!!|！！！|(?:^|\\s)(?:重要紧急|高优先|紧急)(?=\\s|$|[，,。；;]))")
+    private val PRIO_MED_TOKEN_REGEX = Regex("(?:!!|！！|(?:^|\\s)(?:重要|中优先)(?=\\s|$|[，,。；;]))")
+    private val PRIO_LOW_TOKEN_REGEX = Regex("(?:^|\\s)低优先(?=\\s|$|[，,。；;])")
     private val MULTI_SPACE_REGEX = Regex("\\s{2,}")
+
+    private fun adjustHourForPeriod(period: String, rawHour: Int): Int = when (period) {
+        "下午", "傍晚" -> if (rawHour in 1..11) rawHour + 12 else rawHour
+        "中午" -> if (rawHour in 1..5) rawHour + 12 else rawHour
+        "晚上", "今晚" -> when {
+            rawHour in 1..11 -> rawHour + 12
+            rawHour == 12 -> 0
+            else -> rawHour
+        }
+        else -> rawHour
+    }
 
     fun parseBatchTaskLines(
         rawText: String,
@@ -229,22 +243,25 @@ object DisciplinePlusEngine {
         text = TAG_REGEX.replace(text, " ").trim()
         tags.forEach { chips.add("#$it") }
 
-        // Priority / Quadrant
+        // Priority / Quadrant (match markers or standalone tokens so words inside titles stay intact)
         var priority = TaskPriority.NONE
+        val highMatch = PRIO_HIGH_TOKEN_REGEX.find(text)
+        val medMatch = if (highMatch == null) PRIO_MED_TOKEN_REGEX.find(text) else null
+        val lowMatch = if (highMatch == null && medMatch == null) PRIO_LOW_TOKEN_REGEX.find(text) else null
         when {
-            text.contains("!!!") || text.contains("！！！") || text.contains("重要紧急") || text.contains("高优先") || text.contains("紧急") -> {
+            highMatch != null -> {
                 priority = TaskPriority.HIGH
-                text = text.replace("!!!", "").replace("！！！", "").replace("重要紧急", "").replace("高优先", "").replace("紧急", "")
+                text = text.removeRange(highMatch.range).trim()
                 chips.add("重要紧急")
             }
-            text.contains("!!") || text.contains("！！") || text.contains("重要") || text.contains("中优先") -> {
+            medMatch != null -> {
                 priority = TaskPriority.MEDIUM
-                text = text.replace("!!", "").replace("！！", "").replace("重要", "").replace("中优先", "")
+                text = text.removeRange(medMatch.range).trim()
                 chips.add("重要不紧急")
             }
-            text.contains("低优先") -> {
+            lowMatch != null -> {
                 priority = TaskPriority.LOW
-                text = text.replace("低优先", "")
+                text = text.removeRange(lowMatch.range).trim()
                 chips.add("紧急不重要")
             }
         }
@@ -452,9 +469,7 @@ object DisciplinePlusEngine {
             var h = colonMatch.groupValues[2].toIntOrNull() ?: -1
             val min = colonMatch.groupValues[3].toIntOrNull() ?: -1
             if (h in 0..23 && min in 0..59) {
-                if ((period == "下午" || period == "傍晚" || period == "晚上" || period == "今晚") && h in 1..11) {
-                    h += 12
-                }
+                h = adjustHourForPeriod(period, h)
                 parsedTime = TimeHm(h, min)
                 text = text.removeRange(colonMatch.range).trim()
             }
@@ -466,9 +481,7 @@ object DisciplinePlusEngine {
                 val isHalf = cnMatch.groupValues[3] == "半"
                 val min = if (isHalf) 30 else (cnMatch.groupValues[4].toIntOrNull() ?: 0)
                 if (h in 0..23 && min in 0..59) {
-                    if ((period == "下午" || period == "傍晚" || period == "晚上" || period == "今晚") && h in 1..11) {
-                        h += 12
-                    }
+                    h = adjustHourForPeriod(period, h)
                     parsedTime = TimeHm(h, min)
                     text = text.removeRange(cnMatch.range).trim()
                 }

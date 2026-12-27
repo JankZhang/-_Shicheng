@@ -66,10 +66,14 @@ enum class FocusSoundTrack(
  */
 class FocusSoundscapeEngine {
 
-    private val lifecycleLock = Any()
+    private class RenderSession(
+        @Volatile var running: Boolean = true,
+        @Volatile var audioTrack: AudioTrack? = null,
+        val trackLock: Any = Any(),
+        var released: Boolean = false
+    )
 
-    @Volatile
-    private var running = false
+    private val lifecycleLock = Any()
 
     @Volatile
     private var requestedTrack: FocusSoundTrack = FocusSoundTrack.PIANO_NIGHT
@@ -83,7 +87,7 @@ class FocusSoundscapeEngine {
     private var thread: Thread? = null
 
     @Volatile
-    private var activeAudioTrack: AudioTrack? = null
+    private var activeSession: RenderSession? = null
 
     fun setTrack(track: FocusSoundTrack) {
         requestedTrack = track
@@ -99,8 +103,8 @@ class FocusSoundscapeEngine {
 
     fun start(track: FocusSoundTrack): Boolean = synchronized(lifecycleLock) {
         requestedTrack = track
-        if (running && thread?.isAlive == true) return@synchronized true
-        stopLocked()
+        if (activeSession?.running == true && thread?.isAlive == true) return@synchronized true
+        detachAndStopAsyncLocked()
         var audioTrack: AudioTrack? = null
         try {
             val minBuf = AudioTrack.getMinBufferSize(
@@ -127,14 +131,13 @@ class FocusSoundscapeEngine {
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
 
-            running = true
+            val session = RenderSession(running = true, audioTrack = audioTrack)
             audioTrack.play()
-            val trackRef = audioTrack
-            activeAudioTrack = trackRef
+            activeSession = session
 
             thread = Thread {
                 runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
-                renderLoop(trackRef)
+                renderLoop(session, audioTrack)
             }.apply {
                 isDaemon = true
                 name = "ShichengSoundscape"
@@ -142,8 +145,7 @@ class FocusSoundscapeEngine {
             }
             true
         } catch (_: Throwable) {
-            running = false
-            activeAudioTrack = null
+            activeSession = null
             runCatching { audioTrack?.stop() }
             runCatching { audioTrack?.release() }
             false
@@ -151,25 +153,38 @@ class FocusSoundscapeEngine {
     }
 
     fun stop() = synchronized(lifecycleLock) {
-        stopLocked()
+        detachAndStopAsyncLocked()
     }
 
-    private fun stopLocked() {
-        running = false
+    private fun detachAndStopAsyncLocked() {
+        val session = activeSession
+        activeSession = null
         val t = thread
         thread = null
-        val track = activeAudioTrack
-        activeAudioTrack = null
-        runCatching { track?.pause() }
-        runCatching { track?.flush() }
-        runCatching { track?.stop() }
+        if (session == null && t == null) return
+        session?.running = false
+        val track = session?.audioTrack
+        session?.audioTrack = null
         t?.interrupt()
-        if (t != null && t !== Thread.currentThread()) {
-            runCatching { t.join(250L) }
+        if (session != null && track != null) {
+            // Unblock AudioTrack.write() off the caller thread (often Main) so UI never stalls
+            Thread {
+                synchronized(session.trackLock) {
+                    if (!session.released) {
+                        runCatching { track.pause() }
+                        runCatching { track.flush() }
+                        runCatching { track.stop() }
+                    }
+                }
+            }.apply {
+                isDaemon = true
+                name = "ShichengSoundscapeStop"
+                start()
+            }
         }
     }
 
-    private fun renderLoop(audioTrack: AudioTrack) {
+    private fun renderLoop(session: RenderSession, audioTrack: AudioTrack) {
         val pcm = ShortArray(FRAMES_PER_BUFFER * 2)
         val reverb = WarmStereoReverb()
         var activeTrack = requestedTrack
@@ -179,31 +194,36 @@ class FocusSoundscapeEngine {
         var gain = 0f
         var smoothVol = targetVolume
         var fadingOutForSwitch = false
-        var pendingTrack: FocusSoundTrack? = null
         val fadeInStep = 1f / (SAMPLE_RATE * 0.55f)
         val fadeOutStep = 1f / (SAMPLE_RATE * 0.18f)
 
         try {
-            while (running && !Thread.currentThread().isInterrupted) {
+            while (session.running && !Thread.currentThread().isInterrupted) {
                 val desired = requestedTrack
-                if (desired != activeTrack && !fadingOutForSwitch) {
+                if (desired == activeTrack && fadingOutForSwitch) {
+                    fadingOutForSwitch = false
+                } else if (desired != activeTrack && !fadingOutForSwitch) {
                     fadingOutForSwitch = true
-                    pendingTrack = desired
                 }
                 val desiredVol = targetVolume * duckFactor
 
                 var idx = 0
                 for (frame in 0 until FRAMES_PER_BUFFER) {
                     if (fadingOutForSwitch) {
-                        gain -= fadeOutStep
-                        if (gain <= 0f) {
-                            gain = 0f
-                            val next = pendingTrack ?: requestedTrack
-                            activeTrack = next
-                            generator = createSynthesizer(next)
-                            reverb.clear()
+                        val latest = requestedTrack
+                        if (latest == activeTrack) {
                             fadingOutForSwitch = false
-                            pendingTrack = null
+                        } else {
+                            gain -= fadeOutStep
+                            if (gain <= 0f) {
+                                gain = 0f
+                                if (latest != activeTrack) {
+                                    activeTrack = latest
+                                    generator = createSynthesizer(latest)
+                                    reverb.clear()
+                                }
+                                fadingOutForSwitch = false
+                            }
                         }
                     } else if (gain < 1f) {
                         gain = (gain + fadeInStep).coerceAtMost(1f)
@@ -222,16 +242,24 @@ class FocusSoundscapeEngine {
                     pcm[idx++] = (mixedL * 30500f).toInt().coerceIn(-32767, 32767).toShort()
                     pcm[idx++] = (mixedR * 30500f).toInt().coerceIn(-32767, 32767).toShort()
                 }
+                if (!session.running) break
                 val written = audioTrack.write(pcm, 0, pcm.size)
                 if (written < 0) break
             }
         } catch (_: Throwable) {
         } finally {
-            if (activeAudioTrack === audioTrack) {
-                activeAudioTrack = null
+            session.running = false
+            session.audioTrack = null
+            if (activeSession === session) {
+                activeSession = null
             }
-            runCatching { audioTrack.stop() }
-            runCatching { audioTrack.release() }
+            synchronized(session.trackLock) {
+                if (!session.released) {
+                    session.released = true
+                    runCatching { audioTrack.stop() }
+                    runCatching { audioTrack.release() }
+                }
+            }
         }
     }
 

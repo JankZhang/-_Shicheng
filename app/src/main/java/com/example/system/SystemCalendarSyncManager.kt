@@ -176,35 +176,11 @@ class SystemCalendarSyncManager(
 
                 // Optional two-way write-back for linked locally-modified events
                 val pref = prefs.getSnapshot()
-                var writtenBack = 0
-                var writeErr: String? = null
-                if (pref.systemCalendarTwoWaySync) {
-                    if (!hasWritePermission()) {
-                        writeErr = "未授予日历写入权限"
-                    } else {
-                        val linkedModified = allLocalEvents.filter {
-                            it.id !in overwrittenLocalIds &&
-                                !it.isTrashed &&
-                                !com.example.core.TimeboxEventUtil.isTaskTimeboxEvent(it) &&
-                                it.systemEventId != null &&
-                                it.updatedAt > it.lastSyncedAt
-                        }
-                        val writeNow = System.currentTimeMillis()
-                        val updatedBack = mutableListOf<CalendarEventEntity>()
-                        linkedModified.forEach { ev ->
-                            val ok = writeBackSingleEvent(ev)
-                            if (ok) {
-                                updatedBack.add(ev.copy(lastSyncedAt = writeNow))
-                                writtenBack++
-                            }
-                        }
-                        if (updatedBack.isNotEmpty()) {
-                            db.withTransaction {
-                                updatedBack.forEach { calDao.updateEvent(it) }
-                            }
-                        }
-                    }
-                }
+                val (writtenBack, writeErr) = writeBackModifiedLocalEvents(
+                    calDao = calDao,
+                    candidates = allLocalEvents.filter { it.id !in overwrittenLocalIds },
+                    twoWayEnabled = pref.systemCalendarTwoWaySync
+                )
                 if (importedOrUpdated > 0) {
                     onDataMutated()
                 }
@@ -213,34 +189,11 @@ class SystemCalendarSyncManager(
 
             // Cursor was null: still run two-way write-back if enabled
             val pref = prefs.getSnapshot()
-            var writtenBack = 0
-            var writeErr: String? = null
-            if (pref.systemCalendarTwoWaySync) {
-                if (!hasWritePermission()) {
-                    writeErr = "未授予日历写入权限"
-                } else {
-                    val linkedModified = calDao.getAllEventsOnce().filter {
-                        !it.isTrashed &&
-                            !com.example.core.TimeboxEventUtil.isTaskTimeboxEvent(it) &&
-                            it.systemEventId != null &&
-                            it.updatedAt > it.lastSyncedAt
-                    }
-                    val writeNow = System.currentTimeMillis()
-                    val updatedBack = mutableListOf<CalendarEventEntity>()
-                    linkedModified.forEach { ev ->
-                        val ok = writeBackSingleEvent(ev)
-                        if (ok) {
-                            updatedBack.add(ev.copy(lastSyncedAt = writeNow))
-                            writtenBack++
-                        }
-                    }
-                    if (updatedBack.isNotEmpty()) {
-                        db.withTransaction {
-                            updatedBack.forEach { calDao.updateEvent(it) }
-                        }
-                    }
-                }
-            }
+            val (writtenBack, writeErr) = writeBackModifiedLocalEvents(
+                calDao = calDao,
+                candidates = if (pref.systemCalendarTwoWaySync) calDao.getAllEventsOnce() else emptyList(),
+                twoWayEnabled = pref.systemCalendarTwoWaySync
+            )
             if (importedOrUpdated > 0) {
                 onDataMutated()
             }
@@ -250,6 +203,53 @@ class SystemCalendarSyncManager(
         } finally {
             syncMutex.unlock()
         }
+    }
+
+    private suspend fun writeBackModifiedLocalEvents(
+        calDao: com.example.data.local.CalendarDao,
+        candidates: List<CalendarEventEntity>,
+        twoWayEnabled: Boolean
+    ): Pair<Int, String?> {
+        if (!twoWayEnabled) return 0 to null
+        if (!hasWritePermission()) return 0 to "未授予日历写入权限"
+        val linkedModified = candidates.filter {
+            !it.isTrashed &&
+                !com.example.core.TimeboxEventUtil.isTaskTimeboxEvent(it) &&
+                it.systemEventId != null &&
+                it.updatedAt > it.lastSyncedAt
+        }
+        var writtenBack = 0
+        var failedCount = 0
+        val updatedBack = mutableListOf<CalendarEventEntity>()
+        linkedModified.forEach { ev ->
+            val ok = writeBackSingleEvent(ev)
+            if (ok) {
+                val syncedAt = maxOf(System.currentTimeMillis(), ev.updatedAt)
+                updatedBack.add(ev.copy(lastSyncedAt = syncedAt))
+                writtenBack++
+            } else {
+                failedCount++
+            }
+        }
+        if (updatedBack.isNotEmpty()) {
+            db.withTransaction {
+                updatedBack.forEach { calDao.updateEvent(it) }
+            }
+        }
+        val writeErr = if (failedCount > 0) {
+            val msg = "$failedCount 条日程未能回写到系统日历，请检查日历权限或远端日程状态"
+            db.utilityDao().insertNotification(
+                NotificationRecordEntity(
+                    category = NotificationCategory.SYSTEM,
+                    title = "系统日历回写部分失败",
+                    body = msg
+                )
+            )
+            msg
+        } else {
+            null
+        }
+        return writtenBack to writeErr
     }
 
     suspend fun writeBackIfEnabled(event: CalendarEventEntity) = withContext(Dispatchers.IO) {
@@ -275,7 +275,11 @@ class SystemCalendarSyncManager(
     private fun writeBackSingleEvent(ev: CalendarEventEntity): Boolean {
         val sysId = ev.systemEventId ?: return false
         return try {
-            val solarRule = ev.recurrenceRule?.takeIf { it.isNotBlank() && !it.startsWith("LUNAR:") }
+            val solarRule = ev.recurrenceRule
+                ?.takeIf { it.isNotBlank() && !it.startsWith("LUNAR:") }
+                ?.trim()
+                ?.let { if (it.startsWith("RRULE:", ignoreCase = true)) it.substring(6).trim() else it }
+                ?.takeIf { it.isNotEmpty() }
             val values = ContentValues().apply {
                 put(CalendarContract.Events.TITLE, ev.title)
                 put(CalendarContract.Events.DESCRIPTION, ev.notes)
