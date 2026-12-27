@@ -348,8 +348,7 @@ fun NotToDoTodayCard(
                                     )
                                 }
                                 IconButton(
-                                    onClick = { onDeleteRule(rule) },
-                                    modifier = Modifier.size(26.dp)
+                                    onClick = { onDeleteRule(rule) }
                                 ) {
                                     Icon(
                                         Icons.Default.Close,
@@ -483,8 +482,7 @@ fun NextMorningDominoCard(
                     )
                 }
                 IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.size(30.dp)
+                    onClick = onDismiss
                 ) {
                     Icon(Icons.Default.Close, contentDescription = "关闭多米诺卡片", modifier = Modifier.size(16.dp))
                 }

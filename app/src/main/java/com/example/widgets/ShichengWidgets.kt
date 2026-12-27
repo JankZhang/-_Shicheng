@@ -530,8 +530,14 @@ object WidgetRenderer {
 
         val today = DateTimeUtil.today()
         val todayStart = today.toStartOfDayMillis()
+        val todayEnd = today.toEndOfDayMillis()
         val sessions = data.getFocusSessions()
-        val todayPomos = sessions.count { it.completed && it.mode == 0 && it.finishedAt >= todayStart }
+        val todayPomos = sessions.count {
+            it.completed &&
+                it.mode == 0 &&
+                it.effectiveSeconds >= FocusGoalFilter.EFFECTIVE_FOCUS_MIN_SECONDS &&
+                it.finishedAt in todayStart..todayEnd
+        }
         val tasksById = data.getTasks().associateBy { it.id }
         val subtasksById = data.getSubtasks().associateBy { it.id }
         val todayGoalMins = FocusGoalFilter.computeDayGoalBreakdown(

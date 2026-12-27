@@ -414,7 +414,6 @@ internal fun SettingsLayoutCustomizeSheet(
                                     }
                                 },
                                 modifier = Modifier
-                                    .size(32.dp)
                                     .testTag("settings_move_up_${sectionId.name.lowercase()}")
                             ) {
                                 Icon(
@@ -435,7 +434,6 @@ internal fun SettingsLayoutCustomizeSheet(
                                     }
                                 },
                                 modifier = Modifier
-                                    .size(32.dp)
                                     .testTag("settings_move_down_${sectionId.name.lowercase()}")
                             ) {
                                 Icon(

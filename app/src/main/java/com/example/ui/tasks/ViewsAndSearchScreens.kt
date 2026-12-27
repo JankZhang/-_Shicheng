@@ -509,7 +509,7 @@ private fun KanbanColumnCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
                         onClick = onQuickAddTask,
-                        modifier = Modifier.size(36.dp).testTag("kanban_quick_add_$columnKey")
+                        modifier = Modifier.testTag("kanban_quick_add_$columnKey")
                     ) {
                         Icon(
                             Icons.Default.Add,
@@ -522,7 +522,7 @@ private fun KanbanColumnCard(
                         Box {
                             IconButton(
                                 onClick = { showColumnMenu = true },
-                                modifier = Modifier.size(34.dp).testTag("kanban_col_menu_$columnKey")
+                                modifier = Modifier.testTag("kanban_col_menu_$columnKey")
                             ) {
                                 Icon(Icons.Default.MoreVert, contentDescription = "列操作", modifier = Modifier.size(18.dp))
                             }
@@ -620,7 +620,6 @@ private fun KanbanColumnCard(
                                     IconButton(
                                         onClick = { onCompleteTask(task) },
                                         modifier = Modifier
-                                            .size(32.dp)
                                             .testTag("kanban_complete_task_${task.id}")
                                     ) {
                                         Icon(
@@ -1079,8 +1078,7 @@ fun SearchScreen(
                             }
                             if (query.isNotEmpty()) {
                                 IconButton(
-                                    onClick = { query = "" },
-                                    modifier = Modifier.size(28.dp)
+                                    onClick = { query = "" }
                                 ) {
                                     Icon(
                                         Icons.Default.Close,
@@ -1282,19 +1280,20 @@ fun SearchScreen(
                                                         color = MaterialTheme.colorScheme.primary,
                                                         fontWeight = FontWeight.SemiBold
                                                     )
-                                                    if (t.priority != TaskPriority.NONE) {
+                                                    val effPriority = t.effectivePriority()
+                                                    if (effPriority != TaskPriority.NONE) {
                                                         Surface(
                                                             shape = RoundedCornerShape(6.dp),
-                                                            color = if (t.priority == TaskPriority.HIGH) {
+                                                            color = if (effPriority == TaskPriority.HIGH) {
                                                                 MaterialTheme.colorScheme.errorContainer
                                                             } else {
                                                                 MaterialTheme.colorScheme.surfaceContainerHigh
                                                             }
                                                         ) {
                                                             Text(
-                                                                "${TaskPriority.label(t.priority)}优先",
+                                                                "${TaskPriority.label(effPriority)}优先",
                                                                 style = MaterialTheme.typography.labelSmall,
-                                                                color = if (t.priority == TaskPriority.HIGH) {
+                                                                color = if (effPriority == TaskPriority.HIGH) {
                                                                     MaterialTheme.colorScheme.onErrorContainer
                                                                 } else {
                                                                     MaterialTheme.colorScheme.onSurfaceVariant

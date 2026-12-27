@@ -666,8 +666,7 @@ fun EventEditorScreen(
                                         )
                                     }
                                     IconButton(
-                                        onClick = { customReminderTokens = customReminderTokens.filterNot { it == token } },
-                                        modifier = Modifier.size(32.dp)
+                                        onClick = { customReminderTokens = customReminderTokens.filterNot { it == token } }
                                     ) {
                                         Icon(
                                             Icons.Default.Close,

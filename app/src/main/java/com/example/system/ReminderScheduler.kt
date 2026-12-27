@@ -923,7 +923,15 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
                                 } else {
                                     // Cancel current notification & old alarms BEFORE completion so recurring tasks keep their newly scheduled next-cycle alarm
                                     app.container.reminderScheduler.cancelForSource("task", taskId)
-                                    app.container.repository.toggleTaskCompletion(taskId)
+                                    val resultMsg = app.container.repository.toggleTaskCompletion(taskId)
+                                    if (resultMsg != null) {
+                                        if (resultMsg.startsWith("🔒")) {
+                                            app.container.reminderScheduler.scheduleDebouncedRebuild()
+                                        }
+                                        Handler(Looper.getMainLooper()).post {
+                                            Toast.makeText(context.applicationContext, resultMsg, Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
                                     app.container.widgetUpdateBus.refreshTasksWidgetNow()
                                     app.container.widgetUpdateBus.refreshAgendaWidgetNow()
                                     app.container.widgetUpdateBus.refreshQuadHubNow()
@@ -948,7 +956,15 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
                                 } else {
                                     // Cancel current notification & old alarms BEFORE completion so recurring subtasks keep their newly scheduled next-cycle alarm
                                     app.container.reminderScheduler.cancelForSource("subtask", subtaskId)
-                                    app.container.repository.updateSubtask(sub.copy(isDone = true))
+                                    val resultMsg = app.container.repository.updateSubtask(sub.copy(isDone = true))
+                                    if (resultMsg != null) {
+                                        if (resultMsg.startsWith("🔒")) {
+                                            app.container.reminderScheduler.scheduleDebouncedRebuild()
+                                        }
+                                        Handler(Looper.getMainLooper()).post {
+                                            Toast.makeText(context.applicationContext, resultMsg, Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
                                     app.container.widgetUpdateBus.refreshTasksWidgetNow()
                                     app.container.widgetUpdateBus.refreshAgendaWidgetNow()
                                     app.container.widgetUpdateBus.refreshQuadHubNow()
@@ -1035,7 +1051,8 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
             val completedRecords = db.taskDao().getAllCompletedTaskRecordsOnce()
             val nonNotes = allTasksRaw.filter { !it.isNote && it.status != TaskStatus.TRASHED }
             val dueToday = nonNotes.count { it.status == TaskStatus.TODO && it.dueAt != null && it.dueAt in todayStart..todayEnd }
-            val overdue = nonNotes.count { it.status == TaskStatus.TODO && it.dueAt != null && it.dueAt < todayStart }
+            val nowMs = System.currentTimeMillis()
+            val overdue = nonNotes.count { it.status == TaskStatus.TODO && TaskScheduleEngine.isTaskOverdue(it, today, nowMs) }
             val doneToday = com.example.core.CompletedTaskLedger.mergeCompletedTasks(allTasksRaw, completedRecords)
                 .count { it.completedAt != null && it.completedAt in todayStart..todayEnd }
 

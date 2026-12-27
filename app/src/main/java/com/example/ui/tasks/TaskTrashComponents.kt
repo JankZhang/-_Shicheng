@@ -194,7 +194,6 @@ fun TrashedTaskRowCard(
                     IconButton(
                         onClick = onDeleteForever,
                         modifier = Modifier
-                            .size(40.dp)
                             .testTag("trash_delete_forever_button_${task.id}")
                     ) {
                         Icon(

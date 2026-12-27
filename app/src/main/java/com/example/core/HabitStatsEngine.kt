@@ -89,10 +89,10 @@ object HabitStatsEngine {
             val d = DateYmd.parse(log.dateIso) ?: return@forEach
             val ep = d.toEpochDay()
             logByEpoch[ep] = log
-            if (isLogCompleted(habit, log)) {
+            if (isLogCompleted(habit, log) && ep <= todayEpoch) {
                 totalCheckIns++
                 if (ep < earliestCheckInEpoch) earliestCheckInEpoch = ep
-                if (goalDays != null && goalDays > 0 && ep >= cycleStartEpoch && ep <= todayEpoch) {
+                if (goalDays != null && goalDays > 0 && ep >= cycleStartEpoch) {
                     cycleDone++
                 }
             }

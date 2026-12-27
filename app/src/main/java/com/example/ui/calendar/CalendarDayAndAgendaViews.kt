@@ -1692,8 +1692,7 @@ internal fun AgendaViewContent(
                                 )
                             }
                             IconButton(
-                                onClick = { onDeleteBusy(block.id) },
-                                modifier = Modifier.size(32.dp)
+                                onClick = { onDeleteBusy(block.id) }
                             ) {
                                 Icon(Icons.Default.DeleteOutline, contentDescription = "删除占用时段", modifier = Modifier.size(18.dp))
                             }

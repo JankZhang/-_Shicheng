@@ -100,7 +100,7 @@ fun MonthlyJournalCard(
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onPrevMonth, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = onPrevMonth) {
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "上一个月")
                 }
                 Text(
@@ -108,7 +108,7 @@ fun MonthlyJournalCard(
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold
                 )
-                IconButton(enabled = canGoNextMonth, onClick = onNextMonth, modifier = Modifier.size(34.dp)) {
+                IconButton(enabled = canGoNextMonth, onClick = onNextMonth) {
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "下一个月")
                 }
             }
@@ -457,8 +457,7 @@ fun TimeCapsuleLettersCard(
                             }
                         } else {
                             IconButton(
-                                onClick = { onDeleteLetter(letter.id) },
-                                modifier = Modifier.size(32.dp)
+                                onClick = { onDeleteLetter(letter.id) }
                             ) {
                                 Icon(
                                     Icons.Default.DeleteOutline,

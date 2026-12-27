@@ -21,6 +21,77 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.5.9",
+            versionCode = 213,
+            releaseTime = "2026-12-27 05:35",
+            headline = "第十四轮全链路逻辑优化：课程分组与重复子任务凭证修复、农历日历回写保护、口径统一及全应用 48dp 无障碍热区补齐",
+            items = listOf(
+                ChangelogItem("修复", "修复课程分组键前缀误写（\"grp:\" → \"grp_\"），确保课程组统一编辑与移入回收站精准匹配真实分组键"),
+                ChangelogItem("修复", "重复父任务推进时为带独立重复规则的子任务补写完成记录，避免依赖该重复子任务的任务当日仍保持锁定"),
+                ChangelogItem("修复", "系统日历回写检测到本地事件采用农历重复规则（LUNAR:）时保留远端既有 RRULE/时长字段，避免清空系统日历重复规则"),
+                ChangelogItem("优化", "通知栏快捷完成改为透传并返回锁定/推进提示文案，且在竞态拦截时自动重新同步提醒调度（同时保持提前取消旧闹钟以保护重复任务新周期提醒）"),
+                ChangelogItem("修复", "重复规则 BYDAY 序号增加 -5..5 且非 0 范围校验，拒绝 0MO/6MO 等无效规则；ICS 导入将空白 RRULE 归一化为 null"),
+                ChangelogItem("修复", "时间感校准统计（TimeCalibrationStats）解码负数重复任务完成记录并按父任务 ID 去重，正确纳入已推进重复任务的预估与实际番茄对比"),
+                ChangelogItem("优化", "统一将小组件排序、MIT/多米诺/晨间启动/周计划候选、专注冲刺队列、全局搜索与日历搜索徽标/强调色以及 CSV 导出中的优先级读取切换为 effectivePriority()"),
+                ChangelogItem("优化", "统一专注有效时长与日期边界口径：单日时间线、标签汇总、桌面专注小组件今日番茄数均按 EFFECTIVE_FOCUS_MIN_SECONDS 过滤并限定今日上下界，习惯统计 totalCheckIns 排除未来日期打卡"),
+                ChangelogItem("优化", "每日简报与回归欢迎的逾期计数统一复用 TaskScheduleEngine.isTaskOverdue，补全今日已过时间点的非全天任务"),
+                ChangelogItem("修复", "习惯、课程与倒计时编辑器补齐 isSaving 防连点保护并禁用保存中按钮，防止快速连点产生重复记录；FocusEngine 缓存番茄时长避免休息阶段停止重置时闪现休息时长"),
+                ChangelogItem("优化", "全面移除任务、四象限、看板、日历、专注、习惯、课表、倒计时、统计与设置等页面中 IconButton 小于 48.dp 的尺寸覆盖，保持视觉图标大小不变并恢复完整无障碍触控热区")
+            )
+        ),
+        AppReleaseNote(
+            versionName = "2.5.8",
+            versionCode = 212,
+            releaseTime = "2026-12-27 05:10",
+            headline = "第十三轮全链路逻辑优化：小组件与奖励状态准确性、重复规则严格校验、批量创建与异步专注起步优化",
+            items = listOf(
+                ChangelogItem("修复", "小组件列表任务显示改用 effectivePriority()，并补齐明日重复日程预览的例外日期过滤"),
+                ChangelogItem("修复", "奖励钱包读取改为每次直接等待最新流值（rewardWalletFlow.first()），避免使用过期快照"),
+                ChangelogItem("修复", "日程编辑器调整拆分重复实例转为忙碌时段的处理顺序，并补齐跨天时长截断提示；拆分重复日程时增加例外日期上限校验"),
+                ChangelogItem("优化", "FocusHistoryEngine 月度热力图补齐 60 秒有效时长过滤，时间范围格式化统一复用 DateTimeUtil"),
+                ChangelogItem("修复", "子任务编辑器增加 isSaving 防连点保护；小组件快捷勾选任务增加非笔记校验，并与快捷磁贴统一使用 startPomodoroAndWait 与 onStarted 回调"),
+                ChangelogItem("优化", "RecurrenceEngine 支持大小写不敏感 RRULE: 前缀、拒绝冲突的 BYDAY 序号，并在 truncateUntil 结果为空时返回空串"),
+                ChangelogItem("优化", "批量速添任务改用 batchCreateTasks 与 setTaskEstimatedPomodorosBatch 事务批处理；CountdownEngine 年度进度按闰年实际天数计算"),
+                ChangelogItem("优化", "TaskScheduleEngine 改用 DateTimeUtil 替代 Calendar.getInstance() 并规范到期排序常量命名；移除使用引导横幅关闭按钮过小的尺寸限制")
+            )
+        ),
+        AppReleaseNote(
+            versionName = "2.5.7",
+            versionCode = 211,
+            releaseTime = "2026-12-27",
+            headline = "第十二轮逻辑优化（版本补录）",
+            items = listOf(
+                ChangelogItem("优化", "历史全链路逻辑优化轮次补录（原会话明细已压缩，仅补齐版本号序列以与实际迭代次数保持一致）")
+            )
+        ),
+        AppReleaseNote(
+            versionName = "2.5.6",
+            versionCode = 210,
+            releaseTime = "2026-12-27",
+            headline = "第十一轮逻辑优化（版本补录）",
+            items = listOf(
+                ChangelogItem("优化", "历史全链路逻辑优化轮次补录（原会话明细已压缩，仅补齐版本号序列以与实际迭代次数保持一致）")
+            )
+        ),
+        AppReleaseNote(
+            versionName = "2.5.5",
+            versionCode = 209,
+            releaseTime = "2026-12-27",
+            headline = "第十轮逻辑优化（版本补录）",
+            items = listOf(
+                ChangelogItem("优化", "历史全链路逻辑优化轮次补录（原会话明细已压缩，仅补齐版本号序列以与实际迭代次数保持一致）")
+            )
+        ),
+        AppReleaseNote(
+            versionName = "2.5.4",
+            versionCode = 208,
+            releaseTime = "2026-12-27",
+            headline = "第九轮合并优化（1–18 项，版本补录）",
+            items = listOf(
+                ChangelogItem("优化", "历史 1–18 项合并优化轮次补录（原会话明细已压缩，仅补齐版本号序列以与实际迭代次数保持一致）")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.5.3",
             versionCode = 207,
             releaseTime = "2026-12-27 01:30",

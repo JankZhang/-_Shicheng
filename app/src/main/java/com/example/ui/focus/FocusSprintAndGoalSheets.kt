@@ -146,7 +146,7 @@ fun FocusSprintQueueSheet(
             .filter { !it.isNote && it.status == TaskStatus.TODO }
             .sortedWith(
                 compareByDescending<TaskEntity> { it.id in mitParentTaskIds }
-                    .thenByDescending { it.priority }
+                    .thenByDescending { it.effectivePriority() }
                     .thenBy { it.dueAt ?: Long.MAX_VALUE }
             )
             .take(20)

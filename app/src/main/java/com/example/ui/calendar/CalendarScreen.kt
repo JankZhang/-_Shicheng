@@ -335,7 +335,7 @@ fun CalendarScreen(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(onClick = { stepPeriod(-1) }, modifier = Modifier.size(30.dp)) {
+                        IconButton(onClick = { stepPeriod(-1) }) {
                             Icon(
                                 Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                                 contentDescription = "上一周期",
@@ -370,7 +370,7 @@ fun CalendarScreen(
                                 )
                             }
                         }
-                        IconButton(onClick = { stepPeriod(1) }, modifier = Modifier.size(30.dp)) {
+                        IconButton(onClick = { stepPeriod(1) }) {
                             Icon(
                                 Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                 contentDescription = "下一周期",
@@ -390,7 +390,6 @@ fun CalendarScreen(
                             }
                         },
                         modifier = Modifier
-                            .size(40.dp)
                             .padding(end = 4.dp)
                             .testTag("calendar_search_toggle_btn")
                     ) {

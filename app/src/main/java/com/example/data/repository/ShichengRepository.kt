@@ -523,6 +523,15 @@ class ShichengRepository(
                                     val hm = DateTimeUtil.timeFromMillis(sub.dueAt)
                                     subNext.toMillisAt(hm.hour, hm.minute)
                                 }
+                                taskDao.upsertCompletedTaskRecord(
+                                    CompletedTaskRecordEntity(
+                                        taskId = CompletedTaskLedger.recurringSubtaskOccurrenceRecordId(sub.id, subDate),
+                                        title = sub.title,
+                                        tagsCsv = sub.tagsCsv,
+                                        createdAt = sub.createdAt,
+                                        completedAt = now
+                                    )
+                                )
                                 taskDao.updateSubtask(
                                     sub.copy(
                                         isDone = false,
@@ -3031,7 +3040,7 @@ class ShichengRepository(
         if (key.isEmpty()) return 0
         if (applyNameToAll && trimmedNewName.isEmpty()) return 0
         val (count, alarmRelevantChanged) = db.withTransaction {
-            val isRawNameKey = !key.startsWith("grp:") && !key.startsWith("name:")
+            val isRawNameKey = !key.startsWith("grp_") && !key.startsWith("name:")
             val matches = utilDao.getAllCoursesOnce().filter {
                 !it.isTrashed && (
                     com.example.core.CourseScheduleEngine.effectiveGroupKey(it) == key ||
@@ -3069,7 +3078,7 @@ class ShichengRepository(
     suspend fun moveCourseGroupToTrash(groupKeyOrName: String): UndoSnapshot.TrashedCourseGroup? {
         val key = groupKeyOrName.trim()
         if (key.isEmpty()) return null
-        val isRawNameKey = !key.startsWith("grp:") && !key.startsWith("name:")
+        val isRawNameKey = !key.startsWith("grp_") && !key.startsWith("name:")
         val matches = utilDao.getAllCoursesOnce().filter {
             !it.isTrashed && (
                 com.example.core.CourseScheduleEngine.effectiveGroupKey(it) == key ||

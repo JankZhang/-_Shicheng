@@ -386,7 +386,6 @@ fun FocusScreen(
                     IconButton(
                         onClick = { showSoundPicker = true },
                         modifier = Modifier
-                            .size(40.dp)
                             .testTag("focus_top_sound_button")
                     ) {
                         Icon(
@@ -399,7 +398,6 @@ fun FocusScreen(
                     IconButton(
                         onClick = { showManualLogDialog = true },
                         modifier = Modifier
-                            .size(40.dp)
                             .testTag("focus_manual_log_button")
                     ) {
                         Icon(
@@ -412,7 +410,6 @@ fun FocusScreen(
                     IconButton(
                         onClick = onOpenFocusSettings,
                         modifier = Modifier
-                            .size(40.dp)
                             .testTag("focus_open_settings_button")
                     ) {
                         Icon(

@@ -373,8 +373,7 @@ fun TemplateEditorSheet(
                                             val item = mutable.removeAt(idx)
                                             mutable.add(idx - 1, item)
                                             subtasks = mutable
-                                        },
-                                        modifier = Modifier.size(34.dp)
+                                        }
                                     ) {
                                         Icon(Icons.Default.KeyboardArrowUp, contentDescription = "上移子任务", modifier = Modifier.size(18.dp))
                                     }
@@ -386,8 +385,7 @@ fun TemplateEditorSheet(
                                             val item = mutable.removeAt(idx)
                                             mutable.add(idx + 1, item)
                                             subtasks = mutable
-                                        },
-                                        modifier = Modifier.size(34.dp)
+                                        }
                                     ) {
                                         Icon(Icons.Default.KeyboardArrowDown, contentDescription = "下移子任务", modifier = Modifier.size(18.dp))
                                     }
@@ -395,8 +393,7 @@ fun TemplateEditorSheet(
                                 IconButton(
                                     onClick = {
                                         subtasks = subtasks.toMutableList().also { it.removeAt(idx) }
-                                    },
-                                    modifier = Modifier.size(34.dp)
+                                    }
                                 ) {
                                     Icon(
                                         Icons.Default.Close,

@@ -1034,8 +1034,6 @@ fun TasksHomeScreen(
                             IconButton(
                                 onClick = { showNowPickerSheet = true },
                                 modifier = Modifier
-                                    .width(40.dp)
-                                    .height(48.dp)
                                     .testTag("tasks_now_picker_button")
                             ) {
                                 Icon(
@@ -1047,8 +1045,6 @@ fun TasksHomeScreen(
                             IconButton(
                                 onClick = onOpenSearch,
                                 modifier = Modifier
-                                    .width(40.dp)
-                                    .height(48.dp)
                                     .testTag("tasks_search_button")
                             ) {
                                 Icon(
@@ -1060,8 +1056,6 @@ fun TasksHomeScreen(
                             IconButton(
                                 onClick = onOpenNotifications,
                                 modifier = Modifier
-                                    .width(40.dp)
-                                    .height(48.dp)
                                     .testTag("tasks_notifications_button")
                             ) {
                                 BadgedBox(
@@ -1082,8 +1076,6 @@ fun TasksHomeScreen(
                                 IconButton(
                                     onClick = { showMoreMenu = true },
                                     modifier = Modifier
-                                        .width(40.dp)
-                                        .height(48.dp)
                                         .testTag("tasks_more_button")
                                 ) {
                                     Icon(
@@ -1254,8 +1246,7 @@ fun TasksHomeScreen(
                             )
                             TextButton(onClick = onRequestNotificationPermission) { Text("授权") }
                             IconButton(
-                                onClick = { scope.launch { vm.prefs.setNotificationBannerDismissed(true) } },
-                                modifier = Modifier.size(32.dp)
+                                onClick = { scope.launch { vm.prefs.setNotificationBannerDismissed(true) } }
                             ) {
                                 Icon(Icons.Default.Close, contentDescription = "暂不提示", modifier = Modifier.size(16.dp))
                             }
@@ -3663,7 +3654,7 @@ fun TasksHomeScreen(
                 .sortedWith(
                     compareByDescending<TaskEntity> { it.id in mitHighlightTaskIdsToday }
                         .thenByDescending { it.isPinned }
-                        .thenByDescending { it.priority }
+                        .thenByDescending { it.effectivePriority() }
                         .thenBy { it.dueAt ?: Long.MAX_VALUE }
                 )
         }
@@ -3760,7 +3751,7 @@ fun TasksHomeScreen(
         val tomorrowIso = remember(today) { today.plusDays(1).toIsoString() }
         val dominoCandidates = remember(tasks) {
             tasks.filter { !it.isNote && it.status == TaskStatus.TODO }
-                .sortedWith(compareByDescending<TaskEntity> { it.priority }.thenBy { it.dueAt ?: Long.MAX_VALUE })
+                .sortedWith(compareByDescending<TaskEntity> { it.effectivePriority() }.thenBy { it.dueAt ?: Long.MAX_VALUE })
                 .take(6)
         }
         EveningWindDownSheet(
@@ -3823,7 +3814,7 @@ fun TasksHomeScreen(
                 .sortedWith(
                     compareByDescending<TaskEntity> { it.id in mitHighlightTaskIdsToday }
                         .thenByDescending { it.dueAt != null && it.dueAt <= endMs }
-                        .thenByDescending { it.priority }
+                        .thenByDescending { it.effectivePriority() }
                         .thenBy { it.dueAt ?: Long.MAX_VALUE }
                 )
         }
@@ -3957,7 +3948,7 @@ fun TasksHomeScreen(
     if (showWeeklyPlanningSheet) {
         val unscheduledOpenTasks = remember(tasks) {
             tasks.filter { !it.isNote && it.status == TaskStatus.TODO && it.dueAt == null }
-                .sortedByDescending { it.priority }
+                .sortedByDescending { it.effectivePriority() }
         }
         WeeklyPlanningSheet(
             today = today,

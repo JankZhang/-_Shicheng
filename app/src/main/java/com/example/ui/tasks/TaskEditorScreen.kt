@@ -1453,8 +1453,7 @@ fun TaskEditorScreen(
                                 IconButton(
                                     onClick = {
                                         draftSubtaskTitles = draftSubtaskTitles.filterIndexed { i, _ -> i != idx }
-                                    },
-                                    modifier = Modifier.size(32.dp)
+                                    }
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Close,

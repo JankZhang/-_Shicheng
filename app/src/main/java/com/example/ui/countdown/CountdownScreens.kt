@@ -990,6 +990,7 @@ fun CountdownEditorScreen(
     }
     val hasUnsavedChanges = loaded && initialFingerprint != null && currentFingerprint != initialFingerprint
     var showDiscardDialog by remember { mutableStateOf(false) }
+    var isSaving by remember(countdownId) { mutableStateOf(false) }
 
     UnsavedChangesGuard(
         hasUnsavedChanges = hasUnsavedChanges,
@@ -1055,7 +1056,9 @@ fun CountdownEditorScreen(
                         }
                     }
                     Button(
+                        enabled = !isSaving,
                         onClick = {
+                            if (isSaving) return@Button
                             val clean = name.trim()
                             if (clean.isEmpty()) {
                                 vm.showMessage("请输入名称")
@@ -1069,35 +1072,41 @@ fun CountdownEditorScreen(
                                     return@Button
                                 }
                             }
+                            isSaving = true
                             scope.launch {
-                                val resolvedTargetDateIso = if (isLunar && !repeatYearly) {
-                                    previewInfo.nextSolarDate.toIsoString()
-                                } else {
-                                    targetDate.toIsoString()
-                                }
-                                val base = existing ?: CountdownEntity(name = clean, targetDateIso = resolvedTargetDateIso)
-                                vm.repo.saveCountdown(
-                                    base.copy(
-                                        name = clean,
-                                        icon = icon,
-                                        targetDateIso = resolvedTargetDateIso,
-                                        isLunar = isLunar,
-                                        lunarMonth = lunarMonth,
-                                        lunarDay = lunarDay,
-                                        repeatYearly = repeatYearly,
-                                        remindAt9Am = reminderDays.isNotEmpty(),
-                                        reminderDaysBeforeCsv = CountdownEngine.encodeReminderDays(reminderDays),
-                                        showAge = milestoneMode != CountdownMilestoneMode.NONE,
-                                        milestoneMode = milestoneMode,
-                                        customMilestoneCount = resolvedCustomPair.first,
-                                        customMilestoneAnchorYear = resolvedCustomPair.second,
-                                        note = note.trim(),
-                                        cardStyle = cardStyle,
-                                        colorArgb = colorArgb
+                                try {
+                                    val resolvedTargetDateIso = if (isLunar && !repeatYearly) {
+                                        previewInfo.nextSolarDate.toIsoString()
+                                    } else {
+                                        targetDate.toIsoString()
+                                    }
+                                    val base = existing ?: CountdownEntity(name = clean, targetDateIso = resolvedTargetDateIso)
+                                    vm.repo.saveCountdown(
+                                        base.copy(
+                                            name = clean,
+                                            icon = icon,
+                                            targetDateIso = resolvedTargetDateIso,
+                                            isLunar = isLunar,
+                                            lunarMonth = lunarMonth,
+                                            lunarDay = lunarDay,
+                                            repeatYearly = repeatYearly,
+                                            remindAt9Am = reminderDays.isNotEmpty(),
+                                            reminderDaysBeforeCsv = CountdownEngine.encodeReminderDays(reminderDays),
+                                            showAge = milestoneMode != CountdownMilestoneMode.NONE,
+                                            milestoneMode = milestoneMode,
+                                            customMilestoneCount = resolvedCustomPair.first,
+                                            customMilestoneAnchorYear = resolvedCustomPair.second,
+                                            note = note.trim(),
+                                            cardStyle = cardStyle,
+                                            colorArgb = colorArgb
+                                        )
                                     )
-                                )
-                                vm.showMessage("倒计时已保存")
-                                onBack()
+                                    vm.showMessage("倒计时已保存")
+                                    onBack()
+                                } catch (t: Throwable) {
+                                    isSaving = false
+                                    vm.showMessage("保存失败：${t.message ?: "请重试"}")
+                                }
                             }
                         },
                         modifier = Modifier.testTag("countdown_save_button")
@@ -1415,7 +1424,7 @@ fun CountdownEditorScreen(
                                     customMilestoneText = nextVal.toString()
                                 },
                                 enabled = displayedMilestoneCount > minMilestoneCount,
-                                modifier = Modifier.size(44.dp).testTag("countdown_milestone_minus")
+                                modifier = Modifier.testTag("countdown_milestone_minus")
                             ) {
                                 Icon(Icons.Default.Remove, contentDescription = "减少")
                             }
@@ -1448,7 +1457,7 @@ fun CountdownEditorScreen(
                                     useCustomMilestone = true
                                     customMilestoneText = nextVal.toString()
                                 },
-                                modifier = Modifier.size(44.dp).testTag("countdown_milestone_plus")
+                                modifier = Modifier.testTag("countdown_milestone_plus")
                             ) {
                                 Icon(Icons.Default.Add, contentDescription = "增加")
                             }

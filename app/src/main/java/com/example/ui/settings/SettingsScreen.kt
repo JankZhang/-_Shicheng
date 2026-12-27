@@ -307,8 +307,7 @@ fun SettingsScreen(
                                 }
                                 if (searchQuery.isNotEmpty()) {
                                     IconButton(
-                                        onClick = { searchQuery = "" },
-                                        modifier = Modifier.size(28.dp)
+                                        onClick = { searchQuery = "" }
                                     ) {
                                         Icon(
                                             Icons.Default.Close,

@@ -182,7 +182,6 @@ fun MorningStartBanner(
             IconButton(
                 onClick = onDismissToday,
                 modifier = Modifier
-                    .size(28.dp)
                     .testTag("morning_start_dismiss_button")
             ) {
                 Icon(

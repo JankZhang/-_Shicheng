@@ -175,6 +175,8 @@ class FocusEngine(
 
     @Volatile
     private var cachedBlockerEnabled: Boolean = false
+    @Volatile
+    private var cachedPomodoroMinutes: Int = 25
 
     @Volatile
     private var cachedAutoDndEnabled: Boolean = false
@@ -360,6 +362,7 @@ class FocusEngine(
                 .distinctUntilChanged()
                 .collect { p ->
                     cachedBlockerEnabled = p.appBlockerEnabled
+                    cachedPomodoroMinutes = p.focusPomodoroMinutes.coerceAtLeast(1)
                     cachedAutoDndEnabled = p.focusAutoDndEnabled
                     cachedFlowtimeAutoOvertime = p.focusFlowtimeAutoOvertime
                     cachedEffectiveWhitelist = if (p.blockerWhitelistInitialized) {
@@ -1772,7 +1775,7 @@ class FocusEngine(
         } else {
             null
         }
-        val fallbackDuration = cur.totalPhaseSeconds.takeIf { it > 0 } ?: (25 * 60)
+        val fallbackDuration = cachedPomodoroMinutes.coerceAtLeast(1) * 60
 
         // Transition to IDLE and stop foreground service synchronously so an immediate new session
         // launch can never be overwritten or killed by this method's background DB coroutine.

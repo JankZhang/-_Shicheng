@@ -2310,6 +2310,7 @@ fun HabitEditorScreen(
     }
 
     var initialFingerprint by remember(habitId) { mutableStateOf<String?>(null) }
+    var isSaving by remember(habitId) { mutableStateOf(false) }
     val currentFingerprint = remember(
         name, icon, colorArgb, isNumeric, targetValue, stepValue, unit,
         repeatDays, groupId, reminderTimes, goalDays, triggerCue, lowEnergyFallback, routineSlot
@@ -2370,7 +2371,9 @@ fun HabitEditorScreen(
                         }
                     }
                     Button(
+                        enabled = !isSaving,
                         onClick = {
+                            if (isSaving) return@Button
                             val cleanName = name.trim()
                             if (cleanName.isEmpty()) {
                                 vm.showMessage("请输入习惯名称")
@@ -2378,29 +2381,35 @@ fun HabitEditorScreen(
                             }
                             val daysCsv = if (repeatDays.size == 7 || repeatDays.isEmpty()) "" else repeatDays.sorted().joinToString(",")
                             val validRem = HabitReminderWorkManager.formatReminderTimesCsv(reminderTimes)
+                            isSaving = true
                             scope.launch {
-                                val base = existing ?: HabitEntity(name = cleanName, createdDateIso = DateTimeUtil.today().toIsoString())
-                                val savedId = vm.repo.saveHabit(
-                                    base.copy(
-                                        name = cleanName,
-                                        icon = icon,
-                                        colorArgb = colorArgb,
-                                        isNumeric = isNumeric,
-                                        targetValue = if (isNumeric) (targetValue.toIntOrNull() ?: 1).coerceAtLeast(1) else 1,
-                                        stepValue = if (isNumeric) (stepValue.toIntOrNull() ?: 1).coerceAtLeast(1) else 1,
-                                        unit = if (isNumeric) unit.trim() else "",
-                                        repeatDaysCsv = daysCsv,
-                                        groupId = groupId,
-                                        reminderTimeHm = validRem,
-                                        goalDays = goalDays
+                                try {
+                                    val base = existing ?: HabitEntity(name = cleanName, createdDateIso = DateTimeUtil.today().toIsoString())
+                                    val savedId = vm.repo.saveHabit(
+                                        base.copy(
+                                            name = cleanName,
+                                            icon = icon,
+                                            colorArgb = colorArgb,
+                                            isNumeric = isNumeric,
+                                            targetValue = if (isNumeric) (targetValue.toIntOrNull() ?: 1).coerceAtLeast(1) else 1,
+                                            stepValue = if (isNumeric) (stepValue.toIntOrNull() ?: 1).coerceAtLeast(1) else 1,
+                                            unit = if (isNumeric) unit.trim() else "",
+                                            repeatDaysCsv = daysCsv,
+                                            groupId = groupId,
+                                            reminderTimeHm = validRem,
+                                            goalDays = goalDays
+                                        )
                                     )
-                                )
-                                val finalHabitId = if (base.id > 0L) base.id else savedId
-                                vm.prefs.setHabitCueAndFallback(finalHabitId, triggerCue, lowEnergyFallback)
-                                vm.prefs.setHabitRoutineGroup(finalHabitId, routineSlot.code)
-                                vm.reminderScheduler.syncHabitReminder(finalHabitId)
-                                vm.showMessage("习惯已保存")
-                                onBack()
+                                    val finalHabitId = if (base.id > 0L) base.id else savedId
+                                    vm.prefs.setHabitCueAndFallback(finalHabitId, triggerCue, lowEnergyFallback)
+                                    vm.prefs.setHabitRoutineGroup(finalHabitId, routineSlot.code)
+                                    vm.reminderScheduler.syncHabitReminder(finalHabitId)
+                                    vm.showMessage("习惯已保存")
+                                    onBack()
+                                } catch (t: Throwable) {
+                                    isSaving = false
+                                    vm.showMessage("保存失败：${t.message ?: "请重试"}")
+                                }
                             }
                         },
                         modifier = Modifier.testTag("habit_save_button")
@@ -3439,7 +3448,7 @@ private fun HabitsWeeklyMatrixView(
                         IconButton(
                             enabled = page > 0,
                             onClick = { pagerScope.launch { pagerState.animateScrollToPage((page - 1).coerceAtLeast(0)) } },
-                            modifier = Modifier.size(36.dp).testTag("habits_matrix_prev_week")
+                            modifier = Modifier.testTag("habits_matrix_prev_week")
                         ) {
                             Icon(Icons.Default.ChevronLeft, contentDescription = "前7天", modifier = Modifier.size(20.dp))
                         }
@@ -3475,7 +3484,7 @@ private fun HabitsWeeklyMatrixView(
                         IconButton(
                             onClick = { if (page < maxPastWeeks) pagerScope.launch { pagerState.animateScrollToPage(page + 1) } },
                             enabled = page < maxPastWeeks,
-                            modifier = Modifier.size(36.dp).testTag("habits_matrix_next_week")
+                            modifier = Modifier.testTag("habits_matrix_next_week")
                         ) {
                             Icon(Icons.Default.ChevronRight, contentDescription = "后7天", modifier = Modifier.size(20.dp))
                         }

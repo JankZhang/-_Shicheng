@@ -229,8 +229,7 @@ fun RewardShopSheet(
                                 }
                                 if (item.isCustom) {
                                     IconButton(
-                                        onClick = { onDeleteItem(item) },
-                                        modifier = Modifier.size(32.dp)
+                                        onClick = { onDeleteItem(item) }
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.DeleteOutline,

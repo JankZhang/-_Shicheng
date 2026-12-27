@@ -325,7 +325,11 @@ object FocusHistoryEngine {
         val startMs = date.toStartOfDayMillis()
         val endMs = date.toEndOfDayMillis()
         return focusSessions
-            .filter { it.completed && it.finishedAt in startMs..endMs }
+            .filter {
+                it.completed &&
+                    it.effectiveSeconds >= com.example.core.FocusGoalFilter.EFFECTIVE_FOCUS_MIN_SECONDS &&
+                    it.finishedAt in startMs..endMs
+            }
             .sortedBy { it.startedAt }
     }
 

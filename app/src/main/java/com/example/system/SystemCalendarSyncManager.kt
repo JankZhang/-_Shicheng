@@ -275,45 +275,52 @@ class SystemCalendarSyncManager(
     private fun writeBackSingleEvent(ev: CalendarEventEntity): Boolean {
         val sysId = ev.systemEventId ?: return false
         return try {
-            val solarRule = ev.recurrenceRule
-                ?.takeIf { it.isNotBlank() && !it.startsWith("LUNAR:") }
-                ?.trim()
-                ?.let { if (it.startsWith("RRULE:", ignoreCase = true)) it.substring(6).trim() else it }
-                ?.takeIf { it.isNotEmpty() }
+            val isLunarRule = ev.recurrenceRule?.trim()?.startsWith("LUNAR:", ignoreCase = true) == true
+            val solarRule = if (isLunarRule) {
+                null
+            } else {
+                ev.recurrenceRule
+                    ?.takeIf { it.isNotBlank() }
+                    ?.trim()
+                    ?.let { if (it.startsWith("RRULE:", ignoreCase = true)) it.substring(6).trim() else it }
+                    ?.takeIf { it.isNotEmpty() }
+            }
             val values = ContentValues().apply {
                 put(CalendarContract.Events.TITLE, ev.title)
                 put(CalendarContract.Events.DESCRIPTION, ev.notes)
                 put(CalendarContract.Events.EVENT_LOCATION, ev.location)
-                if (ev.isAllDay) {
-                    val startDate = DateTimeUtil.fromMillis(ev.startTime)
-                    val endDate = DateTimeUtil.fromMillis(ev.endTime).let { if (it < startDate) startDate else it }
-                    val spanDays = (DateTimeUtil.daysBetween(startDate, endDate) + 1).coerceAtLeast(1)
-                    put(CalendarContract.Events.DTSTART, dateYmdToUtcMidnightMillis(startDate))
-                    put(CalendarContract.Events.ALL_DAY, 1)
-                    put(CalendarContract.Events.EVENT_TIMEZONE, "UTC")
-                    if (solarRule != null) {
-                        put(CalendarContract.Events.RRULE, solarRule)
-                        put(CalendarContract.Events.DURATION, "P${spanDays}D")
-                        putNull(CalendarContract.Events.DTEND)
+                if (!isLunarRule) {
+                    if (ev.isAllDay) {
+                        val startDate = DateTimeUtil.fromMillis(ev.startTime)
+                        val endDate = DateTimeUtil.fromMillis(ev.endTime).let { if (it < startDate) startDate else it }
+                        val spanDays = (DateTimeUtil.daysBetween(startDate, endDate) + 1).coerceAtLeast(1)
+                        put(CalendarContract.Events.DTSTART, dateYmdToUtcMidnightMillis(startDate))
+                        put(CalendarContract.Events.ALL_DAY, 1)
+                        put(CalendarContract.Events.EVENT_TIMEZONE, "UTC")
+                        if (solarRule != null) {
+                            put(CalendarContract.Events.RRULE, solarRule)
+                            put(CalendarContract.Events.DURATION, "P${spanDays}D")
+                            putNull(CalendarContract.Events.DTEND)
+                        } else {
+                            putNull(CalendarContract.Events.RRULE)
+                            putNull(CalendarContract.Events.DURATION)
+                            put(CalendarContract.Events.DTEND, dateYmdToUtcMidnightMillis(endDate.plusDays(1)))
+                        }
                     } else {
-                        putNull(CalendarContract.Events.RRULE)
-                        putNull(CalendarContract.Events.DURATION)
-                        put(CalendarContract.Events.DTEND, dateYmdToUtcMidnightMillis(endDate.plusDays(1)))
-                    }
-                } else {
-                    val safeEnd = ev.endTime.coerceAtLeast(ev.startTime)
-                    put(CalendarContract.Events.DTSTART, ev.startTime)
-                    put(CalendarContract.Events.ALL_DAY, 0)
-                    put(CalendarContract.Events.EVENT_TIMEZONE, TimeZone.getDefault().id)
-                    if (solarRule != null) {
-                        val durSecs = ((safeEnd - ev.startTime) / 1000L).coerceAtLeast(60L)
-                        put(CalendarContract.Events.RRULE, solarRule)
-                        put(CalendarContract.Events.DURATION, "PT${durSecs}S")
-                        putNull(CalendarContract.Events.DTEND)
-                    } else {
-                        putNull(CalendarContract.Events.RRULE)
-                        putNull(CalendarContract.Events.DURATION)
-                        put(CalendarContract.Events.DTEND, safeEnd)
+                        val safeEnd = ev.endTime.coerceAtLeast(ev.startTime)
+                        put(CalendarContract.Events.DTSTART, ev.startTime)
+                        put(CalendarContract.Events.ALL_DAY, 0)
+                        put(CalendarContract.Events.EVENT_TIMEZONE, TimeZone.getDefault().id)
+                        if (solarRule != null) {
+                            val durSecs = ((safeEnd - ev.startTime) / 1000L).coerceAtLeast(60L)
+                            put(CalendarContract.Events.RRULE, solarRule)
+                            put(CalendarContract.Events.DURATION, "PT${durSecs}S")
+                            putNull(CalendarContract.Events.DTEND)
+                        } else {
+                            putNull(CalendarContract.Events.RRULE)
+                            putNull(CalendarContract.Events.DURATION)
+                            put(CalendarContract.Events.DTEND, safeEnd)
+                        }
                     }
                 }
             }

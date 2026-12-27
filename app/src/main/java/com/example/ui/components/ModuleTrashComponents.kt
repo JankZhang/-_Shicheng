@@ -155,7 +155,6 @@ fun ModuleTrashItemCard(
             IconButton(
                 onClick = onDeleteForever,
                 modifier = Modifier
-                    .size(40.dp)
                     .testTag("trash_delete_forever_$itemKeyTag")
             ) {
                 Icon(

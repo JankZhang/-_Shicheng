@@ -880,16 +880,14 @@ fun StatsScreen(
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         IconButton(
                                             enabled = selectedYear > 2000,
-                                            onClick = { selectedYear-- },
-                                            modifier = Modifier.size(34.dp)
+                                            onClick = { selectedYear-- }
                                         ) {
                                             Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "上一年")
                                         }
                                         Text("${selectedYear}年", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                         IconButton(
                                             enabled = selectedYear < currentYear,
-                                            onClick = { selectedYear++ },
-                                            modifier = Modifier.size(34.dp)
+                                            onClick = { selectedYear++ }
                                         ) {
                                             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "下一年")
                                         }
@@ -1660,7 +1658,6 @@ private fun StatsDateRangeSelectorCard(
                 IconButton(
                     onClick = onPrevPeriod,
                     modifier = Modifier
-                        .size(40.dp)
                         .testTag("stats_period_prev")
                 ) {
                     Icon(
@@ -1715,7 +1712,6 @@ private fun StatsDateRangeSelectorCard(
                     enabled = !activeRange.isCurrentPeriod,
                     onClick = onNextPeriod,
                     modifier = Modifier
-                        .size(40.dp)
                         .testTag("stats_period_next")
                 ) {
                     Icon(

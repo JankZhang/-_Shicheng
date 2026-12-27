@@ -226,7 +226,6 @@ fun WeeklyFocusTrendCard(
                     IconButton(
                         onClick = { weekOffset-- },
                         modifier = Modifier
-                            .size(32.dp)
                             .testTag("weekly_trend_prev_week")
                     ) {
                         Icon(
@@ -264,7 +263,6 @@ fun WeeklyFocusTrendCard(
                         enabled = weekOffset < 0,
                         onClick = { weekOffset++ },
                         modifier = Modifier
-                            .size(32.dp)
                             .testTag("weekly_trend_next_week")
                     ) {
                         Icon(

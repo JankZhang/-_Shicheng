@@ -1681,7 +1681,7 @@ class BackupExportManager(
                                     "DTEND" -> dtEndRaw = "$rawKey:$rawValue"
                                     "LOCATION" -> location = unescapeIcs(rawValue)
                                     "DESCRIPTION" -> desc = unescapeIcs(rawValue)
-                                    "RRULE" -> rrule = rawValue.trim()
+                                    "RRULE" -> rrule = rawValue.trim().takeIf { it.isNotEmpty() }
                                     "EXDATE" -> {
                                         rawValue.split(',').forEach { token ->
                                             val parsed = parseIcsDateTime("$rawKey:${token.trim()}")
@@ -1733,7 +1733,7 @@ class BackupExportManager(
                     }
                     val listLabel = t.listId?.let { listNames[it] } ?: "收集箱"
                     val dueStr = t.dueAt?.let { DateTimeUtil.formatFullDateTime(it) }.orEmpty()
-                    val prioStr = TaskPriority.label(t.priority)
+                    val prioStr = TaskPriority.label(t.effectivePriority())
                     val createdStr = DateTimeUtil.formatFullDateTime(t.createdAt)
                     val updatedStr = DateTimeUtil.formatFullDateTime(t.updatedAt)
                     sb.appendLine(

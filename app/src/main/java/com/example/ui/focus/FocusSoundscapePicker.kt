@@ -274,7 +274,7 @@ fun FocusFullscreenSoundPickerOverlay(
                             }
                             IconButton(
                                 onClick = onDismiss,
-                                modifier = Modifier.size(40.dp).testTag("focus_sound_picker_close")
+                                modifier = Modifier.testTag("focus_sound_picker_close")
                             ) {
                                 Icon(
                                     Icons.Default.Close,

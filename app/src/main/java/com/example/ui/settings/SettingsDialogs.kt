@@ -569,8 +569,7 @@ fun TrashPurgeRetentionSheet(
                                     Text("找回", style = MaterialTheme.typography.labelMedium)
                                 }
                                 IconButton(
-                                    onClick = { confirmForceSingle = entry },
-                                    modifier = Modifier.size(36.dp)
+                                    onClick = { confirmForceSingle = entry }
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.DeleteForever,

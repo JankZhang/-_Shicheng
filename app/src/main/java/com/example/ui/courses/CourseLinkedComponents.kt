@@ -401,7 +401,7 @@ internal fun CourseGroupParentCard(
                 }
                 IconButton(
                     onClick = { onManageGroup(group) },
-                    modifier = Modifier.size(36.dp).testTag("course_group_manage_${group.name}")
+                    modifier = Modifier.testTag("course_group_manage_${group.name}")
                 ) {
                     Icon(
                         imageVector = Icons.Default.Tune,
@@ -412,8 +412,7 @@ internal fun CourseGroupParentCard(
                 }
                 if (group.sessionCount > 1) {
                     IconButton(
-                        onClick = { expanded = !expanded },
-                        modifier = Modifier.size(34.dp)
+                        onClick = { expanded = !expanded }
                     ) {
                         Icon(
                             imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,

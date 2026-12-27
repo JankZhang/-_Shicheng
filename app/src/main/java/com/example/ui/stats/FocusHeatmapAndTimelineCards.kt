@@ -233,7 +233,6 @@ fun MonthlyFocusHeatmapCard(
                     IconButton(
                         onClick = { monthOffset-- },
                         modifier = Modifier
-                            .size(34.dp)
                             .testTag("heatmap_prev_month")
                     ) {
                         Icon(
@@ -251,7 +250,6 @@ fun MonthlyFocusHeatmapCard(
                         enabled = monthOffset < 0,
                         onClick = { monthOffset++ },
                         modifier = Modifier
-                            .size(34.dp)
                             .testTag("heatmap_next_month")
                     ) {
                         Icon(
@@ -520,7 +518,9 @@ fun FocusHistoryTimelineCard(
         val startMs = effectiveDateRange?.first?.toStartOfDayMillis()
         val endMs = effectiveDateRange?.second?.toEndOfDayMillis()
         focusSessions.filter { s ->
-            s.completed && (startMs == null || endMs == null || s.finishedAt in startMs..endMs)
+            s.completed &&
+                s.effectiveSeconds >= com.example.core.FocusGoalFilter.EFFECTIVE_FOCUS_MIN_SECONDS &&
+                (startMs == null || endMs == null || s.finishedAt in startMs..endMs)
         }
     }
     val availableTags = remember(scopedCompletedSessions, tasksById, subtasksById) {
@@ -1531,8 +1531,7 @@ fun FocusDayDetailBottomSheet(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 IconButton(
-                    onClick = { onStepDate(date.plusDays(-1)) },
-                    modifier = Modifier.size(40.dp)
+                    onClick = { onStepDate(date.plusDays(-1)) }
                 ) {
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "前一天")
                 }
@@ -1553,8 +1552,7 @@ fun FocusDayDetailBottomSheet(
 
                 IconButton(
                     enabled = date < today,
-                    onClick = { onStepDate(date.plusDays(1)) },
-                    modifier = Modifier.size(40.dp)
+                    onClick = { onStepDate(date.plusDays(1)) }
                 ) {
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "后一天")
                 }

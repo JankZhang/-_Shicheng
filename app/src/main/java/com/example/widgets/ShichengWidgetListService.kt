@@ -204,7 +204,7 @@ internal object WidgetListQueries {
                     .thenByDescending { it.isPinned }
                     .thenBy { it.dueAt == null }
                     .thenBy { it.dueAt ?: Long.MAX_VALUE }
-                    .thenByDescending { it.priority }
+                    .thenByDescending { it.effectivePriority() }
                     .thenByDescending { it.createdAt }
             )
         val cap = resolveCap(pref.widgetDisplayCount)

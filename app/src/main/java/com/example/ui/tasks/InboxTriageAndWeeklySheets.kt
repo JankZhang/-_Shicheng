@@ -738,8 +738,7 @@ fun WeeklyPlanningSheet(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     IconButton(
-                                        onClick = { big3 = big3.filterNot { it.id == item.id } },
-                                        modifier = Modifier.size(32.dp)
+                                        onClick = { big3 = big3.filterNot { it.id == item.id } }
                                     ) {
                                         Icon(Icons.Default.Close, contentDescription = "删除周目标", modifier = Modifier.size(16.dp))
                                     }

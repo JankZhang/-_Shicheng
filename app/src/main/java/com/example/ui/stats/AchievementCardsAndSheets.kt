@@ -601,8 +601,7 @@ private fun MilestoneBlessingsPanel(
                                     color = if (b.isUnlocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 IconButton(
-                                    onClick = { onInspectBlessing(b) },
-                                    modifier = Modifier.size(22.dp)
+                                    onClick = { onInspectBlessing(b) }
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.CardGiftcard,

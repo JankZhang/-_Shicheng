@@ -404,9 +404,12 @@ object MomentumProEngine {
         var samples = 0
         var sumEst = 0
         var sumAct = 0
+        val seenCalibrationTaskIds = HashSet<Long>()
         CompletedTaskLedger.mergeCompletedTasks(tasks, completedRecords).forEach { t ->
-            val est = estimatedPomos[t.id] ?: return@forEach
-            val act = actualByTask[t.id] ?: return@forEach
+            val resolvedTaskId = CompletedTaskLedger.decodeRecurringTaskId(t.id) ?: t.id
+            if (!seenCalibrationTaskIds.add(resolvedTaskId)) return@forEach
+            val est = estimatedPomos[resolvedTaskId] ?: return@forEach
+            val act = actualByTask[resolvedTaskId] ?: return@forEach
             if (est > 0 && act > 0) {
                 samples++
                 sumEst += est

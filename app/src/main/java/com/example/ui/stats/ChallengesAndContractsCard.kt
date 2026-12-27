@@ -509,8 +509,7 @@ fun DisciplineContractCard(
                                 )
                             }
                             IconButton(
-                                onClick = { onShareCertificate(done, done.durationDays) },
-                                modifier = Modifier.size(34.dp)
+                                onClick = { onShareCertificate(done, done.durationDays) }
                             ) {
                                 Icon(
                                     Icons.Default.Share,

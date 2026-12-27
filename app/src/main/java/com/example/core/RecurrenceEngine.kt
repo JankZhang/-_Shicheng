@@ -132,7 +132,7 @@ object RecurrenceEngine {
                         val trimmed = token.trim()
                         val m = BYDAY_TOKEN_REGEX.matchEntire(trimmed) ?: return null
                         if (m.groupValues[1].isNotEmpty()) {
-                            val ord = m.groupValues[1].toIntOrNull() ?: return null
+                            val ord = m.groupValues[1].toIntOrNull()?.takeIf { it in -5..5 && it != 0 } ?: return null
                             seenOrdinals.add(ord)
                             if (seenOrdinals.size > 1) return null
                             bySetPos = ord

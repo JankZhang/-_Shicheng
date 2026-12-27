@@ -898,7 +898,6 @@ private fun QuadrantDraggableTaskItem(
             IconButton(
                 onClick = onStartFocus,
                 modifier = Modifier
-                    .size(28.dp)
                     .testTag("quadrant_task_focus_${task.id}")
             ) {
                 Icon(
@@ -911,7 +910,6 @@ private fun QuadrantDraggableTaskItem(
             IconButton(
                 onClick = onReassign,
                 modifier = Modifier
-                    .size(28.dp)
                     .testTag("quadrant_task_swap_${task.id}")
             ) {
                 Icon(
@@ -1033,7 +1031,6 @@ private fun UnassignedDraggableTaskCard(
             IconButton(
                 onClick = onStartFocus,
                 modifier = Modifier
-                    .size(36.dp)
                     .testTag("quadrant_unassigned_focus_${task.id}")
             ) {
                 Icon(

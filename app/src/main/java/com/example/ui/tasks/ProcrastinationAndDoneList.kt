@@ -426,8 +426,7 @@ fun TodayDoneListCard(
                                 }
                                 if (entry.winId != null) {
                                     IconButton(
-                                        onClick = { onDeleteUnplannedWin(entry.winId) },
-                                        modifier = Modifier.size(28.dp)
+                                        onClick = { onDeleteUnplannedWin(entry.winId) }
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Close,

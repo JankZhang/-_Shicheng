@@ -654,10 +654,10 @@ object DisciplinePlusEngine {
         val lastActive = DateYmd.parse(lastActiveDateIso) ?: return null
         val gap = DateTimeUtil.daysBetween(lastActive, today)
         if (gap < 3) return null
-        val todayStart = today.toStartOfDayMillis()
+        val nowMs = System.currentTimeMillis()
         val overdueCount = tasks.count {
             !it.isNote && it.status == com.example.data.local.TaskStatus.TODO &&
-                it.dueAt != null && it.dueAt < todayStart
+                TaskScheduleEngine.isTaskOverdue(it, today, nowMs)
         }
         return WelcomeBackStatus(inactiveDays = gap, overdueTaskCount = overdueCount)
     }
@@ -738,7 +738,7 @@ object DisciplinePlusEngine {
 
         val focusSecsByDate = HashMap<String, Int>()
         focusSessions.forEach { s ->
-            if (!s.completed || s.effectiveSeconds < 60 || s.finishedAt !in windowStartMs..windowEndMs) return@forEach
+            if (!s.completed || s.effectiveSeconds < FocusGoalFilter.EFFECTIVE_FOCUS_MIN_SECONDS || s.finishedAt !in windowStartMs..windowEndMs) return@forEach
             val iso = DateTimeUtil.fromMillis(s.finishedAt).toIsoString()
             if (iso in candidateDates) {
                 focusSecsByDate[iso] = (focusSecsByDate[iso] ?: 0) + s.effectiveSeconds

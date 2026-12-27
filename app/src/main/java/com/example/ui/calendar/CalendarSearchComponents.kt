@@ -526,7 +526,6 @@ fun CalendarSearchBar(
                         focusManager.clearFocus()
                     },
                     modifier = Modifier
-                        .size(40.dp)
                         .testTag("calendar_search_clear")
                 ) {
                     Icon(
@@ -767,7 +766,7 @@ fun CalendarSearchResultsPane(
 
                             is CalendarSearchResultItem.TaskItem -> {
                                 val isDone = item.task.status == TaskStatus.DONE
-                                val accent = when (item.task.priority) {
+                                val accent = when (item.task.effectivePriority()) {
                                     TaskPriority.HIGH -> MaterialTheme.colorScheme.error
                                     TaskPriority.MEDIUM -> MaterialTheme.colorScheme.tertiary
                                     TaskPriority.LOW -> MaterialTheme.colorScheme.secondary

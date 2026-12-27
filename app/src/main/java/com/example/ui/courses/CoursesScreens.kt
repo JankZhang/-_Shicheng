@@ -305,7 +305,7 @@ fun CoursesScreen(
                             IconButton(
                                 enabled = viewedWeek > 1,
                                 onClick = { viewedWeek-- },
-                                modifier = Modifier.size(34.dp).testTag("courses_prev_week_btn")
+                                modifier = Modifier.testTag("courses_prev_week_btn")
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "上一周")
                             }
@@ -318,7 +318,7 @@ fun CoursesScreen(
                             IconButton(
                                 enabled = viewedWeek < 30,
                                 onClick = { viewedWeek++ },
-                                modifier = Modifier.size(34.dp).testTag("courses_next_week_btn")
+                                modifier = Modifier.testTag("courses_next_week_btn")
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "下一周")
                             }
@@ -1486,75 +1486,85 @@ fun CourseEditorScreen(
     }
     val hasUnsavedChanges = loaded && initialFingerprint != null && currentFingerprint != initialFingerprint
     var showDiscardDialog by remember { mutableStateOf(false) }
+    var isSaving by remember { mutableStateOf(false) }
 
     fun persistCourse(cand: CourseEntity, continueAddSlot: Boolean) {
+        if (isSaving) return
+        isSaving = true
         scope.launch {
-            val siblings = linkedSiblings
-            val activeTargetKey = linkedGroupKey?.takeIf { !explicitlyUnlinked && it.isNotBlank() }
-            val savedId = if (activeTargetKey != null && siblings.isNotEmpty()) {
-                val teacherChanged = activeCourseId == null || originalTeacher.trim() != cand.teacher.trim()
-                val reminderChanged = activeCourseId == null || originalReminderMinutes != cand.reminderMinutes
-                vm.repo.saveCourseAndSyncSiblings(
-                    course = cand,
-                    targetGroupKey = activeTargetKey,
-                    syncName = false,
-                    syncTeacher = syncSharedFields && teacherChanged && cand.teacher.isNotBlank(),
-                    syncColor = false,
-                    syncReminder = syncSharedFields && reminderChanged
-                )
-            } else {
-                // If user explicitly unlinked a course whose name still matches another legacy course,
-                // give it its own unique groupKey so it stays cleanly separated.
-                val hasSameNameOther = explicitlyUnlinked && allCourses.any {
-                    !it.isTrashed && it.id != cand.id &&
-                        CourseScheduleEngine.normalizeCourseName(it.name) == CourseScheduleEngine.normalizeCourseName(cand.name)
-                }
-                val finalCand = if (explicitlyUnlinked) {
-                    cand.copy(groupKey = if (hasSameNameOther) CourseScheduleEngine.generateGroupKey() else "")
+            try {
+                val siblings = linkedSiblings
+                val activeTargetKey = linkedGroupKey?.takeIf { !explicitlyUnlinked && it.isNotBlank() }
+                val savedId = if (activeTargetKey != null && siblings.isNotEmpty()) {
+                    val teacherChanged = activeCourseId == null || originalTeacher.trim() != cand.teacher.trim()
+                    val reminderChanged = activeCourseId == null || originalReminderMinutes != cand.reminderMinutes
+                    vm.repo.saveCourseAndSyncSiblings(
+                        course = cand,
+                        targetGroupKey = activeTargetKey,
+                        syncName = false,
+                        syncTeacher = syncSharedFields && teacherChanged && cand.teacher.isNotBlank(),
+                        syncColor = false,
+                        syncReminder = syncSharedFields && reminderChanged
+                    )
                 } else {
-                    cand
+                    // If user explicitly unlinked a course whose name still matches another legacy course,
+                    // give it its own unique groupKey so it stays cleanly separated.
+                    val hasSameNameOther = explicitlyUnlinked && allCourses.any {
+                        !it.isTrashed && it.id != cand.id &&
+                            CourseScheduleEngine.normalizeCourseName(it.name) == CourseScheduleEngine.normalizeCourseName(cand.name)
+                    }
+                    val finalCand = if (explicitlyUnlinked) {
+                        cand.copy(groupKey = if (hasSameNameOther) CourseScheduleEngine.generateGroupKey() else "")
+                    } else {
+                        cand
+                    }
+                    vm.repo.saveCourse(finalCand)
                 }
-                vm.repo.saveCourse(finalCand)
-            }
 
-            if (continueAddSlot) {
-                val savedCourse = vm.repo.getCourseById(savedId)
-                val nextGroupKey = savedCourse?.let { CourseScheduleEngine.effectiveGroupKey(it) }
-                    ?: activeTargetKey
-                    ?: CourseScheduleEngine.effectiveGroupKey(cand)
-                val nextDistinctColor = CourseScheduleEngine.pickDistinctCourseColor(
-                    existingCourses = allCourses + (savedCourse ?: cand),
-                    palette = PresetCourseColors,
-                    extraExcludedColors = setOf(cand.colorArgb)
-                )
-                activeCourseId = null
-                activeTemplateId = null
-                originalName = cand.name
-                originalTeacher = cand.teacher
-                originalColorArgb = nextDistinctColor
-                originalReminderMinutes = cand.reminderMinutes
-                originalGroupKey = savedCourse?.groupKey.orEmpty()
-                linkedGroupKey = nextGroupKey
-                explicitlyUnlinked = false
-                colorArgb = nextDistinctColor
-                userPickedColor = false
-                lastAutoLinkedName = cand.name
-                dayOfWeek = (cand.dayOfWeek % 7) + 1
-                initialFingerprint = null
-                fingerprintEpoch++
-                vm.showMessage("已保存该时段，请继续设置下一关联时段（可修改为不同课程名）")
-            } else {
-                vm.showMessage(
-                    if (activeTargetKey != null && siblings.isNotEmpty()) {
-                        if (syncSharedFields) "课程已保存并关联同期课程" else "课程已保存并加入关联组"
-                    } else "课程已保存"
-                )
-                onBack()
+                if (continueAddSlot) {
+                    val savedCourse = vm.repo.getCourseById(savedId)
+                    val nextGroupKey = savedCourse?.let { CourseScheduleEngine.effectiveGroupKey(it) }
+                        ?: activeTargetKey
+                        ?: CourseScheduleEngine.effectiveGroupKey(cand)
+                    val nextDistinctColor = CourseScheduleEngine.pickDistinctCourseColor(
+                        existingCourses = allCourses + (savedCourse ?: cand),
+                        palette = PresetCourseColors,
+                        extraExcludedColors = setOf(cand.colorArgb)
+                    )
+                    activeCourseId = null
+                    activeTemplateId = null
+                    originalName = cand.name
+                    originalTeacher = cand.teacher
+                    originalColorArgb = nextDistinctColor
+                    originalReminderMinutes = cand.reminderMinutes
+                    originalGroupKey = savedCourse?.groupKey.orEmpty()
+                    linkedGroupKey = nextGroupKey
+                    explicitlyUnlinked = false
+                    colorArgb = nextDistinctColor
+                    userPickedColor = false
+                    lastAutoLinkedName = cand.name
+                    dayOfWeek = (cand.dayOfWeek % 7) + 1
+                    initialFingerprint = null
+                    fingerprintEpoch++
+                    isSaving = false
+                    vm.showMessage("已保存该时段，请继续设置下一关联时段（可修改为不同课程名）")
+                } else {
+                    vm.showMessage(
+                        if (activeTargetKey != null && siblings.isNotEmpty()) {
+                            if (syncSharedFields) "课程已保存并关联同期课程" else "课程已保存并加入关联组"
+                        } else "课程已保存"
+                    )
+                    onBack()
+                }
+            } catch (t: Throwable) {
+                isSaving = false
+                vm.showMessage("保存失败：${t.message ?: "请重试"}")
             }
         }
     }
 
     fun attemptSave(continueAddSlot: Boolean) {
+        if (isSaving) return
         if (name.trim().isEmpty()) {
             vm.showMessage("请输入课程名称")
             return
@@ -1612,6 +1622,7 @@ fun CourseEditorScreen(
                         }
                     }
                     Button(
+                        enabled = !isSaving,
                         onClick = { attemptSave(continueAddSlot = false) },
                         modifier = Modifier.testTag("course_save_button")
                     ) { Text("保存") }

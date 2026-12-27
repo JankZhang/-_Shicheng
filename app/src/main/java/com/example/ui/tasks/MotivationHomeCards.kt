@@ -862,8 +862,7 @@ fun TodayMitFocusCard(
                     }
                     if (totalCount > 0) {
                         IconButton(
-                            onClick = { expanded = !expanded },
-                            modifier = Modifier.size(28.dp)
+                            onClick = { expanded = !expanded }
                         ) {
                             Icon(
                                 imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,

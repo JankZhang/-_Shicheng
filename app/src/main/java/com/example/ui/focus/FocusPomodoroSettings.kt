@@ -547,7 +547,6 @@ fun FocusDurationStepperCard(
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(34.dp)
                         .testTag(minusTestTag)
                 ) {
                     Icon(
@@ -562,7 +561,6 @@ fun FocusDurationStepperCard(
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(34.dp)
                         .testTag(plusTestTag)
                 ) {
                     Icon(
