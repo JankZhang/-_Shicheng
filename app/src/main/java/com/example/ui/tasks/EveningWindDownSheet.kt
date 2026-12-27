@@ -421,8 +421,9 @@ fun EveningWindDownSheet(
                             mitTotal = summary.mitTotalCount,
                             rating = rating,
                             reflectionNote = note,
-                            seal = equippedSeal
-                        ).onFailure { onShareResultMessage(it.message ?: "生成战报图失败") }
+                            seal = equippedSeal,
+                            onFailure = { onShareResultMessage(it.message ?: "生成战报图失败") }
+                        )
                     },
                     modifier = Modifier
                         .weight(1f)

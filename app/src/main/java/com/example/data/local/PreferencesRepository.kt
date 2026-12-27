@@ -1706,6 +1706,158 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun removeTaskFromPrerequisites(nodeId: Long) = removeNodesFromPrerequisites(listOf(nodeId))
 
+    /**
+     * Restores previously snapshotted prerequisite edges `(dependentNodeId to prerequisiteNodeId)`
+     * after undoing a permanent task deletion.
+     */
+    suspend fun restorePrerequisiteEdges(edges: Collection<Pair<Long, Long>>) = ds.edit { p ->
+        if (edges.isEmpty()) return@edit
+        val currentMap = com.example.core.TaskDependencyEngine
+            .parsePrerequisites(p[Keys.TASK_PREREQUISITES_JSON])
+            .mapValues { it.value.toMutableList() }
+            .toMutableMap()
+        var changed = false
+        edges.forEach { (depId, prereqId) ->
+            if (com.example.core.TaskDependencyEngine.isValidNodeId(depId) &&
+                com.example.core.TaskDependencyEngine.isValidNodeId(prereqId) &&
+                depId != prereqId
+            ) {
+                val list = currentMap.getOrPut(depId) { mutableListOf() }
+                if (prereqId !in list) {
+                    list.add(prereqId)
+                    changed = true
+                }
+            }
+        }
+        if (changed) {
+            p[Keys.TASK_PREREQUISITES_JSON] = com.example.core.TaskDependencyEngine.serializePrerequisites(currentMap)
+        }
+    }
+
+    /**
+     * Atomically cleans up all task-scoped DataStore preferences when tasks are physically deleted:
+     * prerequisites, WOOP plans, estimated pomodoros, postpone counts, focus goal exclusions,
+     * expanded subtask state, and stale Next-Morning Domino references.
+     */
+    suspend fun pruneDeletedTaskPreferences(
+        taskIds: Collection<Long>,
+        subtaskNodeIds: Collection<Long> = emptyList()
+    ) = ds.edit { p ->
+        val taskIdSet = taskIds.filter { it > 0L }.toSet()
+        val allNodeIds = buildSet {
+            addAll(taskIdSet)
+            subtaskNodeIds.forEach { if (com.example.core.TaskDependencyEngine.isValidNodeId(it)) add(it) }
+        }
+        if (allNodeIds.isEmpty()) return@edit
+
+        // 1. Prerequisites map
+        val currentPrereq = com.example.core.TaskDependencyEngine.parsePrerequisites(p[Keys.TASK_PREREQUISITES_JSON])
+        if (currentPrereq.isNotEmpty()) {
+            var prereqChanged = false
+            val nextPrereq = LinkedHashMap<Long, List<Long>>()
+            currentPrereq.forEach { (nid, prereqs) ->
+                if (nid in allNodeIds) {
+                    prereqChanged = true
+                } else {
+                    val filtered = prereqs.filter { it !in allNodeIds }
+                    if (filtered.size != prereqs.size) prereqChanged = true
+                    if (filtered.isNotEmpty()) nextPrereq[nid] = filtered
+                }
+            }
+            if (prereqChanged) {
+                p[Keys.TASK_PREREQUISITES_JSON] = com.example.core.TaskDependencyEngine.serializePrerequisites(nextPrereq)
+            }
+        }
+
+        // 2. Task-keyed JSON maps (WOOP plans, estimated pomodoros, postpone counts)
+        if (taskIdSet.isNotEmpty()) {
+            val taskIdStrs = taskIdSet.mapTo(HashSet(taskIdSet.size)) { it.toString() }
+            listOf(
+                Keys.TASK_WOOP_PLANS_JSON,
+                Keys.TASK_ESTIMATED_POMODOROS_JSON,
+                Keys.TASK_POSTPONE_COUNTS_JSON
+            ).forEach { key ->
+                val raw = p[key]
+                if (!raw.isNullOrBlank() && raw != "{}") {
+                    val obj = runCatching { org.json.JSONObject(raw) }.getOrNull()
+                    if (obj != null) {
+                        var removedAny = false
+                        taskIdStrs.forEach { k ->
+                            if (obj.has(k)) {
+                                obj.remove(k)
+                                removedAny = true
+                            }
+                        }
+                        if (removedAny) {
+                            p[key] = obj.toString()
+                        }
+                    }
+                }
+            }
+
+            // 3. Expanded subtask task IDs CSV
+            val rawExpanded = p[Keys.EXPANDED_SUBTASK_TASK_IDS_CSV]
+            if (!rawExpanded.isNullOrBlank()) {
+                val kept = rawExpanded.split(",")
+                    .mapNotNull { it.trim().toLongOrNull() }
+                    .filter { it !in taskIdSet }
+                val nextCsv = kept.joinToString(",")
+                if (nextCsv != rawExpanded) {
+                    p[Keys.EXPANDED_SUBTASK_TASK_IDS_CSV] = nextCsv
+                }
+            }
+
+            // 4. Stale Next-Morning Domino task link
+            val dominoTaskId = p[Keys.NEXT_MORNING_DOMINO_TASK_ID] ?: 0L
+            if (dominoTaskId in taskIdSet) {
+                p[Keys.NEXT_MORNING_DOMINO_DATE_ISO] = ""
+                p[Keys.NEXT_MORNING_DOMINO_TASK_ID] = 0L
+                p[Keys.NEXT_MORNING_DOMINO_TITLE] = ""
+                p[Keys.NEXT_MORNING_DOMINO_FIRST_STEP] = ""
+            }
+        }
+
+        // 5. Focus goal excluded task/subtask IDs
+        val excludedSet = p[Keys.FOCUS_GOAL_EXCLUDED_TASK_IDS]
+        if (!excludedSet.isNullOrEmpty()) {
+            val allNodeStrs = allNodeIds.mapTo(HashSet(allNodeIds.size)) { it.toString() }
+            val keptExcluded = excludedSet.filterNotTo(LinkedHashSet()) { it in allNodeStrs }
+            if (keptExcluded.size != excludedSet.size) {
+                p[Keys.FOCUS_GOAL_EXCLUDED_TASK_IDS] = keptExcluded
+            }
+        }
+    }
+
+    /**
+     * Atomically cleans up habit-scoped DataStore preferences when habits are physically deleted:
+     * habit routine group assignments and cue/fallback metadata.
+     */
+    suspend fun pruneDeletedHabitPreferences(habitIds: Collection<Long>) = ds.edit { p ->
+        val idStrs = habitIds.filter { it > 0L }.mapTo(HashSet()) { it.toString() }
+        if (idStrs.isEmpty()) return@edit
+        listOf(
+            Keys.HABIT_ROUTINE_GROUPS_JSON,
+            Keys.HABIT_CUE_FALLBACK_JSON
+        ).forEach { key ->
+            val raw = p[key]
+            if (!raw.isNullOrBlank() && raw != "{}") {
+                val obj = runCatching { org.json.JSONObject(raw) }.getOrNull()
+                if (obj != null) {
+                    var removedAny = false
+                    idStrs.forEach { k ->
+                        if (obj.has(k)) {
+                            obj.remove(k)
+                            removedAny = true
+                        }
+                    }
+                    if (removedAny) {
+                        p[key] = obj.toString()
+                    }
+                }
+            }
+        }
+    }
+
     suspend fun setFocusBreathPreludeEnabled(enabled: Boolean) = ds.edit { p ->
         p[Keys.FOCUS_BREATH_PRELUDE_ENABLED] = enabled
     }

@@ -352,8 +352,12 @@ object MomentumProEngine {
 
         val mitSet = mitIdsToday.toHashSet()
         val movable = todayTodos
-            .filter { it.id !in mitSet && it.priority != TaskPriority.HIGH && it.quadrant != TaskQuadrant.URGENT_IMPORTANT }
-            .sortedWith(compareBy<TaskEntity> { it.priority }.thenByDescending { estimatedPomos[it.id] ?: 1 })
+            .filter {
+                it.id !in mitSet &&
+                    it.effectivePriority() != TaskPriority.HIGH &&
+                    it.effectiveQuadrant() != TaskQuadrant.URGENT_IMPORTANT
+            }
+            .sortedWith(compareBy<TaskEntity> { it.effectivePriority() }.thenByDescending { estimatedPomos[it.id] ?: 1 })
             .take(((todayTodos.size - 3).coerceAtLeast(1)).coerceAtMost(4))
             .map { it.id }
 

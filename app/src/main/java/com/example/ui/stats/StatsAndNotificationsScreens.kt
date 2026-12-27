@@ -599,8 +599,9 @@ fun StatsScreen(
                                 completedTasks = ov.completedTasks,
                                 weekCompleted = ov.weekCompletedTasks,
                                 weekPomodoros = ov.focusWeekPomodoros,
-                                badges = ov.badges
-                            ).onFailure { vm.showMessage("分享失败：${it.message}") }
+                                badges = ov.badges,
+                                onFailure = { vm.showMessage("分享失败：${it.message}") }
+                            )
                         },
                         modifier = Modifier.testTag("stats_share_button")
                     ) {
@@ -1007,8 +1008,9 @@ fun StatsScreen(
                                         onShareClick = {
                                             ShareCardRenderer.shareWeeklyReviewCard(
                                                 context = context,
-                                                letter = wl
-                                            ).onFailure { vm.showMessage("分享失败：${it.message}") }
+                                                letter = wl,
+                                                onFailure = { vm.showMessage("分享失败：${it.message}") }
+                                            )
                                         }
                                     )
                                     GoldenHoursProfileCard(profile = gp)
@@ -1085,8 +1087,9 @@ fun StatsScreen(
                                             ShareCardRenderer.shareMonthlyJournalCard(
                                                 context = context,
                                                 summary = mj,
-                                                seal = equippedSeal
-                                            ).onFailure { vm.showMessage("分享失败：${it.message}") }
+                                                seal = equippedSeal,
+                                                onFailure = { vm.showMessage("分享失败：${it.message}") }
+                                            )
                                         },
                                         equippedSeal = equippedSeal
                                     )
@@ -1368,8 +1371,9 @@ fun StatsScreen(
                                         ShareCardRenderer.shareDisciplineContractCard(
                                             context = context,
                                             contract = contract,
-                                            litDaysCount = litDays
-                                        ).onFailure { vm.showMessage("分享失败：${it.message}") }
+                                            litDaysCount = litDays,
+                                            onFailure = { vm.showMessage("分享失败：${it.message}") }
+                                        )
                                     }
                                 )
                                 TimeCalibrationCard(stats = calibStats)

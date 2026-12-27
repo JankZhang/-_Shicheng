@@ -345,22 +345,17 @@ internal object WidgetListQueries {
             }
         }
 
-        // 2. Tasks scheduled on target date
-        (snapshot?.getTasks() ?: app.container.db.taskDao().getAllTasksOnce())
+        // 2. Tasks scheduled on target date (aligned with cross-day visibility + tomorrow recurring preview)
+        val allTasks = snapshot?.getTasks() ?: app.container.db.taskDao().getAllTasksOnce()
+        val shownTaskIds = HashSet<Long>()
+        allTasks
             .filter { t ->
                 if (t.isNote) return@filter false
-                if (isToday) {
-                    TaskScheduleEngine.isVisibleOnDate(t, today, today)
-                } else {
-                    val dueAt = t.dueAt ?: return@filter false
-                    DateTimeUtil.fromMillis(dueAt) == targetDate &&
-                        t.status != TaskStatus.TRASHED &&
-                        t.status != TaskStatus.ARCHIVED &&
-                        t.status != TaskStatus.PURGED_HIDDEN
-                }
+                TaskScheduleEngine.isVisibleOnDate(t, targetDate, today)
             }
             .forEach { t ->
-                val due = t.dueAt!!
+                val due = t.dueAt ?: return@forEach
+                shownTaskIds.add(t.id)
                 val dueDate = DateTimeUtil.fromMillis(due)
                 val dueHm = DateTimeUtil.timeFromMillis(due)
                 val meta = when {
@@ -375,7 +370,7 @@ internal object WidgetListQueries {
                     else -> 100 + dueHm.hour * 60 + dueHm.minute
                 }
                 val isDone = t.status == TaskStatus.DONE
-                val prioColor = if (isDone) palette.mutedText else WidgetThemeResolver.priorityColor(t.priority, palette.isDark, palette.secondaryText)
+                val prioColor = if (isDone) palette.mutedText else WidgetThemeResolver.priorityColor(t.effectivePriority(), palette.isDark, palette.secondaryText)
                 entries.add(
                     sortKey to WidgetListRowModel(
                         stableId = 2_000_000L + t.id,
@@ -390,6 +385,50 @@ internal object WidgetListQueries {
                     )
                 )
             }
+
+        if (!isToday) {
+            allTasks
+                .filter { t ->
+                    !t.isNote &&
+                        t.status == TaskStatus.TODO &&
+                        t.id !in shownTaskIds &&
+                        !t.recurrenceRule.isNullOrBlank() &&
+                        t.dueAt != null
+                }
+                .forEach { t ->
+                    val due = t.dueAt ?: return@forEach
+                    val dueDate = DateTimeUtil.fromMillis(due)
+                    if (dueDate >= targetDate) return@forEach
+                    val anchorDate = t.recurrenceAnchorDate?.let { DateYmd.parse(it) } ?: dueDate
+                    val hitsTomorrow = RecurrenceEngine.expand(
+                        anchorDate = anchorDate,
+                        rawRule = t.recurrenceRule,
+                        exceptionDates = emptySet(),
+                        windowStart = targetDate,
+                        windowEnd = targetDate,
+                        maxResults = 1
+                    ).isNotEmpty()
+                    if (!hitsTomorrow) return@forEach
+                    val dueHm = DateTimeUtil.timeFromMillis(due)
+                    val meta = if (t.isAllDay) "循环·全天" else "循环·${dueHm.toHmString()}"
+                    val sortKey = if (t.isAllDay) 12 else 100 + dueHm.hour * 60 + dueHm.minute
+                    val prioColor = WidgetThemeResolver.priorityColor(t.effectivePriority(), palette.isDark, palette.secondaryText)
+                    val openTask = openRouteFillIn(DeepLinkRouter.ROUTE_TASK_EDITOR, t.id)
+                    entries.add(
+                        sortKey to WidgetListRowModel(
+                            stableId = 2_500_000L + t.id,
+                            actionGlyph = "↻",
+                            actionColor = prioColor,
+                            actionIntent = openTask,
+                            bodyText = t.title.ifBlank { "(无标题)" },
+                            bodyColor = palette.primaryText,
+                            bodyIntent = openTask,
+                            metaText = meta,
+                            metaColor = palette.secondaryText
+                        )
+                    )
+                }
+        }
 
         // 3. Overlaid Courses when calendarShowCourses is enabled
         if (pref.calendarShowCourses) {

@@ -3,6 +3,7 @@ package com.example.system
 import android.content.Context
 import android.content.Intent
 import android.graphics.*
+import android.widget.Toast
 import androidx.core.content.FileProvider
 import com.example.core.BadgeItem
 import com.example.core.DateTimeUtil
@@ -11,11 +12,18 @@ import com.example.data.local.TaskEntity
 import com.example.data.local.TaskPriority
 import com.example.data.local.TaskQuadrant
 import com.example.data.local.TaskStatus
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Generates crisp high-DPI share card PNGs and launches Android share sheet via FileProvider.
+ * Generates crisp high-DPI share card PNGs asynchronously off the main thread and launches
+ * Android share sheet via FileProvider.
  * Fixes B-13 (note rows display only 📝, never ☐ 📝) and enforces safe max-height cap to prevent OOM.
  */
 object ShareCardRenderer {
@@ -24,6 +32,9 @@ object ShareCardRenderer {
     private const val MAX_LIST_ROWS = 48
     private const val MAX_CACHED_SHARE_FILES = 8
     private const val SHARE_FILE_TTL_MS = 24L * 60L * 60L * 1000L
+
+    private val shareScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val isRendering = AtomicBoolean(false)
 
     private val typefaceLock = Any()
     @Volatile
@@ -56,6 +67,22 @@ object ShareCardRenderer {
         return cachedKaitiBase to cachedKaitiBold
     }
 
+    private fun ellipsizeToWidth(text: String, paint: Paint, maxWidthPx: Float): String {
+        if (text.isEmpty() || maxWidthPx <= 0f) return ""
+        val sanitized = text.replace('\n', ' ').replace('\r', ' ')
+        if (paint.measureText(sanitized) <= maxWidthPx) return sanitized
+        val ellipsis = "…"
+        val avail = (maxWidthPx - paint.measureText(ellipsis)).coerceAtLeast(0f)
+        val count = paint.breakText(sanitized, true, avail, null)
+        if (count <= 0) return ellipsis
+        val safeCount = if (count < sanitized.length && Character.isHighSurrogate(sanitized[count - 1])) {
+            (count - 1).coerceAtLeast(0)
+        } else {
+            count
+        }
+        return sanitized.substring(0, safeCount).trimEnd() + ellipsis
+    }
+
     private fun pruneOldShareFiles(shareDir: File, nowMs: Long) {
         val files = shareDir.listFiles { f -> f.isFile && f.name.endsWith(".png", ignoreCase = true) } ?: return
         if (files.isEmpty()) return
@@ -81,8 +108,9 @@ object ShareCardRenderer {
         task: TaskEntity,
         listName: String,
         subtaskDone: Int,
-        subtaskTotal: Int
-    ): Result<Unit> {
+        subtaskTotal: Int,
+        onFailure: ((Throwable) -> Unit)? = null
+    ) {
         val lines = mutableListOf<String>()
         task.dueAt?.let { lines.add("截止：${DateTimeUtil.formatTaskDue(it, task.isAllDay)}") }
         val effQ = task.effectiveQuadrant()
@@ -92,23 +120,25 @@ object ShareCardRenderer {
         lines.add("清单：$listName")
         if (task.tagsCsv.isNotBlank()) lines.add("标签：${task.tagsCsv}")
         if (subtaskTotal > 0) lines.add("子任务：$subtaskDone / $subtaskTotal")
-        if (task.content.isNotBlank()) lines.add("备注：${task.content.take(220)}")
+        if (task.content.isNotBlank()) lines.add("备注：${task.content.trim()}")
 
-        return renderAndShare(
+        renderAndShareAsync(
             context = context,
             chooserTitle = "分享任务",
             header = if (task.isNote) "📝 ${task.title.ifBlank { "(无标题)" }}" else task.title.ifBlank { "(无标题)" },
             subtitle = if (task.status == TaskStatus.DONE) "已完成" else "进行中",
             rows = lines,
-            filePrefix = "task"
+            filePrefix = "task",
+            onFailure = onFailure
         )
     }
 
     fun shareListCard(
         context: Context,
         listTitle: String,
-        tasks: List<TaskEntity>
-    ): Result<Unit> {
+        tasks: List<TaskEntity>,
+        onFailure: ((Throwable) -> Unit)? = null
+    ) {
         val visible = tasks.take(MAX_LIST_ROWS)
         val rows = visible.map { t ->
             // Fixes B-13: Notes show 📝 only; tasks show ☑ or ☐
@@ -124,13 +154,14 @@ object ShareCardRenderer {
             rows.add("…… 还有 ${tasks.size - MAX_LIST_ROWS} 项未展开")
         }
         if (rows.isEmpty()) rows.add("暂无条目")
-        return renderAndShare(
+        renderAndShareAsync(
             context = context,
             chooserTitle = "分享清单",
             header = listTitle,
             subtitle = "共 ${tasks.size} 项",
             rows = rows,
-            filePrefix = "list"
+            filePrefix = "list",
+            onFailure = onFailure
         )
     }
 
@@ -138,8 +169,9 @@ object ShareCardRenderer {
         context: Context,
         startDate: DateYmd,
         endDate: DateYmd,
-        items: List<Pair<String, String>> // (timeLabel, title)
-    ): Result<Unit> {
+        items: List<Pair<String, String>>, // (timeLabel, title)
+        onFailure: ((Throwable) -> Unit)? = null
+    ) {
         val header = if (startDate == endDate) {
             "${startDate.month}月${startDate.day}日日程"
         } else {
@@ -148,7 +180,7 @@ object ShareCardRenderer {
         val subtitle = if (items.isEmpty()) "无日程" else "共 ${items.size} 条"
         val rows = items.take(MAX_LIST_ROWS).map { (time, title) -> "☐ $time  ${title.ifBlank { "(无标题)" }}" }.toMutableList()
         if (items.size > MAX_LIST_ROWS) rows.add("…… 还有 ${items.size - MAX_LIST_ROWS} 条")
-        return renderAndShare(context, "分享日程", header, subtitle, rows, "calendar")
+        renderAndShareAsync(context, "分享日程", header, subtitle, rows, "calendar", onFailure = onFailure)
     }
 
     fun shareHabitCard(
@@ -157,16 +189,18 @@ object ShareCardRenderer {
         streak: Int,
         longest: Int,
         total: Int,
-        last14States: List<Pair<String, String>>
-    ): Result<Unit> {
+        last14States: List<Pair<String, String>>,
+        onFailure: ((Throwable) -> Unit)? = null
+    ) {
         val rows = last14States.map { (d, st) -> "$d   $st" }
-        return renderAndShare(
+        renderAndShareAsync(
             context = context,
             chooserTitle = "分享习惯打卡",
             header = habitName,
             subtitle = "连续 $streak 天 · 最长 $longest 天 · 累计 $total 次",
             rows = rows,
-            filePrefix = "habit"
+            filePrefix = "habit",
+            onFailure = onFailure
         )
     }
 
@@ -182,8 +216,9 @@ object ShareCardRenderer {
         mitTotal: Int,
         rating: Int,
         reflectionNote: String,
-        seal: com.example.core.CommemorativeSeal? = null
-    ): Result<Unit> {
+        seal: com.example.core.CommemorativeSeal? = null,
+        onFailure: ((Throwable) -> Unit)? = null
+    ) {
         val stars = "★".repeat(rating.coerceIn(1, 5)) + "☆".repeat((5 - rating.coerceIn(1, 5)).coerceAtLeast(0))
         val rows = mutableListOf<String>().apply {
             add("🔥 连续自律：第 $streakDays 天")
@@ -196,21 +231,23 @@ object ShareCardRenderer {
                 add("💬 今日一记：${reflectionNote.trim()}")
             }
         }
-        return renderAndShare(
+        renderAndShareAsync(
             context = context,
             chooserTitle = "分享今日自律战报",
             header = "拾程 · 今日自律战报",
             subtitle = dateLabel,
             rows = rows,
             filePrefix = "winddown",
-            seal = seal
+            seal = seal,
+            onFailure = onFailure
         )
     }
 
     fun shareWeeklyReviewCard(
         context: Context,
-        letter: com.example.core.WeeklyReviewLetter
-    ): Result<Unit> {
+        letter: com.example.core.WeeklyReviewLetter,
+        onFailure: ((Throwable) -> Unit)? = null
+    ) {
         val deltaText = when {
             letter.focusDeltaPercent != null && letter.focusDeltaPercent > 0 -> " (较上周 +${letter.focusDeltaPercent}%)"
             letter.focusDeltaPercent != null && letter.focusDeltaPercent < 0 -> " (较上周 ${letter.focusDeltaPercent}%)"
@@ -226,13 +263,14 @@ object ShareCardRenderer {
             letter.goldenWindowLabel?.let { add("🌟 个人黄金时段：$it") }
             add("💡 ${letter.nextWeekTip}")
         }
-        return renderAndShare(
+        renderAndShareAsync(
             context = context,
             chooserTitle = "分享每周自律复盘信",
             header = "拾程 · 每周复盘信",
             subtitle = letter.weekRangeLabel,
             rows = rows,
-            filePrefix = "weekly_review"
+            filePrefix = "weekly_review",
+            onFailure = onFailure
         )
     }
 
@@ -242,8 +280,9 @@ object ShareCardRenderer {
         completedTasks: Int,
         weekCompleted: Int,
         weekPomodoros: Int,
-        badges: List<BadgeItem>
-    ): Result<Unit> {
+        badges: List<BadgeItem>,
+        onFailure: ((Throwable) -> Unit)? = null
+    ) {
         val line1 = if (completionRatePercent != null) "总完成率 $completionRatePercent% · 累计完成 $completedTasks 件"
         else "累计完成 $completedTasks 件"
         val line2 = "本周完成 $weekCompleted 件 · 番茄 $weekPomodoros 个"
@@ -252,21 +291,23 @@ object ShareCardRenderer {
             val icon = if (b.isUnlocked) "☑" else "☐"
             rows.add("$icon ${b.title} · ${b.subtitle}")
         }
-        return renderAndShare(
+        renderAndShareAsync(
             context = context,
             chooserTitle = "分享成就",
             header = "拾程 · 我的成就",
             subtitle = line1,
             rows = rows,
-            filePrefix = "achievements"
+            filePrefix = "achievements",
+            onFailure = onFailure
         )
     }
 
     fun shareDisciplineContractCard(
         context: Context,
         contract: com.example.core.DisciplineContract,
-        litDaysCount: Int
-    ): Result<Unit> {
+        litDaysCount: Int,
+        onFailure: ((Throwable) -> Unit)? = null
+    ) {
         val rows = mutableListOf<String>().apply {
             add("📜 契约主题：${contract.title}")
             add("🗓️ 周期：${contract.durationDays} 天（自 ${contract.startDateIso} 起）")
@@ -275,21 +316,23 @@ object ShareCardRenderer {
             if (contract.rewardText.isNotBlank()) add("🎁 履约奖励：${contract.rewardText}")
             add("🏅 每一天微小的兑现，都在重塑更稳的自己。")
         }
-        return renderAndShare(
+        renderAndShareAsync(
             context = context,
             chooserTitle = "分享自律契约证书",
             header = "拾程 · 自律契约纪念书",
             subtitle = "${contract.durationDays} 天契约履约见证",
             rows = rows,
-            filePrefix = "contract"
+            filePrefix = "contract",
+            onFailure = onFailure
         )
     }
 
     fun shareMonthlyJournalCard(
         context: Context,
         summary: com.example.core.MonthlyJournalSummary,
-        seal: com.example.core.CommemorativeSeal? = null
-    ): Result<Unit> {
+        seal: com.example.core.CommemorativeSeal? = null,
+        onFailure: ((Throwable) -> Unit)? = null
+    ) {
         val focusHours = String.format("%.1f", summary.totalFocusMinutes / 60.0)
         val rows = mutableListOf<String>().apply {
             add("✨ ${summary.equivalentMilestoneText}")
@@ -302,121 +345,162 @@ object ShareCardRenderer {
             if (summary.bestDayIso != null && summary.bestDayFocusMins > 0) {
                 add("🏆 最佳专注日：${summary.bestDayIso}（${summary.bestDayFocusMins} 分钟）")
             }
-            summary.reflectionHighlight?.let { add("💭 月度摘录：${it.take(30)}") }
+            summary.reflectionHighlight?.let { add("💭 月度摘录：${it.trim()}") }
         }
-        return renderAndShare(
+        renderAndShareAsync(
             context = context,
             chooserTitle = "分享月度拾光手账",
             header = "拾程 · ${summary.year}年${summary.month}月手账",
             subtitle = "把每一寸用心过的光阴，装订成册",
             rows = rows,
             filePrefix = "monthly_journal",
-            seal = seal
+            seal = seal,
+            onFailure = onFailure
         )
     }
 
-    private fun renderAndShare(
+    private fun renderAndShareAsync(
         context: Context,
         chooserTitle: String,
         header: String,
         subtitle: String,
         rows: List<String>,
         filePrefix: String,
-        seal: com.example.core.CommemorativeSeal? = null
-    ): Result<Unit> {
-        return try {
-            val rowHeight = 62f
-            val totalHeight = (360f + rows.size * rowHeight + 140f).toInt().coerceIn(520, 4200)
-            val nowMs = System.currentTimeMillis()
-            val shareDir = File(context.cacheDir, "shares").apply { mkdirs() }
-            pruneOldShareFiles(shareDir, nowMs)
-            val outFile = File(shareDir, "$filePrefix-$nowMs.png")
-
-            val bmp = Bitmap.createBitmap(WIDTH, totalHeight, Bitmap.Config.ARGB_8888)
+        seal: com.example.core.CommemorativeSeal? = null,
+        onFailure: ((Throwable) -> Unit)? = null
+    ) {
+        if (!isRendering.compareAndSet(false, true)) return
+        val appContext = context.applicationContext
+        val rowsSnapshot = rows.toList()
+        shareScope.launch {
             try {
-                val canvas = Canvas(bmp)
-
-                // Warm editorial paper canvas
-                canvas.drawColor(Color.parseColor("#F7F8FA"))
-                val cardRect = RectF(40f, 40f, WIDTH - 40f, totalHeight - 40f)
-                val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-                canvas.drawRoundRect(cardRect, 36f, 36f, cardPaint)
-
-                // Top Indigo accent stripe
-                val stripePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1B6EF3") }
-                canvas.drawRoundRect(RectF(72f, 84f, 168f, 94f), 5f, 5f, stripePaint)
-
-                val (kaitiBase, kaitiBold) = resolveKaitiTypefaces(context)
-
-                val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.parseColor("#141820")
-                    textSize = 52f
-                    typeface = kaitiBold
+                val outFile = renderCardToFile(
+                    appContext = appContext,
+                    header = header,
+                    subtitle = subtitle,
+                    rows = rowsSnapshot,
+                    filePrefix = filePrefix,
+                    seal = seal
+                )
+                val uri = FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", outFile)
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "image/png"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
-                val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.parseColor("#566070")
-                    textSize = 32f
-                    if (kaitiBase != null) typeface = kaitiBase
+                val chooser = Intent.createChooser(intent, chooserTitle).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                val rowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.parseColor("#1E293B")
-                    textSize = 34f
-                    if (kaitiBase != null) typeface = kaitiBase
+                withContext(Dispatchers.Main) {
+                    appContext.startActivity(chooser)
                 }
-                val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.parseColor("#E3E8EF")
-                    strokeWidth = 2f
-                }
-                val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.parseColor("#8A94A6")
-                    textSize = 28f
-                    if (kaitiBase != null) typeface = kaitiBase
-                }
-
-                canvas.drawText(header.take(24), PADDING, 176f, titlePaint)
-                canvas.drawText(subtitle.take(40), PADDING, 232f, subPaint)
-                canvas.drawLine(PADDING, 272f, WIDTH - PADDING, 272f, dividerPaint)
-
-                var y = 340f
-                rows.forEach { row ->
-                    if (y < totalHeight - 130f) {
-                        canvas.drawText(row.take(36), PADDING, y, rowPaint)
-                        y += rowHeight
+            } catch (t: Throwable) {
+                withContext(Dispatchers.Main) {
+                    if (onFailure != null) {
+                        onFailure.invoke(t)
+                    } else {
+                        Toast.makeText(appContext, "生成分享图失败：${t.message ?: "请稍后重试"}", Toast.LENGTH_SHORT).show()
                     }
                 }
-
-                canvas.drawLine(PADDING, totalHeight - 120f, WIDTH - PADDING, totalHeight - 120f, dividerPaint)
-                canvas.drawText("拾程 · 日程与任务", PADDING, totalHeight - 74f, footerPaint)
-
-                if (seal != null) {
-                    drawCommemorativeSealOnCanvas(
-                        canvas = canvas,
-                        seal = seal,
-                        centerX = WIDTH - PADDING - 74f,
-                        centerY = totalHeight - 178f,
-                        size = 128f,
-                        typeface = kaitiBold
-                    )
-                }
-
-                FileOutputStream(outFile).use { bmp.compress(Bitmap.CompressFormat.PNG, 95, it) }
             } finally {
-                if (!bmp.isRecycled) bmp.recycle()
+                isRendering.set(false)
+            }
+        }
+    }
+
+    private suspend fun renderCardToFile(
+        appContext: Context,
+        header: String,
+        subtitle: String,
+        rows: List<String>,
+        filePrefix: String,
+        seal: com.example.core.CommemorativeSeal?
+    ): File {
+        val rowHeight = 62f
+        val totalHeight = (360f + rows.size * rowHeight + 140f).toInt().coerceIn(520, 4200)
+        val maxContentWidth = WIDTH - PADDING * 2f
+        val nowMs = System.currentTimeMillis()
+        val (kaitiBase, kaitiBold) = resolveKaitiTypefaces(appContext)
+
+        val bmp = Bitmap.createBitmap(WIDTH, totalHeight, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(bmp)
+
+            // Warm editorial paper canvas
+            canvas.drawColor(Color.parseColor("#F7F8FA"))
+            val cardRect = RectF(40f, 40f, WIDTH - 40f, totalHeight - 40f)
+            val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+            canvas.drawRoundRect(cardRect, 36f, 36f, cardPaint)
+
+            // Top Indigo accent stripe
+            val stripePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1B6EF3") }
+            canvas.drawRoundRect(RectF(72f, 84f, 168f, 94f), 5f, 5f, stripePaint)
+
+            val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#141820")
+                textSize = 52f
+                typeface = kaitiBold
+            }
+            val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#566070")
+                textSize = 32f
+                if (kaitiBase != null) typeface = kaitiBase
+            }
+            val rowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#1E293B")
+                textSize = 34f
+                if (kaitiBase != null) typeface = kaitiBase
+            }
+            val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#E3E8EF")
+                strokeWidth = 2f
+            }
+            val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#8A94A6")
+                textSize = 28f
+                if (kaitiBase != null) typeface = kaitiBase
             }
 
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
-            val intent = Intent(Intent.ACTION_SEND).apply {
-                type = "image/png"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            canvas.drawText(ellipsizeToWidth(header, titlePaint, maxContentWidth), PADDING, 176f, titlePaint)
+            canvas.drawText(ellipsizeToWidth(subtitle, subPaint, maxContentWidth), PADDING, 232f, subPaint)
+            canvas.drawLine(PADDING, 272f, WIDTH - PADDING, 272f, dividerPaint)
+
+            var y = 340f
+            rows.forEach { row ->
+                if (y < totalHeight - 130f) {
+                    val rowMaxWidth = if (seal != null && y >= totalHeight - 250f) {
+                        (maxContentWidth - 160f).coerceAtLeast(360f)
+                    } else {
+                        maxContentWidth
+                    }
+                    canvas.drawText(ellipsizeToWidth(row, rowPaint, rowMaxWidth), PADDING, y, rowPaint)
+                    y += rowHeight
+                }
             }
-            val chooser = Intent.createChooser(intent, chooserTitle).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+            canvas.drawLine(PADDING, totalHeight - 120f, WIDTH - PADDING, totalHeight - 120f, dividerPaint)
+            canvas.drawText("拾程 · 日程与任务", PADDING, totalHeight - 74f, footerPaint)
+
+            if (seal != null) {
+                drawCommemorativeSealOnCanvas(
+                    canvas = canvas,
+                    seal = seal,
+                    centerX = WIDTH - PADDING - 74f,
+                    centerY = totalHeight - 178f,
+                    size = 128f,
+                    typeface = kaitiBold
+                )
             }
-            context.startActivity(chooser)
-            Result.success(Unit)
-        } catch (t: Throwable) {
-            Result.failure(t)
+
+            return withContext(Dispatchers.IO) {
+                val shareDir = File(appContext.cacheDir, "shares").apply { mkdirs() }
+                pruneOldShareFiles(shareDir, nowMs)
+                val outFile = File(shareDir, "$filePrefix-$nowMs.png")
+                FileOutputStream(outFile).use { bmp.compress(Bitmap.CompressFormat.PNG, 95, it) }
+                outFile
+            }
+        } finally {
+            if (!bmp.isRecycled) bmp.recycle()
         }
     }
 

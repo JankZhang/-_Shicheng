@@ -30,6 +30,7 @@ import java.util.concurrent.TimeUnit
  */
 object RitualReminderScheduler {
     const val KEY_KIND = "ritual_kind"
+    const val KEY_SCHEDULED_TRIGGER_MS = "ritual_scheduled_trigger_ms"
     const val KIND_MORNING = "morning"
     const val KIND_EVENING = "evening"
     const val KIND_WEEKLY = "weekly"
@@ -45,36 +46,52 @@ object RitualReminderScheduler {
 
     private data class RitualScheduleSig(
         val enabled: Boolean,
-        val timeHm: String
+        val timeHm: String,
+        val targetTriggerMillis: Long
     )
 
     private val scheduledSignatures = ConcurrentHashMap<String, RitualScheduleSig>()
     private val syncedKinds = ConcurrentHashMap.newKeySet<String>()
 
-    fun syncAll(context: Context, prefs: AppPreferences) {
-        syncKind(context, prefs, KIND_MORNING, forceNextCycle = false)
-        syncKind(context, prefs, KIND_EVENING, forceNextCycle = false)
-        syncKind(context, prefs, KIND_WEEKLY, forceNextCycle = false)
+    fun cancelAll(context: Context) {
+        scheduledSignatures.clear()
+        syncedKinds.clear()
+        val wm = WorkManager.getInstance(context.applicationContext)
+        wm.cancelUniqueWork(WORK_MORNING)
+        wm.cancelUniqueWork(WORK_EVENING)
+        wm.cancelUniqueWork(WORK_WEEKLY)
+    }
+
+    fun syncAll(context: Context, prefs: AppPreferences, force: Boolean = false) {
+        syncKind(context, prefs, KIND_MORNING, forceNextCycle = false, force = force)
+        syncKind(context, prefs, KIND_EVENING, forceNextCycle = false, force = force)
+        syncKind(context, prefs, KIND_WEEKLY, forceNextCycle = false, force = force)
     }
 
     fun syncKind(
         context: Context,
         prefs: AppPreferences,
         kind: String,
-        forceNextCycle: Boolean = false
+        forceNextCycle: Boolean = false,
+        force: Boolean = false,
+        firedTriggerMillis: Long = 0L
     ) {
         val wm = WorkManager.getInstance(context.applicationContext)
         val now = System.currentTimeMillis()
-        val isInitialForKind = !syncedKinds.contains(kind)
+        val isInitialForKind = force || !syncedKinds.contains(kind)
         when (kind) {
             KIND_MORNING -> {
                 val timeHm = prefs.morningReminderTimeHm
-                val sig = RitualScheduleSig(prefs.morningReminderEnabled, timeHm)
-                if (!forceNextCycle && !isInitialForKind && scheduledSignatures[kind] == sig) return
+                val hm = TimeHm.parse(timeHm) ?: TimeHm(8, 30)
+                val targetTrigger = if (prefs.morningReminderEnabled) {
+                    computeNextDailyTargetMillis(hm, now, forceNextCycle, firedTriggerMillis)
+                } else 0L
+                val sig = RitualScheduleSig(prefs.morningReminderEnabled, timeHm, targetTrigger)
+                val prev = scheduledSignatures[kind]
+                if (!forceNextCycle && !isInitialForKind && prev == sig && (targetTrigger == 0L || targetTrigger > now + 5_000L)) return
                 if (prefs.morningReminderEnabled) {
-                    val hm = TimeHm.parse(timeHm) ?: TimeHm(8, 30)
-                    val delayMs = computeNextDailyDelayMs(hm, now, forceNextCycle)
-                    enqueue(wm, WORK_MORNING, KIND_MORNING, delayMs)
+                    val delayMs = (targetTrigger - now).coerceAtLeast(30_000L)
+                    enqueue(wm, WORK_MORNING, KIND_MORNING, delayMs, targetTrigger)
                 } else {
                     wm.cancelUniqueWork(WORK_MORNING)
                 }
@@ -84,12 +101,16 @@ object RitualReminderScheduler {
             KIND_EVENING -> {
                 val enabled = prefs.eveningReminderEnabled || prefs.streakRescueReminderEnabled
                 val timeHm = prefs.eveningWindDownTimeHm
-                val sig = RitualScheduleSig(enabled, timeHm)
-                if (!forceNextCycle && !isInitialForKind && scheduledSignatures[kind] == sig) return
+                val hm = TimeHm.parse(timeHm) ?: TimeHm(21, 30)
+                val targetTrigger = if (enabled) {
+                    computeNextDailyTargetMillis(hm, now, forceNextCycle, firedTriggerMillis)
+                } else 0L
+                val sig = RitualScheduleSig(enabled, timeHm, targetTrigger)
+                val prev = scheduledSignatures[kind]
+                if (!forceNextCycle && !isInitialForKind && prev == sig && (targetTrigger == 0L || targetTrigger > now + 5_000L)) return
                 if (enabled) {
-                    val hm = TimeHm.parse(timeHm) ?: TimeHm(21, 30)
-                    val delayMs = computeNextDailyDelayMs(hm, now, forceNextCycle)
-                    enqueue(wm, WORK_EVENING, KIND_EVENING, delayMs)
+                    val delayMs = (targetTrigger - now).coerceAtLeast(30_000L)
+                    enqueue(wm, WORK_EVENING, KIND_EVENING, delayMs, targetTrigger)
                 } else {
                     wm.cancelUniqueWork(WORK_EVENING)
                 }
@@ -98,12 +119,16 @@ object RitualReminderScheduler {
             }
             KIND_WEEKLY -> {
                 val timeHm = prefs.weeklyReviewReminderTimeHm
-                val sig = RitualScheduleSig(prefs.weeklyReviewReminderEnabled, timeHm)
-                if (!forceNextCycle && !isInitialForKind && scheduledSignatures[kind] == sig) return
+                val hm = TimeHm.parse(timeHm) ?: TimeHm(20, 30)
+                val targetTrigger = if (prefs.weeklyReviewReminderEnabled) {
+                    computeNextSundayTargetMillis(hm, now, forceNextCycle, firedTriggerMillis)
+                } else 0L
+                val sig = RitualScheduleSig(prefs.weeklyReviewReminderEnabled, timeHm, targetTrigger)
+                val prev = scheduledSignatures[kind]
+                if (!forceNextCycle && !isInitialForKind && prev == sig && (targetTrigger == 0L || targetTrigger > now + 5_000L)) return
                 if (prefs.weeklyReviewReminderEnabled) {
-                    val hm = TimeHm.parse(timeHm) ?: TimeHm(20, 30)
-                    val delayMs = computeNextSundayDelayMs(hm, now, forceNextCycle)
-                    enqueue(wm, WORK_WEEKLY, KIND_WEEKLY, delayMs)
+                    val delayMs = (targetTrigger - now).coerceAtLeast(30_000L)
+                    enqueue(wm, WORK_WEEKLY, KIND_WEEKLY, delayMs, targetTrigger)
                 } else {
                     wm.cancelUniqueWork(WORK_WEEKLY)
                 }
@@ -113,46 +138,73 @@ object RitualReminderScheduler {
         }
     }
 
-    private fun enqueue(wm: WorkManager, uniqueName: String, kind: String, delayMs: Long) {
+    private fun enqueue(wm: WorkManager, uniqueName: String, kind: String, delayMs: Long, targetTriggerMillis: Long) {
         val req = OneTimeWorkRequestBuilder<RitualReminderWorker>()
             .setInitialDelay(delayMs.coerceAtLeast(15_000L), TimeUnit.MILLISECONDS)
-            .setInputData(workDataOf(KEY_KIND to kind))
+            .setInputData(
+                workDataOf(
+                    KEY_KIND to kind,
+                    KEY_SCHEDULED_TRIGGER_MS to targetTriggerMillis
+                )
+            )
             .build()
         wm.enqueueUniqueWork(uniqueName, ExistingWorkPolicy.REPLACE, req)
     }
 
-    private fun computeNextDailyDelayMs(
+    private fun computeNextDailyTargetMillis(
         hm: TimeHm,
         nowMillis: Long,
-        forceNextCycle: Boolean = false
+        forceNextCycle: Boolean = false,
+        firedTriggerMillis: Long = 0L
     ): Long {
         val today = DateTimeUtil.fromMillis(nowMillis)
         val todayTarget = today.toMillisAt(hm.hour, hm.minute)
-        val target = if (!forceNextCycle && todayTarget > nowMillis + 30_000L) {
+        if (firedTriggerMillis > 0L) {
+            val searchAfter = maxOf(nowMillis, firedTriggerMillis)
+            return if (todayTarget > searchAfter + 30_000L) {
+                todayTarget
+            } else {
+                today.plusDays(1).toMillisAt(hm.hour, hm.minute)
+            }
+        }
+        return if (!forceNextCycle && todayTarget > nowMillis + 30_000L) {
             todayTarget
         } else {
             today.plusDays(1).toMillisAt(hm.hour, hm.minute)
         }
-        return (target - nowMillis).coerceAtLeast(30_000L)
     }
 
-    private fun computeNextSundayDelayMs(
+    private fun computeNextSundayTargetMillis(
         hm: TimeHm,
         nowMillis: Long,
-        forceNextCycle: Boolean = false
+        forceNextCycle: Boolean = false,
+        firedTriggerMillis: Long = 0L
     ): Long {
         val today = DateTimeUtil.fromMillis(nowMillis)
+        if (firedTriggerMillis > 0L) {
+            val searchAfter = maxOf(nowMillis, firedTriggerMillis)
+            for (offset in 0..7) {
+                val candidate = today.plusDays(offset)
+                if (candidate.dayOfWeekIso() == 7) {
+                    val ms = candidate.toMillisAt(hm.hour, hm.minute)
+                    if (ms > searchAfter + 30_000L) {
+                        return ms
+                    }
+                }
+            }
+            return nowMillis + TimeUnit.DAYS.toMillis(7)
+        }
         val startOffset = if (forceNextCycle && today.dayOfWeekIso() == 7) 1 else 0
         for (offset in startOffset..7) {
             val candidate = today.plusDays(offset)
             if (candidate.dayOfWeekIso() == 7) {
                 val ms = candidate.toMillisAt(hm.hour, hm.minute)
                 if (ms > nowMillis + 30_000L) {
-                    return (ms - nowMillis).coerceAtLeast(30_000L)
+                    return ms
                 }
             }
         }
-        return TimeUnit.DAYS.toMillis(7)
+        return nowMillis + TimeUnit.DAYS.toMillis(7)
     }
 
     internal fun notificationIdFor(kind: String): Int = when (kind) {
@@ -274,7 +326,15 @@ class RitualReminderWorker(
         }
 
         // Re-schedule ONLY this ritual kind's next occurrence so simultaneous rituals never cancel each other
-        RitualReminderScheduler.syncKind(applicationContext, prefs, kind, forceNextCycle = true)
+        val firedTriggerMs = inputData.getLong(RitualReminderScheduler.KEY_SCHEDULED_TRIGGER_MS, 0L)
+        RitualReminderScheduler.syncKind(
+            context = applicationContext,
+            prefs = prefs,
+            kind = kind,
+            forceNextCycle = firedTriggerMs <= 0L,
+            force = true,
+            firedTriggerMillis = firedTriggerMs
+        )
         return Result.success()
     }
 

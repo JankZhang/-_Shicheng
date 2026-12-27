@@ -197,7 +197,7 @@ object DisciplinePlusEngine {
     private val MONTH_DAY_SLASH_REGEX = Regex("(?<![0-9A-Za-z/\\.第])(\\d{1,2})\\s*/\\s*(\\d{1,2})(?:\\s*[日号])?(?![0-9A-Za-z/\\.%])")
     private val MONTH_DAY_DOT_CN_REGEX = Regex("(?<![0-9A-Za-z\\.第])(\\d{1,2})\\.(\\d{1,2})\\s*[日号](?![0-9])")
     private val MONTH_ONLY_REGEX = Regex("(?<![0-9A-Za-z个])(\\d{1,2})\\s*月(?!\\s*\\d)")
-    private val WEEKDAY_REGEX = Regex("(下周|本周|这周|周|星期)([一二三四五六日天])")
+    private val WEEKDAY_REGEX = Regex("(下星期|本星期|这星期|下周|本周|这周|周|星期)([一二三四五六日天])")
     private val MULTI_SPACE_REGEX = Regex("\\s{2,}")
 
     fun parseBatchTaskLines(
@@ -399,7 +399,7 @@ object DisciplinePlusEngine {
                         "一" -> 1; "二" -> 2; "三" -> 3; "四" -> 4; "五" -> 5; "六" -> 6; else -> 7
                     }
                     val curDow = today.dayOfWeekIso()
-                    val delta = if (prefix == "下周") {
+                    val delta = if (prefix == "下周" || prefix == "下星期") {
                         (7 - curDow) + targetDow
                     } else {
                         val rawDiff = targetDow - curDow

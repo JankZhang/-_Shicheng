@@ -1137,8 +1137,17 @@ class WidgetActionReceiver : BroadcastReceiver() {
                     ACTION_TOGGLE_TASK -> if (id > 0) {
                         val before = app.container.repository.getTaskById(id)
                         val beforeSubs = if (before != null) {
-                            app.container.repository.getSubtasksOnce(id).associate { it.id to (it.isDone to it.dueAt) }
+                            app.container.repository.getSubtasksOnce(id).associate { it.id to Triple(it.isDone, it.dueAt, it.progress) }
                         } else emptyMap()
+                        val preToggleNow = System.currentTimeMillis()
+                        val expectedRecordId = if (before != null && !before.isNote && before.status == TaskStatus.TODO) {
+                            if (!before.recurrenceRule.isNullOrBlank()) {
+                                val curDate = DateTimeUtil.fromMillis(before.dueAt ?: preToggleNow)
+                                com.example.core.CompletedTaskLedger.recurringOccurrenceRecordId(before.id, curDate)
+                            } else {
+                                before.id
+                            }
+                        } else null
                         val resultMsg = app.container.repository.toggleTaskCompletion(id)
                         if (resultMsg != null && resultMsg.startsWith("🔒")) {
                             withContext(Dispatchers.Main) {
@@ -1152,7 +1161,9 @@ class WidgetActionReceiver : BroadcastReceiver() {
                                     previousStatus = before.status,
                                     previousDueAt = before.dueAt,
                                     previousCompletedAt = before.completedAt,
+                                    previousProgress = before.progress,
                                     previousSubtaskStates = beforeSubs,
+                                    completedRecordIdToDelete = expectedRecordId,
                                     expiresAtMs = System.currentTimeMillis() + 6_500L
                                 )
                             )
@@ -1172,7 +1183,9 @@ class WidgetActionReceiver : BroadcastReceiver() {
                                 previousStatus = snap.previousStatus,
                                 previousDueAt = snap.previousDueAt,
                                 previousCompletedAt = snap.previousCompletedAt,
-                                previousSubtaskStates = snap.previousSubtaskStates
+                                previousProgress = snap.previousProgress,
+                                previousSubtaskStates = snap.previousSubtaskStates,
+                                completedRecordIdToDelete = snap.completedRecordIdToDelete
                             )
                         } else {
                             WidgetInstanceStore.clearTaskUndo()

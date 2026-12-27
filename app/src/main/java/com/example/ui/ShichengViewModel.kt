@@ -708,7 +708,12 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
     fun refreshPermissions() {
         refreshPermissionsJob?.cancel()
         refreshPermissionsJob = viewModelScope.launch(Dispatchers.IO) {
-            _permissions.value = readPermissions()
+            val prevExact = _permissions.value.canScheduleExactAlarms
+            val latest = readPermissions()
+            _permissions.value = latest
+            if (!prevExact && latest.canScheduleExactAlarms) {
+                reminderScheduler.scheduleDebouncedRebuild()
+            }
         }
     }
 

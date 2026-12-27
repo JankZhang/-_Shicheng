@@ -745,6 +745,9 @@ fun HabitsScreen(
                                 )
                                 var groupCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
                                 val latestGroup by rememberUpdatedState(group)
+                                DisposableEffect(group.id) {
+                                    onDispose { dragState.groupBounds.remove(group.id) }
+                                }
 
                                 Column(
                                     modifier = Modifier
@@ -966,6 +969,9 @@ fun HabitsScreen(
 
                             if (ungroupedRegularHabits.isNotEmpty() || (dragState.payload as? HabitDragPayload.HabitItem)?.habit?.groupId != null) {
                                 item(key = "habits_unassigned_header") {
+                                    DisposableEffect(Unit) {
+                                        onDispose { dragState.unassignedBounds = null }
+                                    }
                                     val showUnassignedDrop = (dragState.payload as? HabitDragPayload.HabitItem)?.habit?.groupId != null
                                     val highlighted = showUnassignedDrop && dragState.hoveringUnassigned
                                     Surface(
@@ -3140,8 +3146,15 @@ fun HabitDetailScreen(
                             }
                             d.toMmDd() to stLabel
                         }
-                        ShareCardRenderer.shareHabitCard(context, "${h.icon} ${h.name}", stats.currentStreak, stats.longestStreak, stats.totalCheckIns, last14)
-                            .onFailure { vm.showMessage("分享失败：${it.message}") }
+                        ShareCardRenderer.shareHabitCard(
+                            context = context,
+                            habitName = "${h.icon} ${h.name}",
+                            streak = stats.currentStreak,
+                            longest = stats.longestStreak,
+                            total = stats.totalCheckIns,
+                            last14States = last14,
+                            onFailure = { vm.showMessage("分享失败：${it.message}") }
+                        )
                     }) { Icon(Icons.Default.Share, contentDescription = "分享打卡卡片") }
                     IconButton(onClick = { onEdit(h.id) }) { Icon(Icons.Default.Edit, contentDescription = "编辑习惯") }
                     IconButton(onClick = {

@@ -167,6 +167,8 @@ class FocusEngine(
     private var lastResumeWallMs: Long = 0L
     private var targetDurationMs: Long = 25 * 60_000L
     private var lastCompletedSessionEntity: FocusSessionEntity? = null
+    private var flowBaseSessionDeferred: kotlinx.coroutines.CompletableDeferred<FocusSessionEntity?>? = null
+    private var restoredFlowBaseSessionId: Long = 0L
     private val sessionGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     private var phaseCompleting: Boolean = false
 
@@ -711,7 +713,11 @@ class FocusEngine(
         clearRuntimeSnapshot()
 
         val savedSession = lastCompletedSessionEntity
+        val baseDeferred = flowBaseSessionDeferred
+        val fallbackSessionId = restoredFlowBaseSessionId
         lastCompletedSessionEntity = null
+        flowBaseSessionDeferred = null
+        restoredFlowBaseSessionId = 0L
 
         val totalMins = (totalSecs / 60).coerceAtLeast(1)
         val suggestedBreakMins = (totalMins / 5).coerceIn(3, 20)
@@ -736,27 +742,52 @@ class FocusEngine(
 
         if (overtimeSecs >= 5) {
             scope.launch {
-                if (savedSession != null && savedSession.id > 0L) {
-                    repository.updateFocusSession(
-                        savedSession.copy(
-                            finishedAt = now,
-                            effectiveSeconds = savedSession.effectiveSeconds + overtimeSecs
-                        )
-                    )
-                } else {
-                    repository.recordFocusSession(
-                        FocusSessionEntity(
-                            mode = 0,
-                            taskId = cur.boundTaskId,
-                            taskTitleSnapshot = cur.boundTaskTitle,
-                            startedAt = overtimeStartedWall,
-                            finishedAt = now,
-                            effectiveSeconds = overtimeSecs,
-                            completed = true
-                        )
-                    )
-                }
+                mergeFlowtimeOvertime(
+                    savedSession = savedSession,
+                    baseDeferred = baseDeferred,
+                    fallbackSessionId = fallbackSessionId,
+                    overtimeSecs = overtimeSecs,
+                    now = now,
+                    overtimeStartedWall = overtimeStartedWall,
+                    boundTaskId = cur.boundTaskId,
+                    boundTaskTitle = cur.boundTaskTitle
+                )
             }
+        }
+    }
+
+    private suspend fun mergeFlowtimeOvertime(
+        savedSession: FocusSessionEntity?,
+        baseDeferred: kotlinx.coroutines.CompletableDeferred<FocusSessionEntity?>?,
+        fallbackSessionId: Long,
+        overtimeSecs: Int,
+        now: Long,
+        overtimeStartedWall: Long,
+        boundTaskId: Long?,
+        boundTaskTitle: String?
+    ) {
+        val target = savedSession?.takeIf { it.id > 0L }
+            ?: runCatching { baseDeferred?.await() }.getOrNull()?.takeIf { it.id > 0L }
+            ?: fallbackSessionId.takeIf { it > 0L }?.let { repository.getFocusSessionById(it) }
+        if (target != null && target.id > 0L) {
+            repository.updateFocusSession(
+                target.copy(
+                    finishedAt = now,
+                    effectiveSeconds = target.effectiveSeconds + overtimeSecs
+                )
+            )
+        } else {
+            repository.recordFocusSession(
+                FocusSessionEntity(
+                    mode = 0,
+                    taskId = boundTaskId,
+                    taskTitleSnapshot = boundTaskTitle,
+                    startedAt = overtimeStartedWall,
+                    finishedAt = now,
+                    effectiveSeconds = overtimeSecs,
+                    completed = true
+                )
+            )
         }
     }
 
@@ -911,6 +942,8 @@ class FocusEngine(
         val now = System.currentTimeMillis()
         val startedWall = phaseStartedWallMs
         val savedFlowSession = lastCompletedSessionEntity
+        val savedFlowDeferred = flowBaseSessionDeferred
+        val savedFlowFallbackId = restoredFlowBaseSessionId
 
         accumulatedActiveMs = 0L
         phaseStartedWallMs = 0L
@@ -918,6 +951,8 @@ class FocusEngine(
         lastResumeWallMs = 0L
         targetDurationMs = 0L
         lastCompletedSessionEntity = null
+        flowBaseSessionDeferred = null
+        restoredFlowBaseSessionId = 0L
 
         tickJob?.cancel()
         tickJob = null
@@ -969,28 +1004,16 @@ class FocusEngine(
             val totalSecs = (cur.flowBaseSeconds + activeSecs).coerceAtLeast(activeSecs)
             if (activeSecs >= 5) {
                 scope.launch {
-                    if (savedFlowSession != null && savedFlowSession.id > 0L) {
-                        repository.updateFocusSession(
-                            savedFlowSession.copy(
-                                finishedAt = now,
-                                effectiveSeconds = savedFlowSession.effectiveSeconds + activeSecs
-                            )
-                        )
-                    } else {
-                        // Base focus phase was already persisted before entering FLOW_OVERTIME;
-                        // only record the additional overtime slice to avoid double-counting.
-                        repository.recordFocusSession(
-                            FocusSessionEntity(
-                                mode = 0,
-                                taskId = cur.boundTaskId,
-                                taskTitleSnapshot = cur.boundTaskTitle,
-                                startedAt = startedWall,
-                                finishedAt = now,
-                                effectiveSeconds = activeSecs,
-                                completed = true
-                            )
-                        )
-                    }
+                    mergeFlowtimeOvertime(
+                        savedSession = savedFlowSession,
+                        baseDeferred = savedFlowDeferred,
+                        fallbackSessionId = savedFlowFallbackId,
+                        overtimeSecs = activeSecs,
+                        now = now,
+                        overtimeStartedWall = startedWall,
+                        boundTaskId = cur.boundTaskId,
+                        boundTaskTitle = cur.boundTaskTitle
+                    )
                     syncIdleDurationIfUnchanged(switchGen)
                 }
             } else {
@@ -1343,6 +1366,13 @@ class FocusEngine(
             val baseStartedWall = phaseStartedWallMs
             val activeStake = cur.activeStakeBeans
 
+            // Synchronously clear previous session reference & prepare a deferred handle
+            // so rapid overtime finish / task switch never mutates a prior round's record.
+            val baseDeferred = kotlinx.coroutines.CompletableDeferred<FocusSessionEntity?>()
+            lastCompletedSessionEntity = null
+            restoredFlowBaseSessionId = 0L
+            flowBaseSessionDeferred = baseDeferred
+
             phaseStartedWallMs = now
             accumulatedActiveMs = 0L
             lastResumeElapsedMs = SystemClock.elapsedRealtime()
@@ -1375,8 +1405,16 @@ class FocusEngine(
                     effectiveSeconds = effectiveSecs,
                     completed = true
                 )
-                val insertedId = repository.recordFocusSession(focusEntity)
-                lastCompletedSessionEntity = focusEntity.copy(id = insertedId)
+                val persisted = runCatching {
+                    val insertedId = repository.recordFocusSession(focusEntity)
+                    focusEntity.copy(id = insertedId)
+                }.getOrNull()
+                if (persisted != null && sessionGeneration.get() == flowGen) {
+                    lastCompletedSessionEntity = persisted
+                    restoredFlowBaseSessionId = persisted.id
+                    persistRuntimeSnapshot()
+                }
+                baseDeferred.complete(persisted)
                 val stakeMsg = settleStakeOnCompletion(activeStake, effectiveSecs, p.stakeRecoveryPoolBeans)
                 if (!stakeMsg.isNullOrBlank() && sessionGeneration.get() == flowGen) {
                     _state.value = _state.value.copy(lastStakeOutcomeMessage = stakeMsg)
@@ -1822,6 +1860,12 @@ class FocusEngine(
             .putString(KEY_SPRINT_QUEUE_JSON, serializeSprintQueue(cur.sprintQueue))
             .putInt(KEY_SPRINT_INDEX, cur.sprintIndex)
             .putInt(KEY_FLOW_BASE_SECONDS, cur.flowBaseSeconds)
+            .putLong(
+                KEY_FLOW_BASE_SESSION_ID,
+                if (cur.phase == FocusPhase.FLOW_OVERTIME) {
+                    lastCompletedSessionEntity?.id ?: restoredFlowBaseSessionId
+                } else 0L
+            )
             .putInt(KEY_ACTIVE_STAKE_BEANS, cur.activeStakeBeans)
         if (synchronous) editor.commit() else editor.apply()
     }
@@ -1854,10 +1898,12 @@ class FocusEngine(
         val savedSprintQueue = parseSprintQueue(runtimePrefs.getString(KEY_SPRINT_QUEUE_JSON, "[]"))
         val savedSprintIndex = runtimePrefs.getInt(KEY_SPRINT_INDEX, 0).coerceAtLeast(0)
         val savedFlowBaseSeconds = runtimePrefs.getInt(KEY_FLOW_BASE_SECONDS, 0).coerceAtLeast(0)
+        val savedFlowBaseSessionId = runtimePrefs.getLong(KEY_FLOW_BASE_SESSION_ID, 0L).coerceAtLeast(0L)
         val savedStakeBeans = runtimePrefs.getInt(KEY_ACTIVE_STAKE_BEANS, 0).coerceAtLeast(0)
 
         phaseStartedWallMs = savedStartedWall
         targetDurationMs = savedTargetMs
+        restoredFlowBaseSessionId = if (phase == FocusPhase.FLOW_OVERTIME) savedFlowBaseSessionId else 0L
 
         if (savedPaused) {
             accumulatedActiveMs = savedAccumMs
@@ -1888,30 +1934,92 @@ class FocusEngine(
         // Session was actively running before process kill — account for wall-clock elapsed time
         val nowWall = System.currentTimeMillis()
         val offlineDeltaMs = if (savedLastResumeWall > 0L) (nowWall - savedLastResumeWall).coerceAtLeast(0L) else 0L
-        val totalElapsedMs = savedAccumMs + offlineDeltaMs
+        val rawElapsedMs = savedAccumMs + offlineDeltaMs
+        val totalElapsedMs = if (phase == FocusPhase.STOPWATCH || phase == FocusPhase.FLOW_OVERTIME) {
+            rawElapsedMs.coerceAtMost(MAX_OFFLINE_OPEN_ENDED_MS)
+        } else {
+            rawElapsedMs
+        }
 
         if (phase != FocusPhase.STOPWATCH && phase != FocusPhase.FLOW_OVERTIME && savedTargetMs > 0L && totalElapsedMs >= savedTargetMs) {
-            // Timed session already finished while app was killed; record completion & settle stakes if focusing/countdown
+            // Timed session already finished while app was killed; record completion, settle stakes,
+            // and surface pendingCompletion so Pomodoro counts & Sprint queues remain intact.
             clearRuntimeSnapshot()
             if (phase == FocusPhase.FOCUSING || phase == FocusPhase.COUNTDOWN) {
                 val effectiveSecs = (savedTargetMs / 1000L).toInt().coerceAtLeast(1)
                 val modeInt = if (phase == FocusPhase.COUNTDOWN) 2 else 0
+                val finishedWall = (savedStartedWall + savedTargetMs).coerceAtMost(nowWall)
+                val newPomodoros = if (phase == FocusPhase.FOCUSING) savedPomodoros + 1 else savedPomodoros
+                val restoredCur = FocusUiState(
+                    phase = phase,
+                    isPaused = false,
+                    displaySeconds = 0,
+                    totalPhaseSeconds = savedTotalSecs,
+                    sessionPomodoros = newPomodoros,
+                    boundTaskId = savedTaskId,
+                    boundTaskTitle = savedTaskTitle,
+                    isMicroStart = savedMicroStart,
+                    sessionMicroGoal = savedMicroGoal,
+                    sprintQueue = savedSprintQueue,
+                    sprintIndex = savedSprintIndex,
+                    flowBaseSeconds = 0,
+                    activeStakeBeans = 0,
+                    soundTrack = loadSavedSoundTrack(),
+                    soundVolume = loadSavedSoundVolume(),
+                    continueSoundOutsideFullscreen = loadSavedContinueOutside()
+                )
+                val restoreGen = sessionGeneration.get()
                 scope.launch {
-                    repository.recordFocusSession(
-                        FocusSessionEntity(
-                            mode = modeInt,
-                            taskId = savedTaskId,
-                            taskTitleSnapshot = savedTaskTitle,
-                            startedAt = savedStartedWall,
-                            finishedAt = (savedStartedWall + savedTargetMs).coerceAtMost(nowWall),
-                            effectiveSeconds = effectiveSecs,
-                            completed = true
-                        )
+                    val entity = FocusSessionEntity(
+                        mode = modeInt,
+                        taskId = savedTaskId,
+                        taskTitleSnapshot = savedTaskTitle,
+                        startedAt = savedStartedWall,
+                        finishedAt = finishedWall,
+                        effectiveSeconds = effectiveSecs,
+                        completed = true
                     )
+                    val insertedId = repository.recordFocusSession(entity)
                     val p = prefs.getSnapshot()
                     val stakeMsg = settleStakeOnCompletion(savedStakeBeans, effectiveSecs, p.stakeRecoveryPoolBeans)
-                    if (stakeMsg != null) {
-                        _state.value = _state.value.copy(lastStakeOutcomeMessage = stakeMsg)
+                    if (sessionGeneration.get() == restoreGen) {
+                        lastCompletedSessionEntity = entity.copy(id = insertedId)
+                        val completion = if (phase == FocusPhase.FOCUSING) {
+                            val isLong = newPomodoros % p.focusLongBreakInterval.coerceAtLeast(1) == 0
+                            val nextBreakPhase = if (isLong) FocusPhase.LONG_BREAK else FocusPhase.SHORT_BREAK
+                            val nextBreakDur = if (isLong) p.focusLongBreakMinutes * 60 else p.focusShortBreakMinutes * 60
+                            FocusPhaseCompletion(
+                                completedPhase = FocusPhase.FOCUSING,
+                                suggestedNextPhase = nextBreakPhase,
+                                suggestedNextDurationSeconds = nextBreakDur,
+                                hasNextSprintTask = restoredCur.hasNextSprintItem,
+                                nextSprintTaskTitle = restoredCur.nextSprintItem?.taskTitle,
+                                completedAtMillis = finishedWall,
+                                lastCompletedEffectiveSeconds = effectiveSecs
+                            )
+                        } else if (savedMicroStart) {
+                            FocusPhaseCompletion(
+                                completedPhase = FocusPhase.COUNTDOWN,
+                                suggestedNextPhase = FocusPhase.FOCUSING,
+                                suggestedNextDurationSeconds = p.focusPomodoroMinutes * 60,
+                                isMicroStart = true,
+                                completedAtMillis = finishedWall,
+                                lastCompletedEffectiveSeconds = effectiveSecs
+                            )
+                        } else {
+                            FocusPhaseCompletion(
+                                completedPhase = FocusPhase.COUNTDOWN,
+                                suggestedNextPhase = null,
+                                suggestedNextDurationSeconds = 0,
+                                isMicroStart = false,
+                                completedAtMillis = finishedWall,
+                                lastCompletedEffectiveSeconds = effectiveSecs
+                            )
+                        }
+                        enterPendingCompletion(
+                            cur = restoredCur.copy(lastStakeOutcomeMessage = stakeMsg),
+                            completion = completion
+                        )
                     }
                     onWidgetTick()
                 }
@@ -2012,7 +2120,9 @@ class FocusEngine(
         private const val KEY_SPRINT_QUEUE_JSON = "sprint_queue_json"
         private const val KEY_SPRINT_INDEX = "sprint_index"
         private const val KEY_FLOW_BASE_SECONDS = "flow_base_seconds"
+        private const val KEY_FLOW_BASE_SESSION_ID = "flow_base_session_id"
         private const val KEY_ACTIVE_STAKE_BEANS = "active_stake_beans"
+        private const val MAX_OFFLINE_OPEN_ENDED_MS = 12L * 3600_000L
 
         @Volatile
         private var channelsEnsured = false

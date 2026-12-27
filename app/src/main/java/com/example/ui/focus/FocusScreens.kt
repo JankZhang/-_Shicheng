@@ -109,15 +109,43 @@ fun FocusScreen(
     val rewardWallet by vm.rewardWallet.collectAsStateWithLifecycle()
     val goalTractionInfo by vm.goalTractionInfo.collectAsStateWithLifecycle()
 
-    // Flip-to-Focus hardware accelerometer controller (zero extra permissions; scoped to active tab or active flip session)
+    // Flip-to-Focus hardware accelerometer controller (zero extra permissions; stops when backgrounded to another app,
+    // while keeping active face-down monitoring alive when the screen turns off during a flip-armed focus session)
     val flipController = remember(context) { com.example.system.FlipToFocusSensorController(context) }
-    val isFaceDown by flipController.isFaceDown.collectAsStateWithLifecycle()
+    val isFaceDown by flipController.isFaceDown.collectAsState()
     var flipArmedSession by remember { mutableStateOf(false) }
     var liftGraceSeconds by remember { mutableStateOf<Int?>(null) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var isAppInForeground by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED))
+    }
+    var isScreenOffWhileFlipFocused by remember { mutableStateOf(false) }
+    val latestFlipArmed by rememberUpdatedState(flipArmedSession)
+    val latestFocusPhase by rememberUpdatedState(focusState.phase)
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_START -> {
+                    isAppInForeground = true
+                    isScreenOffWhileFlipFocused = false
+                }
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
+                    val pm = context.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+                    val screenOff = pm?.isInteractive == false
+                    isAppInForeground = false
+                    isScreenOffWhileFlipFocused = screenOff && latestFlipArmed && latestFocusPhase != FocusPhase.IDLE
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val shouldListenFlip = prefs.flipToFocusEnabled &&
         flipController.isHardwareSupported &&
-        (isActiveTab || (flipArmedSession && focusState.phase != FocusPhase.IDLE))
+        ((isAppInForeground && isActiveTab) || (flipArmedSession && focusState.phase != FocusPhase.IDLE && (isAppInForeground || isScreenOffWhileFlipFocused)))
 
     DisposableEffect(shouldListenFlip) {
         if (shouldListenFlip) {

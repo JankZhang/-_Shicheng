@@ -46,7 +46,8 @@ sealed class UndoSnapshot(val message: String) {
         val subtasks: List<SubtaskEntity>,
         val reminders: List<TaskReminderEntity>,
         val attachments: List<TaskAttachmentEntity>,
-        val linkedTimeboxEvents: List<CalendarEventEntity> = emptyList()
+        val linkedTimeboxEvents: List<CalendarEventEntity> = emptyList(),
+        val affectedPrerequisiteEdges: List<Pair<Long, Long>> = emptyList()
     ) : UndoSnapshot("已删除任务")
 
     data class TrashedEvent(val previousEvent: CalendarEventEntity) : UndoSnapshot("已移入日程回收站")
@@ -195,7 +196,9 @@ class ShichengRepository(
         previousStatus: Int,
         previousDueAt: Long?,
         previousCompletedAt: Long?,
-        previousSubtaskStates: Map<Long, Pair<Boolean, Long?>>
+        previousProgress: Int = 0,
+        previousSubtaskStates: Map<Long, Triple<Boolean, Long?, Int>>,
+        completedRecordIdToDelete: Long? = null
     ) {
         val current = taskDao.getTaskById(taskId) ?: return
         val now = System.currentTimeMillis()
@@ -205,6 +208,7 @@ class ShichengRepository(
                     status = previousStatus,
                     dueAt = previousDueAt,
                     completedAt = previousCompletedAt,
+                    progress = previousProgress,
                     updatedAt = now
                 )
             )
@@ -213,7 +217,7 @@ class ShichengRepository(
                 subs.forEach { sub ->
                     val prev = previousSubtaskStates[sub.id]
                     if (prev != null) {
-                        taskDao.updateSubtask(sub.copy(isDone = prev.first, dueAt = prev.second))
+                        taskDao.updateSubtask(sub.copy(isDone = prev.first, dueAt = prev.second, progress = prev.third))
                     }
                 }
             }
@@ -230,6 +234,14 @@ class ShichengRepository(
                     )
                 } else if (previousStatus == TaskStatus.TODO) {
                     taskDao.deleteCompletedTaskRecord(taskId)
+                    if (completedRecordIdToDelete != null) {
+                        taskDao.deleteCompletedTaskRecord(completedRecordIdToDelete)
+                    }
+                    if (previousDueAt != null) {
+                        taskDao.deleteCompletedTaskRecord(
+                            CompletedTaskLedger.recurringOccurrenceRecordId(taskId, DateTimeUtil.fromMillis(previousDueAt))
+                        )
+                    }
                     taskDao.deleteCompletedTaskRecord(
                         CompletedTaskLedger.recurringOccurrenceRecordId(taskId, DateTimeUtil.today())
                     )
@@ -355,6 +367,12 @@ class ShichengRepository(
                     }
             }
             id
+        }
+        if (toSave.isNote || toSave.status != TaskStatus.TODO) {
+            onSourceInvalidated("task", savedId)
+            if (existingTask != null && (!existingTask.isNote && toSave.isNote || existingTask.status == TaskStatus.TODO && toSave.status != TaskStatus.TODO)) {
+                taskDao.getSubtasksOnce(savedId).forEach { onSourceInvalidated("subtask", it.id) }
+            }
         }
         val alarmRelevantChanged = existingTask == null ||
             existingTask.title != toSave.title ||
@@ -806,6 +824,20 @@ class ShichengRepository(
         val subs = taskDao.getSubtasksOnce(taskId)
         val rems = taskDao.getRemindersForTaskOnce(taskId)
         val atts = taskDao.getAttachmentsForTaskOnce(taskId)
+        val removedNodeIds = buildSet {
+            add(taskId)
+            subs.forEach { add(FocusGoalFilter.encodeSubtaskFocusId(it.id)) }
+        }
+        val currentPrereqMap = TaskDependencyEngine.parsePrerequisites(prefs.getSnapshot().taskPrerequisitesJson)
+        val affectedEdges = buildList {
+            currentPrereqMap.forEach { (depId, prereqs) ->
+                prereqs.forEach { prereqId ->
+                    if (depId in removedNodeIds || prereqId in removedNodeIds) {
+                        add(depId to prereqId)
+                    }
+                }
+            }
+        }
         var linkedTimeboxes: List<CalendarEventEntity> = emptyList()
         db.withTransaction {
             if (!task.isNote && task.completedAt != null) {
@@ -832,11 +864,9 @@ class ShichengRepository(
         // Fixes B-01: immediately revoke alarm, snooze, and active notification
         onSourceInvalidated("task", taskId)
         subs.forEach { onSourceInvalidated("subtask", it.id) }
-        prefs.removeNodesFromPrerequisites(
-            listOf(taskId) + subs.map { FocusGoalFilter.encodeSubtaskFocusId(it.id) }
-        )
+        prefs.removeNodesFromPrerequisites(removedNodeIds)
         onDataMutated()
-        return UndoSnapshot.DeletedTask(task, subs, rems, atts, linkedTimeboxes)
+        return UndoSnapshot.DeletedTask(task, subs, rems, atts, linkedTimeboxes, affectedEdges)
     }
 
     /**
@@ -894,8 +924,9 @@ class ShichengRepository(
                 }
             }
             atts.forEach { runCatching { File(it.filePath).delete() } }
-            prefs.removeNodesFromPrerequisites(
-                listOf(taskId) + subIds.map { FocusGoalFilter.encodeSubtaskFocusId(it) }
+            prefs.pruneDeletedTaskPreferences(
+                taskIds = listOf(taskId),
+                subtaskNodeIds = subIds.map { FocusGoalFilter.encodeSubtaskFocusId(it) }
             )
         }
         onSourceInvalidated("task", taskId)
@@ -1043,7 +1074,7 @@ class ShichengRepository(
     suspend fun batchRescheduleTasks(ids: Set<Long>, targetDueAt: Long?, isAllDay: Boolean): Int {
         if (ids.isEmpty()) return 0
         val now = System.currentTimeMillis()
-        val nextAnchor = targetDueAt?.let { DateTimeUtil.fromMillis(it).toIsoString() }
+        val fallbackAnchor = targetDueAt?.let { DateTimeUtil.fromMillis(it).toIsoString() }
         var updated = 0
         db.withTransaction {
             val taskMap = ids.chunked(500).flatMap { taskDao.getTasksByIds(it) }.associateBy { it.id }
@@ -1058,7 +1089,7 @@ class ShichengRepository(
                             recurrenceRule = if (targetDueAt == null) null else t.recurrenceRule,
                             recurrenceAnchorDate = when {
                                 targetDueAt == null -> null
-                                hasRecurrence -> nextAnchor
+                                hasRecurrence -> t.recurrenceAnchorDate?.takeIf { it.isNotBlank() } ?: fallbackAnchor
                                 else -> t.recurrenceAnchorDate
                             },
                             updatedAt = now
@@ -1089,7 +1120,9 @@ class ShichengRepository(
                     }
                     val targetIsAllDay = if (t.dueAt == null) true else t.isAllDay
                     val nextAnchor = if (!t.recurrenceRule.isNullOrBlank()) {
-                        tomorrow.toIsoString()
+                        t.recurrenceAnchorDate?.takeIf { it.isNotBlank() }
+                            ?: t.dueAt?.let { DateTimeUtil.fromMillis(it).toIsoString() }
+                            ?: tomorrow.toIsoString()
                     } else {
                         t.recurrenceAnchorDate
                     }
@@ -1384,7 +1417,9 @@ class ShichengRepository(
         mitCandidates.forEach { (id, title) -> recordMitCompletionIfApplicable(id, title, todayIso) }
         filesToDelete.forEach { path -> runCatching { File(path).delete() } }
         if (nodeIdsToPrune.isNotEmpty()) {
-            prefs.removeNodesFromPrerequisites(nodeIdsToPrune)
+            val deletedTaskIds = nodeIdsToPrune.filter { it > 0L }
+            val deletedSubNodeIds = nodeIdsToPrune.filter { it < 0L }
+            prefs.pruneDeletedTaskPreferences(deletedTaskIds, deletedSubNodeIds)
         }
         taskIdsProcessed.forEach { onSourceInvalidated("task", it) }
         subtaskIdsToInvalidate.forEach { onSourceInvalidated("subtask", it) }
@@ -2397,6 +2432,7 @@ class ShichengRepository(
                 habitDao.deleteFreezesByHabitId(habitId)
                 habitDao.deleteHabitById(habitId)
             }
+            prefs.pruneDeletedHabitPreferences(listOf(habitId))
         }
         onSourceInvalidated("habit", habitId)
         if (wasAlarmActive) onDataMutated() else onDataMutatedNoAlarms()
@@ -2419,6 +2455,9 @@ class ShichengRepository(
                 }
                 habitDao.deleteAllTrashedHabits()
             }
+        }
+        if (delayDays <= 0) {
+            prefs.pruneDeletedHabitPreferences(trashed.map { it.id })
         }
         trashed.forEach { onSourceInvalidated("habit", it.id) }
         onDataMutatedNoAlarms()
@@ -3126,7 +3165,9 @@ class ShichengRepository(
             attachmentPathsToDelete.forEach { path -> runCatching { File(path).delete() } }
         }
         if (removedPrereqNodeIds.isNotEmpty()) {
-            prefs.removeNodesFromPrerequisites(removedPrereqNodeIds)
+            val purgedTaskIds = removedPrereqNodeIds.filter { it > 0L }
+            val purgedSubNodeIds = removedPrereqNodeIds.filter { it < 0L }
+            prefs.pruneDeletedTaskPreferences(purgedTaskIds, purgedSubNodeIds)
         }
 
         val hiddenEvents = calDao.getHiddenPurgedEventsOnce().filter { (it.purgedAt ?: 0L) <= cutoff }
@@ -3156,6 +3197,9 @@ class ShichengRepository(
                     hiddenCourses.map { it.id }.chunked(500).forEach { utilDao.deleteCoursesByIds(it) }
                     removed += hiddenCourses.size
                 }
+            }
+            if (hiddenHabits.isNotEmpty()) {
+                prefs.pruneDeletedHabitPreferences(hiddenHabits.map { it.id })
             }
         }
 
@@ -3222,6 +3266,8 @@ class ShichengRepository(
         onDataMutatedNoAlarms()
         return id
     }
+
+    suspend fun getFocusSessionById(id: Long): FocusSessionEntity? = utilDao.getFocusSessionById(id)
 
     suspend fun updateFocusSession(session: FocusSessionEntity) {
         utilDao.updateFocusSession(session)
@@ -3397,6 +3443,9 @@ class ShichengRepository(
                     habitDao.updateHabit(snapshot.previousHabit)
                 }
             }
+        }
+        if (snapshot is UndoSnapshot.DeletedTask && snapshot.affectedPrerequisiteEdges.isNotEmpty()) {
+            prefs.restorePrerequisiteEdges(snapshot.affectedPrerequisiteEdges)
         }
         onDataMutated()
     }

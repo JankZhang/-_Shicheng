@@ -52,7 +52,8 @@ class ReminderScheduler(
         val channelId: String,
         val title: String,
         val body: String,
-        val route: String
+        val route: String,
+        val exactMode: Boolean
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -241,15 +242,21 @@ class ReminderScheduler(
         }
         scheduledSignatures.clear()
         HabitReminderWorkManager.cancelAll(context)
+        RitualReminderScheduler.cancelAll(context)
     }
 
     suspend fun rebuildAllAlarms(
         logIfRebuilt: Boolean = false,
         justFiredSourceType: String? = null,
         justFiredSourceId: Long = -1L,
-        justFiredTriggerAt: Long = 0L
+        justFiredTriggerAt: Long = 0L,
+        forceReRegister: Boolean = false
     ): Int = rebuildMutex.withLock {
         NotificationChannels.ensureAll(context)
+        if (forceReRegister) {
+            scheduledSignatures.clear()
+        }
+        val exactMode = canScheduleExactAlarms()
         val now = System.currentTimeMillis()
         val minTrigger = now + 1_000L
         val windowEnd = now + 30L * 86_400_000L
@@ -395,7 +402,7 @@ class ReminderScheduler(
         }
 
         // 3. Habits (scheduled independently via WorkManager for exact per-habit persistence)
-        val habitWorkCount = HabitReminderWorkManager.syncAll(context, db)
+        val habitWorkCount = HabitReminderWorkManager.syncAll(context, db, force = forceReRegister)
 
         // 4. Countdowns (09:00 on selected days-before offsets: 0, 1, 3, 7)
         db.utilityDao().getAllCountdownsOnce().filter { !it.isTrashed }.forEach { cd ->
@@ -568,8 +575,8 @@ class ReminderScheduler(
 
         val targetMap = LinkedHashMap<Int, Pair<Candidate, AlarmSignature>>(toSchedule.size * 2)
         val usedPrimaryReqCodes = HashSet<Int>(toSchedule.size * 2)
-        toSchedule.forEachIndexed { idx, cand ->
-            var reqCode = stableRequestCode(cand.sourceType, cand.sourceId, idx)
+        toSchedule.forEach { cand ->
+            var reqCode = stablePrimaryRequestCode(cand.sourceType, cand.sourceId, cand.triggerAt)
             while (!usedPrimaryReqCodes.add(reqCode)) {
                 reqCode = if (reqCode >= 10_019_999) 20_000 else reqCode + 1
             }
@@ -580,7 +587,8 @@ class ReminderScheduler(
                 channelId = cand.channelId,
                 title = cand.title,
                 body = cand.body,
-                route = cand.route
+                route = cand.route,
+                exactMode = exactMode
             )
             targetMap[reqCode] = cand to sig
         }
@@ -811,6 +819,12 @@ class ReminderScheduler(
          * - Primary reminders (salt < 100): [20_000 .. 10_019_999]
          * - Snooze / 10-min retry reminders (salt >= 100): [21_000_000 .. 29_899_999], split by retryCount
          */
+        fun stablePrimaryRequestCode(sourceType: String, sourceId: Long, triggerAtMillis: Long): Int {
+            val triggerMinuteBucket = triggerAtMillis / 60_000L
+            val triggerSalt = (triggerMinuteBucket xor (triggerMinuteBucket ushr 24)).toInt()
+            return 20_000 + (mixHash(sourceType, sourceId, triggerSalt) % 10_000_000)
+        }
+
         fun stableRequestCode(sourceType: String, sourceId: Long, salt: Int): Int {
             return if (salt >= 100) {
                 val retrySlot = (salt - 100).coerceIn(1, 9)
@@ -1076,13 +1090,13 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
             title = "拾程 · 每日日报"
         } else {
             val stillValid = when (sourceType) {
-                "task" -> db.taskDao().getTaskById(sourceId)?.let { it.status == TaskStatus.TODO } == true
+                "task" -> db.taskDao().getTaskById(sourceId)?.let { !it.isNote && it.status == TaskStatus.TODO } == true
                 "subtask" -> {
                     val sub = db.taskDao().getSubtaskById(sourceId)
                     if (sub != null) {
                         launchEntityId = sub.id
                     }
-                    sub != null && !sub.isDone && db.taskDao().getTaskById(sub.taskId)?.status == TaskStatus.TODO
+                    sub != null && !sub.isDone && db.taskDao().getTaskById(sub.taskId)?.let { !it.isNote && it.status == TaskStatus.TODO } == true
                 }
                 "event" -> db.calendarDao().getEventById(sourceId)?.let { !it.isTrashed } == true
                 "habit" -> db.habitDao().getHabitById(sourceId)?.let { !it.isArchived && !it.isTrashed } == true
@@ -1257,8 +1271,8 @@ class BootAndTimeReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 kotlinx.coroutines.withTimeoutOrNull(8_500L) {
-                    app.container.reminderScheduler.rebuildAllAlarms(logIfRebuilt = false)
-                    RitualReminderScheduler.syncAll(app, app.container.prefs.getSnapshot())
+                    app.container.reminderScheduler.rebuildAllAlarms(logIfRebuilt = false, forceReRegister = true)
+                    RitualReminderScheduler.syncAll(app, app.container.prefs.getSnapshot(), force = true)
                     com.example.widgets.WidgetMidnightScheduler.scheduleNextMidnightRefresh(app)
                     com.example.widgets.WidgetMidnightScheduler.scheduleNextCourseBoundaryRefresh(app)
                     app.container.widgetUpdateBus.requestRefresh(immediate = true)
@@ -1277,8 +1291,8 @@ class ReminderSelfCheckWorker(
     override suspend fun doWork(): Result {
         val app = applicationContext as? ShichengApp ?: return Result.success()
         app.container.repository.purgeExpiredHiddenItems()
-        app.container.reminderScheduler.rebuildAllAlarms(logIfRebuilt = false)
-        RitualReminderScheduler.syncAll(app, app.container.prefs.getSnapshot())
+        app.container.reminderScheduler.rebuildAllAlarms(logIfRebuilt = false, forceReRegister = true)
+        RitualReminderScheduler.syncAll(app, app.container.prefs.getSnapshot(), force = true)
         com.example.widgets.WidgetMidnightScheduler.scheduleNextMidnightRefresh(app)
         com.example.widgets.WidgetMidnightScheduler.scheduleNextCourseBoundaryRefresh(app)
         app.container.widgetUpdateBus.refreshAllNow()

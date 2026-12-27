@@ -577,6 +577,9 @@ interface UtilityDao {
     @Query("SELECT * FROM focus_sessions")
     suspend fun getFocusSessionsOnce(): List<FocusSessionEntity>
 
+    @Query("SELECT * FROM focus_sessions WHERE id = :id LIMIT 1")
+    suspend fun getFocusSessionById(id: Long): FocusSessionEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertFocusSession(session: FocusSessionEntity): Long
 

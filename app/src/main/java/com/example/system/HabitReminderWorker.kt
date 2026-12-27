@@ -301,8 +301,11 @@ object HabitReminderWorkManager {
      * Synchronizes WorkManager schedules for all habits in Room (used on app start, boot, restore, self-check).
      * Diffs against in-memory signatures after the first sync to avoid redundant WorkManager IPC calls.
      */
-    suspend fun syncAll(context: Context, db: ShichengDatabase): Int {
-        val isInitialSync = !hasCompletedInitialSync.get()
+    suspend fun syncAll(context: Context, db: ShichengDatabase, force: Boolean = false): Int {
+        if (force) {
+            scheduledSignatures.clear()
+        }
+        val forceReschedule = force || !hasCompletedInitialSync.get()
         val habits = db.habitDao().getAllHabitsOnce()
         val freezesByHabit = db.habitDao().getAllFreezesOnce().groupBy { it.habitId }
         val presentIds = HashSet<Long>(habits.size)
@@ -314,10 +317,10 @@ object HabitReminderWorkManager {
                     context = context,
                     habit = h,
                     freezes = freezesByHabit[h.id].orEmpty(),
-                    skipIfUnchanged = !isInitialSync
+                    skipIfUnchanged = !forceReschedule
                 )
                 if (next != null) scheduledCount++
-            } else if (isInitialSync || scheduledSignatures.containsKey(h.id)) {
+            } else if (forceReschedule || scheduledSignatures.containsKey(h.id)) {
                 cancelForHabit(context, h.id)
             }
         }

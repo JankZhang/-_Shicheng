@@ -25,8 +25,10 @@ import kotlinx.coroutines.withContext
  */
 class FocusQuickTileService : TileService() {
 
-    private var tileScope: CoroutineScope? = null
+    private var listeningScope: CoroutineScope? = null
+    private val actionScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var collectJob: Job? = null
+    private var pendingClickJob: Job? = null
     private var lastRenderedState: Int = -1
     private var lastRenderedSubtitle: String? = null
 
@@ -45,9 +47,9 @@ class FocusQuickTileService : TileService() {
         renderTile(engine.state.value)
 
         collectJob?.cancel()
-        tileScope?.cancel()
+        listeningScope?.cancel()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-        tileScope = scope
+        listeningScope = scope
         collectJob = scope.launch {
             engine.state.collect { st ->
                 renderTile(st)
@@ -58,13 +60,22 @@ class FocusQuickTileService : TileService() {
     override fun onStopListening() {
         collectJob?.cancel()
         collectJob = null
-        tileScope?.cancel()
-        tileScope = null
+        listeningScope?.cancel()
+        listeningScope = null
         super.onStopListening()
+    }
+
+    override fun onDestroy() {
+        collectJob?.cancel()
+        listeningScope?.cancel()
+        pendingClickJob?.cancel()
+        actionScope.cancel()
+        super.onDestroy()
     }
 
     override fun onClick() {
         super.onClick()
+        if (pendingClickJob?.isActive == true) return
         val app = applicationContext as? ShichengApp ?: return
         val engine = app.container.focusEngine
         val st = engine.state.value
@@ -72,16 +83,14 @@ class FocusQuickTileService : TileService() {
             st.phase == FocusPhase.IDLE -> {
                 val boundId = st.boundTaskId
                 if (boundId != null) {
-                    val activeScope = tileScope ?: CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).also {
-                        tileScope = it
-                    }
-                    activeScope.launch {
+                    // Run on actionScope so collapsing the notification shade (onStopListening) does not abort focus launch
+                    pendingClickJob = actionScope.launch {
                         val lockMsg = withContext(Dispatchers.IO) {
                             app.container.repository.getBlockingPrerequisitesMessage(boundId)
                         }
                         if (lockMsg != null) {
                             android.widget.Toast.makeText(applicationContext, lockMsg, android.widget.Toast.LENGTH_SHORT).show()
-                        } else {
+                        } else if (engine.state.value.phase == FocusPhase.IDLE) {
                             engine.startPomodoro()
                         }
                         renderTile(engine.state.value)

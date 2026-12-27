@@ -361,7 +361,9 @@ internal data class WidgetTaskUndoState(
     val previousStatus: Int,
     val previousDueAt: Long?,
     val previousCompletedAt: Long?,
-    val previousSubtaskStates: Map<Long, Pair<Boolean, Long?>>,
+    val previousProgress: Int = 0,
+    val previousSubtaskStates: Map<Long, Triple<Boolean, Long?, Int>>,
+    val completedRecordIdToDelete: Long? = null,
     val expiresAtMs: Long
 )
 

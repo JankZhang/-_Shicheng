@@ -530,16 +530,39 @@ fun TasksHomeScreen(
         prefs.nextMorningDominoTaskId,
         prefs.nextMorningDominoTitle,
         prefs.nextMorningDominoFirstStep,
+        tasksById,
         todayIso
     ) {
         if (prefs.nextMorningDominoDateIso == todayIso && prefs.nextMorningDominoTitle.isNotBlank()) {
-            com.example.core.NextMorningDomino(
-                dateIso = todayIso,
-                taskId = prefs.nextMorningDominoTaskId,
-                title = prefs.nextMorningDominoTitle,
-                firstStep = prefs.nextMorningDominoFirstStep
-            )
+            val linkedId = prefs.nextMorningDominoTaskId
+            if (linkedId > 0L) {
+                val linked = tasksById[linkedId]
+                if (linked != null && !linked.isNote && linked.status == TaskStatus.TODO) {
+                    com.example.core.NextMorningDomino(
+                        dateIso = todayIso,
+                        taskId = linkedId,
+                        title = linked.title.ifBlank { prefs.nextMorningDominoTitle },
+                        firstStep = prefs.nextMorningDominoFirstStep
+                    )
+                } else null
+            } else {
+                com.example.core.NextMorningDomino(
+                    dateIso = todayIso,
+                    taskId = 0L,
+                    title = prefs.nextMorningDominoTitle,
+                    firstStep = prefs.nextMorningDominoFirstStep
+                )
+            }
         } else null
+    }
+    LaunchedEffect(prefs.nextMorningDominoDateIso, prefs.nextMorningDominoTaskId, tasksById, todayIso) {
+        val linkedId = prefs.nextMorningDominoTaskId
+        if (prefs.nextMorningDominoDateIso == todayIso && linkedId > 0L && tasksById.isNotEmpty()) {
+            val linked = tasksById[linkedId]
+            if (linked == null || linked.isNote || linked.status != TaskStatus.TODO) {
+                vm.prefs.clearNextMorningDomino()
+            }
+        }
     }
     val equippedSeal = remember(prefs.equippedSealId) {
         com.example.core.DisciplinePlusEngine.findSealById(prefs.equippedSealId)
