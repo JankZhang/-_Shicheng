@@ -123,6 +123,14 @@ fun KanbanScreen(
     }
 
     val validColumnIds = remember(columns) { columns.map { it.id }.toSet() }
+    val tasksByColumn = remember(activeTasks, validColumnIds) {
+        val grouped = HashMap<Long?, MutableList<TaskEntity>>(validColumnIds.size + 2)
+        activeTasks.forEach { t ->
+            val key = t.kanbanColumnId?.takeIf { it in validColumnIds }
+            grouped.getOrPut(key) { mutableListOf() }.add(t)
+        }
+        grouped
+    }
     LaunchedEffect(validColumnIds) {
         val activeKeys = HashSet<String>(validColumnIds.size + 1).apply {
             add("unassigned")
@@ -199,7 +207,7 @@ fun KanbanScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 // Unassigned column (also catches any tasks referencing a deleted column)
-                val unassigned = activeTasks.filter { it.kanbanColumnId == null || it.kanbanColumnId !in validColumnIds }
+                val unassigned = tasksByColumn[null].orEmpty()
                 KanbanColumnCard(
                     title = "未分列（${unassigned.size}）",
                     columnKey = "unassigned",
@@ -250,7 +258,7 @@ fun KanbanScreen(
                         DisposableEffect(colKey) {
                             onDispose { columnBounds.remove(colKey) }
                         }
-                        val colTasks = activeTasks.filter { it.kanbanColumnId == col.id }
+                        val colTasks = tasksByColumn[col.id].orEmpty()
                         KanbanColumnCard(
                             title = "${col.name}（${colTasks.size}）",
                             columnKey = colKey,
@@ -977,15 +985,15 @@ fun SearchScreen(
         runCatching { focusRequester.requestFocus() }
     }
 
-    LaunchedEffect(query) {
-        val q = query.trim()
-        if (q.isEmpty()) {
+    val trimmedQuery = query.trim()
+    LaunchedEffect(trimmedQuery) {
+        if (trimmedQuery.isEmpty()) {
             results = SearchResultBundle()
             onlySubtaskHits = false
             return@LaunchedEffect
         }
         delay(220L)
-        results = vm.performSearch(q)
+        results = vm.performSearch(trimmedQuery, recordHistory = false)
     }
 
     val filteredTasks = remember(results, onlyIncompleteTasks, onlySubtaskHits) {
@@ -1058,6 +1066,7 @@ fun SearchScreen(
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                                     keyboardActions = KeyboardActions(
                                         onSearch = {
+                                            vm.recordSearchHistory(query)
                                             keyboardController?.hide()
                                             focusManager.clearFocus()
                                         }
@@ -1121,6 +1130,7 @@ fun SearchScreen(
                                     selected = false,
                                     onClick = {
                                         query = h.keyword
+                                        vm.recordSearchHistory(h.keyword)
                                         keyboardController?.hide()
                                         focusManager.clearFocus()
                                     },
@@ -1255,7 +1265,10 @@ fun SearchScreen(
                                             qLower.isNotEmpty() && t.tagsCsv.lowercase().contains(qLower)
                                         }
                                         EditorialSurfaceCard(
-                                            onClick = { onOpenTask(t.id) },
+                                            onClick = {
+                                                vm.recordSearchHistory(query)
+                                                onOpenTask(t.id)
+                                            },
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
                                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1344,7 +1357,10 @@ fun SearchScreen(
                                                                     modifier = Modifier
                                                                         .fillMaxWidth()
                                                                         .clip(RoundedCornerShape(8.dp))
-                                                                        .clickable { onOpenSubtask(sub.id) }
+                                                                        .clickable {
+                                                                            vm.recordSearchHistory(query)
+                                                                            onOpenSubtask(sub.id)
+                                                                        }
                                                                         .padding(vertical = 3.dp, horizontal = 2.dp)
                                                                         .testTag("search_subtask_row_${sub.id}"),
                                                                     verticalAlignment = Alignment.CenterVertically,
@@ -1414,7 +1430,10 @@ fun SearchScreen(
                                 if (scopeTab == 0 || scopeTab == 2) {
                                     items(results.events, key = { "e_${it.id}" }) { e ->
                                         EditorialSurfaceCard(
-                                            onClick = { onOpenEvent(e.id) },
+                                            onClick = {
+                                                vm.recordSearchHistory(query)
+                                                onOpenEvent(e.id)
+                                            },
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
                                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -1430,7 +1449,10 @@ fun SearchScreen(
                                 if (scopeTab == 0 || scopeTab == 3) {
                                     items(results.habits, key = { "h_${it.id}" }) { h ->
                                         EditorialSurfaceCard(
-                                            onClick = { onOpenHabit(h.id) },
+                                            onClick = {
+                                                vm.recordSearchHistory(query)
+                                                onOpenHabit(h.id)
+                                            },
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
                                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -1452,7 +1474,10 @@ fun SearchScreen(
                                             }
                                         ).joinToString(" · ")
                                         EditorialSurfaceCard(
-                                            onClick = { onOpenCountdown(c.id) },
+                                            onClick = {
+                                                vm.recordSearchHistory(query)
+                                                onOpenCountdown(c.id)
+                                            },
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
                                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -1465,7 +1490,10 @@ fun SearchScreen(
                                 if (scopeTab == 0 || scopeTab == 5) {
                                     items(results.courses, key = { "course_${it.id}" }) { course ->
                                         EditorialSurfaceCard(
-                                            onClick = { onOpenCourse(course.id) },
+                                            onClick = {
+                                                vm.recordSearchHistory(query)
+                                                onOpenCourse(course.id)
+                                            },
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
                                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {

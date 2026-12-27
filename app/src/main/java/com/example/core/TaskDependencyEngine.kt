@@ -161,13 +161,17 @@ object TaskDependencyEngine {
         val ids = HashSet<Long>(records.size * 2)
         records.forEach { rec ->
             ids.add(rec.taskId)
-            if (rec.completedAt > 0L) {
-                val completedDate = DateTimeUtil.fromMillis(rec.completedAt)
-                CompletedTaskLedger.decodeRecurringTaskId(rec.taskId)?.let { origTaskId ->
-                    ids.add(CompletedTaskLedger.recurringOccurrenceRecordId(origTaskId, completedDate))
-                }
-                CompletedTaskLedger.decodeRecurringSubtaskId(rec.taskId)?.let { origSubId ->
-                    ids.add(CompletedTaskLedger.recurringSubtaskOccurrenceRecordId(origSubId, completedDate))
+            if (rec.completedAt > 0L && rec.taskId < 0L) {
+                val origTaskId = CompletedTaskLedger.decodeRecurringTaskId(rec.taskId)
+                val origSubId = if (origTaskId == null) CompletedTaskLedger.decodeRecurringSubtaskId(rec.taskId) else null
+                if (origTaskId != null || origSubId != null) {
+                    val completedDate = DateTimeUtil.fromMillis(rec.completedAt)
+                    if (origTaskId != null) {
+                        ids.add(CompletedTaskLedger.recurringOccurrenceRecordId(origTaskId, completedDate))
+                    }
+                    if (origSubId != null) {
+                        ids.add(CompletedTaskLedger.recurringSubtaskOccurrenceRecordId(origSubId, completedDate))
+                    }
                 }
             }
         }

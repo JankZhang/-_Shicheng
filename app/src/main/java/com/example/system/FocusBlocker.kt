@@ -83,8 +83,7 @@ object FocusBlockerFilter {
         "com.android.bluetooth"
     )
 
-    @Volatile
-    private var launchablePackages: Set<String> = emptySet()
+    private val launchablePackages = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
     private var exemptPackages: Set<String> = ALWAYS_EXEMPT_PACKAGES
@@ -138,7 +137,8 @@ object FocusBlockerFilter {
             }
         }
 
-        launchablePackages = launchable
+        launchablePackages.addAll(launchable)
+        launchablePackages.retainAll(launchable)
         exemptPackages = exempt
         nonLaunchableCache.clear()
         cacheInitialized = true
@@ -148,11 +148,13 @@ object FocusBlockerFilter {
     /**
      * Zero-IPC fast check for whether [pkg] should be intercepted.
      * Strictly blocks ONLY launchable apps (matching "管理白名单") that are not exempt or whitelisted.
+     * Pass [allowPackageManagerIpc] = false on Main-thread Accessibility callbacks to avoid Binder IPC stalls.
      */
     fun shouldBlockPackageFast(
         context: Context,
         pkg: String,
-        effectiveWhitelist: Set<String>
+        effectiveWhitelist: Set<String>,
+        allowPackageManagerIpc: Boolean = true
     ): Boolean {
         if (pkg.isBlank() || pkg == context.packageName) return false
         if (pkg in exemptPackages) return false
@@ -161,10 +163,11 @@ object FocusBlockerFilter {
         if (cacheInitialized) {
             if (pkg in launchablePackages) return true
             if (nonLaunchableCache.containsKey(pkg)) return false
+            if (!allowPackageManagerIpc) return false
             val hasLauncher = runCatching { context.packageManager.getLaunchIntentForPackage(pkg) != null }
                 .getOrDefault(false)
             if (hasLauncher) {
-                launchablePackages = launchablePackages + pkg
+                launchablePackages.add(pkg)
                 return true
             } else {
                 nonLaunchableCache[pkg] = true
@@ -173,14 +176,19 @@ object FocusBlockerFilter {
         }
 
         if (pkg in ALWAYS_EXEMPT_PACKAGES) return false
+        if (!allowPackageManagerIpc) return false
         val hasLauncher = runCatching { context.packageManager.getLaunchIntentForPackage(pkg) != null }
             .getOrDefault(false)
         if (!hasLauncher) {
             nonLaunchableCache[pkg] = true
             return false
         }
+        launchablePackages.add(pkg)
         return true
     }
+
+    fun isPackageKnownInCache(pkg: String): Boolean =
+        cacheInitialized && (pkg in launchablePackages || pkg in exemptPackages || nonLaunchableCache.containsKey(pkg))
 
     fun getCachedLabel(context: Context, pkg: String): String? {
         labelCache[pkg]?.let { return it }
@@ -205,6 +213,25 @@ object FocusOverlayShield {
     private var overlayView: View? = null
     private var appLabelView: TextView? = null
     private var currentWindowManager: WindowManager? = null
+    private var typefacesLoaded = false
+    private var cachedKaitiBase: Typeface? = null
+    private var cachedKaitiBold: Typeface = Typeface.DEFAULT_BOLD
+
+    @Volatile
+    var isShowing: Boolean = false
+        private set
+
+    private fun resolveKaitiTypefaces(appCtx: Context): Pair<Typeface?, Typeface> {
+        if (!typefacesLoaded) {
+            val base = runCatching {
+                androidx.core.content.res.ResourcesCompat.getFont(appCtx, R.font.lxgw_wenkai)
+            }.getOrNull()
+            cachedKaitiBase = base
+            cachedKaitiBold = if (base != null) Typeface.create(base, Typeface.BOLD) else Typeface.DEFAULT_BOLD
+            typefacesLoaded = true
+        }
+        return cachedKaitiBase to cachedKaitiBold
+    }
 
     fun show(context: Context, appLabel: String?) {
         if (!Settings.canDrawOverlays(context)) return
@@ -235,8 +262,7 @@ object FocusOverlayShield {
                 layoutParams = LinearLayout.LayoutParams(dp(76), dp(76))
                 contentDescription = "专注防干扰护盾"
             }
-            val kaitiBase = androidx.core.content.res.ResourcesCompat.getFont(appCtx, R.font.lxgw_wenkai)
-            val kaitiBold = if (kaitiBase != null) Typeface.create(kaitiBase, Typeface.BOLD) else Typeface.DEFAULT_BOLD
+            val (kaitiBase, kaitiBold) = resolveKaitiTypefaces(appCtx)
 
             val title = TextView(appCtx).apply {
                 text = "正在专注中"
@@ -313,11 +339,13 @@ object FocusOverlayShield {
                 overlayView = root
                 appLabelView = subtitle
                 currentWindowManager = wm
+                isShowing = true
             }
         }
     }
 
     fun dismiss() {
+        isShowing = false
         mainHandler.post {
             val v = overlayView ?: return@post
             runCatching { currentWindowManager?.removeViewImmediate(v) }
@@ -479,8 +507,13 @@ object FocusBlockerDispatcher {
  * permanently granted after a single user authorization — surviving recents clear and reboots.
  */
 object UsageStatsBlockerMonitor {
+    private const val STALE_FOREGROUND_TTL_MS = 10_000L
+
     @Volatile
     private var lastObservedForegroundPkg: String? = null
+
+    @Volatile
+    private var lastObservedEventTs: Long = 0L
 
     fun hasUsageStatsPermission(context: Context): Boolean {
         val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
@@ -495,6 +528,7 @@ object UsageStatsBlockerMonitor {
 
     fun resetTracking() {
         lastObservedForegroundPkg = null
+        lastObservedEventTs = 0L
     }
 
     /**
@@ -504,36 +538,84 @@ object UsageStatsBlockerMonitor {
         context: Context,
         effectiveWhitelist: Set<String>
     ) {
+        if (FocusBlockerDispatcher.isBlockedActivityVisible || FocusOverlayShield.isShowing) return
         if (!hasUsageStatsPermission(context)) return
         FocusBlockerFilter.ensureInitialized(context)
 
         val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return
         val now = System.currentTimeMillis()
-        val events = runCatching { usm.queryEvents(now - 4_000L, now) }.getOrNull() ?: return
+        val events = runCatching { usm.queryEvents(now - 6_000L, now) }.getOrNull() ?: return
 
         val event = UsageEvents.Event()
         var latestResumedPkg: String? = null
         var latestResumedTs = 0L
+        var latestClearedTs = 0L
+        var latestBackgroundedPkg: String? = null
+        var latestBackgroundedTs = 0L
 
         while (events.hasNextEvent()) {
             events.getNextEvent(event)
+            val ts = event.timeStamp
             val isForegroundEvent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 event.eventType == UsageEvents.Event.ACTIVITY_RESUMED
             } else {
                 @Suppress("DEPRECATION")
                 event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND
             }
-            if (isForegroundEvent && event.timeStamp >= latestResumedTs) {
-                val pkg = event.packageName
-                if (!pkg.isNullOrBlank()) {
-                    latestResumedPkg = pkg
-                    latestResumedTs = event.timeStamp
+            val isBackgroundEvent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                event.eventType == UsageEvents.Event.ACTIVITY_PAUSED ||
+                    event.eventType == UsageEvents.Event.ACTIVITY_STOPPED
+            } else {
+                @Suppress("DEPRECATION")
+                event.eventType == UsageEvents.Event.MOVE_TO_BACKGROUND
+            }
+            val isScreenOffEvent = event.eventType == UsageEvents.Event.SCREEN_NON_INTERACTIVE
+
+            when {
+                isForegroundEvent && ts >= latestResumedTs -> {
+                    val pkg = event.packageName
+                    if (!pkg.isNullOrBlank()) {
+                        latestResumedPkg = pkg
+                        latestResumedTs = ts
+                    }
+                }
+                isScreenOffEvent && ts >= latestClearedTs -> {
+                    latestClearedTs = ts
+                }
+                isBackgroundEvent && ts >= latestBackgroundedTs -> {
+                    val pkg = event.packageName
+                    if (!pkg.isNullOrBlank()) {
+                        latestBackgroundedPkg = pkg
+                        latestBackgroundedTs = ts
+                    }
                 }
             }
         }
 
-        if (latestResumedPkg != null) {
+        if (latestClearedTs > latestResumedTs && latestClearedTs >= lastObservedEventTs) {
+            lastObservedForegroundPkg = null
+            lastObservedEventTs = latestClearedTs
+            return
+        }
+
+        if (latestResumedPkg != null && latestResumedTs >= lastObservedEventTs) {
             lastObservedForegroundPkg = latestResumedPkg
+            lastObservedEventTs = latestResumedTs
+        } else if (
+            latestBackgroundedPkg != null &&
+            latestBackgroundedPkg == lastObservedForegroundPkg &&
+            latestBackgroundedTs >= lastObservedEventTs
+        ) {
+            lastObservedForegroundPkg = null
+            lastObservedEventTs = latestBackgroundedTs
+            return
+        } else if (
+            lastObservedForegroundPkg != null &&
+            lastObservedEventTs > 0L &&
+            (now - lastObservedEventTs) > STALE_FOREGROUND_TTL_MS
+        ) {
+            lastObservedForegroundPkg = null
+            return
         }
 
         val currentFg = lastObservedForegroundPkg ?: return
@@ -616,8 +698,19 @@ class FocusBlockerAccessibilityService : AccessibilityService() {
         if (!focusState.isBlockingEligible) return
         if (!cachedBlockerEnabled) return
 
-        if (FocusBlockerFilter.shouldBlockPackageFast(this, pkg, cachedWhitelist)) {
+        if (FocusBlockerFilter.shouldBlockPackageFast(this, pkg, cachedWhitelist, allowPackageManagerIpc = false)) {
             FocusBlockerDispatcher.dispatchBlock(this, pkg, fromAccessibility = true)
+        } else if (!FocusBlockerFilter.isPackageKnownInCache(pkg)) {
+            val appCtx = applicationContext
+            val whitelistSnap = cachedWhitelist
+            serviceScope?.launch {
+                if (FocusBlockerFilter.shouldBlockPackageFast(appCtx, pkg, whitelistSnap, allowPackageManagerIpc = true)) {
+                    val stillEligible = app.container.focusEngine.state.value.isBlockingEligible
+                    if (stillEligible && cachedBlockerEnabled) {
+                        FocusBlockerDispatcher.dispatchBlock(appCtx, pkg, fromAccessibility = true)
+                    }
+                }
+            }
         }
     }
 
@@ -687,13 +780,15 @@ class FocusBlockedActivity : ComponentActivity() {
         })
 
         val app = applicationContext as? ShichengApp
+        if (app == null || !app.container.focusEngine.state.value.isBlockingEligible) {
+            finish()
+            return
+        }
+        val initialPrefs = app.container.prefs.lastKnownPreferences
+            ?: com.example.data.local.AppPreferences()
         setContent {
-            val prefs by (app?.container?.prefs?.preferencesFlow
-                ?: kotlinx.coroutines.flow.flowOf(com.example.data.local.AppPreferences()))
-                .collectAsState(initial = com.example.data.local.AppPreferences())
-            val focusState by (app?.container?.focusEngine?.state
-                ?: kotlinx.coroutines.flow.flowOf(FocusUiState()))
-                .collectAsState(initial = FocusUiState())
+            val prefs by app.container.prefs.preferencesFlow.collectAsState(initial = initialPrefs)
+            val focusState by app.container.focusEngine.state.collectAsState()
             val blockedLabel by blockedLabelState
 
             // Auto-close immediately if Focus was paused, completed, or entered a break

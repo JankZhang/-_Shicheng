@@ -63,7 +63,7 @@ interface TaskDao {
     @Query("UPDATE tasks SET kanbanColumnId = NULL, updatedAt = :now WHERE kanbanColumnId = :columnId")
     suspend fun clearKanbanColumnFromTasks(columnId: Long, now: Long)
 
-    @Query("SELECT * FROM tasks WHERE status NOT IN (2, 3, 4) AND (title LIKE '%' || :query || '%' OR content LIKE '%' || :query || '%' OR tagsCsv LIKE '%' || :query || '%') ORDER BY updatedAt DESC LIMIT 100")
+    @Query("SELECT * FROM tasks WHERE status NOT IN (2, 3, 4) AND (title LIKE '%' || :query || '%' ESCAPE '\\' OR content LIKE '%' || :query || '%' ESCAPE '\\' OR tagsCsv LIKE '%' || :query || '%' ESCAPE '\\') ORDER BY updatedAt DESC LIMIT 100")
     suspend fun searchTasks(query: String): List<TaskEntity>
 
     // Permanent completed-task ledger
@@ -101,7 +101,7 @@ interface TaskDao {
     @Query("SELECT * FROM subtasks")
     suspend fun getAllSubtasksOnce(): List<SubtaskEntity>
 
-    @Query("SELECT * FROM subtasks WHERE title LIKE '%' || :query || '%' OR content LIKE '%' || :query || '%' ORDER BY updatedAt DESC LIMIT 100")
+    @Query("SELECT * FROM subtasks WHERE title LIKE '%' || :query || '%' ESCAPE '\\' OR content LIKE '%' || :query || '%' ESCAPE '\\' ORDER BY updatedAt DESC LIMIT 100")
     suspend fun searchSubtasks(query: String): List<SubtaskEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -338,7 +338,7 @@ interface CalendarDao {
     @Query("SELECT * FROM calendar_events WHERE icsUid = :uid AND isTrashed = 0 AND purgedAt IS NULL LIMIT 1")
     suspend fun getEventByIcsUid(uid: String): CalendarEventEntity?
 
-    @Query("SELECT * FROM calendar_events WHERE isTrashed = 0 AND purgedAt IS NULL AND title LIKE '%' || :query || '%' ORDER BY startTime DESC LIMIT 50")
+    @Query("SELECT * FROM calendar_events WHERE isTrashed = 0 AND purgedAt IS NULL AND (title LIKE '%' || :query || '%' ESCAPE '\\' OR location LIKE '%' || :query || '%' ESCAPE '\\' OR notes LIKE '%' || :query || '%' ESCAPE '\\') ORDER BY startTime DESC LIMIT 50")
     suspend fun searchEvents(query: String): List<CalendarEventEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -396,7 +396,7 @@ interface HabitDao {
     @Query("SELECT * FROM habits WHERE id = :id")
     fun observeHabitById(id: Long): Flow<HabitEntity?>
 
-    @Query("SELECT * FROM habits WHERE isArchived = 0 AND isTrashed = 0 AND purgedAt IS NULL AND name LIKE '%' || :query || '%' ORDER BY sortOrder ASC, createdAt ASC LIMIT 50")
+    @Query("SELECT * FROM habits WHERE isArchived = 0 AND isTrashed = 0 AND purgedAt IS NULL AND name LIKE '%' || :query || '%' ESCAPE '\\' ORDER BY sortOrder ASC, createdAt ASC LIMIT 50")
     suspend fun searchActiveHabits(query: String): List<HabitEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -502,7 +502,7 @@ interface UtilityDao {
     @Query("SELECT * FROM countdowns WHERE id = :id")
     suspend fun getCountdownById(id: Long): CountdownEntity?
 
-    @Query("SELECT * FROM countdowns WHERE isTrashed = 0 AND purgedAt IS NULL AND name LIKE '%' || :query || '%' ORDER BY isPinned DESC, targetDateIso ASC LIMIT 50")
+    @Query("SELECT * FROM countdowns WHERE isTrashed = 0 AND purgedAt IS NULL AND name LIKE '%' || :query || '%' ESCAPE '\\' ORDER BY isPinned DESC, targetDateIso ASC LIMIT 50")
     suspend fun searchCountdowns(query: String): List<CountdownEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -539,7 +539,7 @@ interface UtilityDao {
     @Query("SELECT * FROM courses WHERE id = :id")
     suspend fun getCourseById(id: Long): CourseEntity?
 
-    @Query("SELECT * FROM courses WHERE isTrashed = 0 AND purgedAt IS NULL AND (name LIKE '%' || :query || '%' OR teacher LIKE '%' || :query || '%' OR location LIKE '%' || :query || '%') ORDER BY dayOfWeek ASC, startPeriod ASC LIMIT 50")
+    @Query("SELECT * FROM courses WHERE isTrashed = 0 AND purgedAt IS NULL AND (name LIKE '%' || :query || '%' ESCAPE '\\' OR teacher LIKE '%' || :query || '%' ESCAPE '\\' OR location LIKE '%' || :query || '%' ESCAPE '\\') ORDER BY dayOfWeek ASC, startPeriod ASC LIMIT 50")
     suspend fun searchCourses(query: String): List<CourseEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

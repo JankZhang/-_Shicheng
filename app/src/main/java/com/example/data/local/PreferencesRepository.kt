@@ -2,9 +2,11 @@ package com.example.data.local
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
@@ -17,7 +19,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
-private val Context.shichengDataStore: DataStore<Preferences> by preferencesDataStore(name = "shicheng_prefs")
+private val Context.shichengDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "shicheng_prefs",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
+)
 
 enum class SwipeAction(val label: String) {
     COMPLETE("完成"),
@@ -278,6 +283,10 @@ data class AppPreferences(
 
 class PreferencesRepository(private val context: Context) {
     private val ds = context.shichengDataStore
+
+    @Volatile
+    var lastKnownPreferences: AppPreferences? = null
+        private set
 
     private object Keys {
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
@@ -644,7 +653,7 @@ class PreferencesRepository(private val context: Context) {
             countdownExpandPast = p[Keys.COUNTDOWN_EXPAND_PAST] ?: false,
             statsSubTab = p[Keys.STATS_SUB_TAB] ?: "OVERVIEW",
             statsGranularity = p[Keys.STATS_GRANULARITY] ?: "WEEK"
-        )
+        ).also { lastKnownPreferences = it }
     }
 
     suspend fun getSnapshot(): AppPreferences = preferencesFlow.first()

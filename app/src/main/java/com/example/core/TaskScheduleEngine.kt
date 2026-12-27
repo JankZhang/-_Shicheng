@@ -38,12 +38,8 @@ object TaskScheduleEngine {
     /**
      * Whether a task belongs to the "今天" active deadline view (overdue, due today, or before its deadline).
      */
-    fun isActiveOnOrBeforeDeadline(task: TaskEntity, referenceDate: DateYmd): Boolean {
-        if (task.status != TaskStatus.TODO) return false
-        val dueAt = task.dueAt ?: return false
-        val dueDate = DateTimeUtil.fromMillis(dueAt)
-        // Overdue tasks or tasks whose deadline is on/after referenceDate are active
-        return dueDate >= referenceDate || dueDate < referenceDate
+    fun isActiveOnOrBeforeDeadline(task: TaskEntity, @Suppress("UNUSED_PARAMETER") referenceDate: DateYmd): Boolean {
+        return task.status == TaskStatus.TODO && task.dueAt != null
     }
 
     /**
@@ -92,13 +88,7 @@ object TaskScheduleEngine {
             }
         }
 
-        val perDayComparator = compareBy<TaskEntity>(
-            { !it.isPinned },
-            { it.dueAt ?: Long.MAX_VALUE },
-            { -it.effectivePriority() },
-            { -it.id }
-        )
-        map.values.forEach { it.sortWith(perDayComparator) }
+        map.values.forEach { it.sortWith(PER_DAY_COMPARATOR) }
         return map
     }
 
@@ -144,13 +134,7 @@ object TaskScheduleEngine {
             }
         }
 
-        val perDayComparator = compareBy<TaskEntity>(
-            { !it.isPinned },
-            { it.dueAt ?: Long.MAX_VALUE },
-            { -it.effectivePriority() },
-            { -it.id }
-        )
-        map.values.forEach { it.sortWith(perDayComparator) }
+        map.values.forEach { it.sortWith(PER_DAY_COMPARATOR) }
         return map
     }
 
@@ -168,6 +152,11 @@ object TaskScheduleEngine {
         }
     }
 
+    private fun formatDueWithDate(dueDate: DateYmd, timeHm: String?): String {
+        val base = dueDate.toMmDd()
+        return if (timeHm != null) "$base $timeHm" else base
+    }
+
     /**
      * Formats contextual due-date status for task cards relative to [today].
      */
@@ -177,22 +166,31 @@ object TaskScheduleEngine {
         nowMillis: Long = System.currentTimeMillis()
     ): String? {
         val dueAt = task.dueAt ?: return null
-        val dueDate = DateTimeUtil.fromMillis(dueAt)
-        val formatted = DateTimeUtil.formatTaskDue(dueAt, task.isAllDay)
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = dueAt }
+        val dueDate = DateYmd(
+            cal.get(java.util.Calendar.YEAR),
+            cal.get(java.util.Calendar.MONTH) + 1,
+            cal.get(java.util.Calendar.DAY_OF_MONTH)
+        )
+        val timeHm = if (task.isAllDay) null else TimeHm(
+            cal.get(java.util.Calendar.HOUR_OF_DAY),
+            cal.get(java.util.Calendar.MINUTE)
+        ).toHmString()
+        val formatted = formatDueWithDate(dueDate, timeHm)
         if (task.status != TaskStatus.TODO) return formatted
 
         val daysLeft = DateTimeUtil.daysBetween(today, dueDate)
-        val overdue = isTaskOverdue(task, today, nowMillis)
+        val overdue = if (task.isAllDay) dueDate < today else dueAt < nowMillis
         return when {
             overdue && daysLeft < 0 -> "已逾期 ${-daysLeft}天 · $formatted"
             overdue -> "已逾期 · $formatted"
             daysLeft == 0 -> {
-                if (task.isAllDay) "今天截止"
-                else "今天 ${DateTimeUtil.timeFromMillis(dueAt).toHmString()} 截止"
+                if (timeHm == null) "今天截止"
+                else "今天 $timeHm 截止"
             }
             daysLeft == 1 -> {
-                if (task.isAllDay) "明天截止 · 剩1天"
-                else "明天 ${DateTimeUtil.timeFromMillis(dueAt).toHmString()} 截止 · 剩1天"
+                if (timeHm == null) "明天截止 · 剩1天"
+                else "明天 $timeHm 截止 · 剩1天"
             }
             else -> "$formatted 截止 · 剩${daysLeft}天"
         }
@@ -209,11 +207,20 @@ object TaskScheduleEngine {
         nowMillis: Long = System.currentTimeMillis()
     ): String {
         val dueAt = task.dueAt ?: return "待办任务"
-        val dueDate = DateTimeUtil.fromMillis(dueAt)
-        val formatted = DateTimeUtil.formatTaskDue(dueAt, task.isAllDay)
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = dueAt }
+        val dueDate = DateYmd(
+            cal.get(java.util.Calendar.YEAR),
+            cal.get(java.util.Calendar.MONTH) + 1,
+            cal.get(java.util.Calendar.DAY_OF_MONTH)
+        )
+        val timeHm = if (task.isAllDay) null else TimeHm(
+            cal.get(java.util.Calendar.HOUR_OF_DAY),
+            cal.get(java.util.Calendar.MINUTE)
+        ).toHmString()
+        val formatted = formatDueWithDate(dueDate, timeHm)
         val daysToDue = DateTimeUtil.daysBetween(displayDate, dueDate)
-        val timeHm = if (!task.isAllDay) DateTimeUtil.timeFromMillis(dueAt).toHmString() else null
-        val overdueNow = displayDate == today && isTaskOverdue(task, today, nowMillis)
+        val overdueNow = displayDate == today && task.status == TaskStatus.TODO &&
+            (if (task.isAllDay) dueDate < today else dueAt < nowMillis)
         return when {
             daysToDue < 0 -> "已逾期 ${-daysToDue}天 · 原定 $formatted"
             overdueNow && daysToDue == 0 -> "今日已逾期 · 原定 ${timeHm ?: formatted}"
@@ -233,6 +240,47 @@ object TaskScheduleEngine {
         }
     }
 
+    private val PER_DAY_COMPARATOR: Comparator<TaskEntity> = compareBy(
+        { !it.isPinned },
+        { it.dueAt ?: Long.MAX_VALUE },
+        { -it.effectivePriority() },
+        { -it.id }
+    )
+
+    private val BASE_TASK_COMPARATOR: Comparator<TaskEntity> = compareBy(
+        { it.status == TaskStatus.DONE },
+        { !it.isPinned },
+        { if (it.isPinned) -it.pinnedAt else 0L }
+    )
+
+    private val SORT_DUE_ASC: Comparator<TaskEntity> = BASE_TASK_COMPARATOR
+        .then(compareBy<TaskEntity>({ it.dueAt == null }, { -(it.dueAt ?: Long.MIN_VALUE) }))
+        .thenByDescending { it.id }
+    private val SORT_DUE_DESC: Comparator<TaskEntity> = BASE_TASK_COMPARATOR
+        .then(compareBy<TaskEntity>({ it.dueAt == null }, { it.dueAt ?: Long.MAX_VALUE }))
+        .thenByDescending { it.id }
+    private val SORT_PRIORITY_ASC: Comparator<TaskEntity> = BASE_TASK_COMPARATOR
+        .then(compareBy<TaskEntity>({ it.effectivePriority() }, { it.dueAt ?: Long.MAX_VALUE }))
+        .thenByDescending { it.id }
+    private val SORT_PRIORITY_DESC: Comparator<TaskEntity> = BASE_TASK_COMPARATOR
+        .then(compareByDescending<TaskEntity> { it.effectivePriority() }.thenBy { it.dueAt ?: Long.MAX_VALUE })
+        .thenByDescending { it.id }
+    private val SORT_CREATED_ASC: Comparator<TaskEntity> = BASE_TASK_COMPARATOR
+        .then(compareBy<TaskEntity> { it.createdAt })
+        .thenByDescending { it.id }
+    private val SORT_CREATED_DESC: Comparator<TaskEntity> = BASE_TASK_COMPARATOR
+        .then(compareByDescending<TaskEntity> { it.createdAt })
+        .thenByDescending { it.id }
+    private val SORT_UPDATED_ASC: Comparator<TaskEntity> = BASE_TASK_COMPARATOR
+        .then(compareBy<TaskEntity> { it.updatedAt })
+        .thenByDescending { it.id }
+    private val SORT_UPDATED_DESC: Comparator<TaskEntity> = BASE_TASK_COMPARATOR
+        .then(compareByDescending<TaskEntity> { it.updatedAt })
+        .thenByDescending { it.id }
+    private val SORT_MANUAL: Comparator<TaskEntity> = BASE_TASK_COMPARATOR
+        .then(compareBy<TaskEntity> { it.manualOrder })
+        .thenByDescending { it.id }
+
     /**
      * Deterministic task & note sorting supporting creation time, latest edit time,
      * due date, priority, and manual order, with ascending/descending toggle.
@@ -242,35 +290,14 @@ object TaskScheduleEngine {
         sortOrder: TaskSortOrder,
         ascending: Boolean = false
     ): List<TaskEntity> {
-        val base = compareBy<TaskEntity>(
-            { it.status == TaskStatus.DONE },
-            { !it.isPinned },
-            { if (it.isPinned) -it.pinnedAt else 0L }
-        )
-        val secondary: Comparator<TaskEntity> = when (sortOrder) {
-            TaskSortOrder.DUE_DATE -> if (ascending) {
-                compareBy<TaskEntity>({ it.dueAt == null }, { -(it.dueAt ?: Long.MIN_VALUE) })
-            } else {
-                compareBy<TaskEntity>({ it.dueAt == null }, { it.dueAt ?: Long.MAX_VALUE })
-            }
-            TaskSortOrder.PRIORITY -> if (ascending) {
-                compareBy<TaskEntity>({ it.effectivePriority() }, { it.dueAt ?: Long.MAX_VALUE })
-            } else {
-                compareByDescending<TaskEntity> { it.effectivePriority() }.thenBy { it.dueAt ?: Long.MAX_VALUE }
-            }
-            TaskSortOrder.CREATED_AT -> if (ascending) {
-                compareBy<TaskEntity> { it.createdAt }
-            } else {
-                compareByDescending<TaskEntity> { it.createdAt }
-            }
-            TaskSortOrder.UPDATED_AT -> if (ascending) {
-                compareBy<TaskEntity> { it.updatedAt }
-            } else {
-                compareByDescending<TaskEntity> { it.updatedAt }
-            }
-            TaskSortOrder.MANUAL -> compareBy { it.manualOrder }
+        val comparator = when (sortOrder) {
+            TaskSortOrder.DUE_DATE -> if (ascending) SORT_DUE_ASC else SORT_DUE_DESC
+            TaskSortOrder.PRIORITY -> if (ascending) SORT_PRIORITY_ASC else SORT_PRIORITY_DESC
+            TaskSortOrder.CREATED_AT -> if (ascending) SORT_CREATED_ASC else SORT_CREATED_DESC
+            TaskSortOrder.UPDATED_AT -> if (ascending) SORT_UPDATED_ASC else SORT_UPDATED_DESC
+            TaskSortOrder.MANUAL -> SORT_MANUAL
         }
-        return tasks.sortedWith(base.then(secondary).thenByDescending { it.id })
+        return tasks.sortedWith(comparator)
     }
 
     /**

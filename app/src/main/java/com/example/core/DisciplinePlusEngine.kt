@@ -273,6 +273,7 @@ object DisciplinePlusEngine {
         val thisMonthDayMatch = if (ymdMatch == null && nextYearMdMatch == null && nextYearMMatch == null && ymMatch == null && yearOnlyMatch == null && nextMonthDayMatch == null) THIS_MONTH_DAY_REGEX.find(text) else null
         val monthEndMatch = if (ymdMatch == null && nextYearMdMatch == null && nextYearMMatch == null && ymMatch == null && yearOnlyMatch == null && nextMonthDayMatch == null && thisMonthDayMatch == null) MONTH_END_REGEX.find(text) else null
         val yearEndMatch = if (ymdMatch == null && nextYearMdMatch == null && nextYearMMatch == null && ymMatch == null && yearOnlyMatch == null && nextMonthDayMatch == null && thisMonthDayMatch == null && monthEndMatch == null) YEAR_END_REGEX.find(text) else null
+        val nextMonthOnlyMatch = if (ymdMatch == null && nextYearMdMatch == null && nextYearMMatch == null && ymMatch == null && yearOnlyMatch == null && nextMonthDayMatch == null && thisMonthDayMatch == null && monthEndMatch == null && yearEndMatch == null) NEXT_MONTH_ONLY_REGEX.find(text) else null
 
         when {
             ymdMatch != null -> {
@@ -357,13 +358,12 @@ object DisciplinePlusEngine {
                 dateLabel = "${today.year}年底"
                 text = text.removeRange(yearEndMatch.range).trim()
             }
-            NEXT_MONTH_ONLY_REGEX.containsMatchIn(text) -> {
-                val m = NEXT_MONTH_ONLY_REGEX.find(text)!!
+            nextMonthOnlyMatch != null -> {
                 val nextM = if (today.month == 12) 1 else today.month + 1
                 val nextY = if (today.month == 12) today.year + 1 else today.year
                 parsedDate = DateYmd(nextY, nextM, 1)
                 dateLabel = if (nextY != today.year) "${nextY}年${nextM}月" else "下个月(${nextM}月1日)"
-                text = text.removeRange(m.range).trim()
+                text = text.removeRange(nextMonthOnlyMatch.range).trim()
             }
             text.contains("大后天") -> {
                 parsedDate = today.plusDays(3); dateLabel = "大后天"
@@ -610,13 +610,17 @@ object DisciplinePlusEngine {
     }
 
     fun computeAllTimeFocusComboBonusBeans(sessions: List<FocusSessionEntity>): Int {
-        val byDay = sessions
-            .filter { it.completed && it.effectiveSeconds >= FOCUS_COMBO_MIN_SECONDS }
-            .groupBy { DateTimeUtil.fromMillis(it.finishedAt).toIsoString() }
+        val countByEpoch = HashMap<Long, Int>()
+        sessions.forEach { s ->
+            if (s.completed && s.effectiveSeconds >= FOCUS_COMBO_MIN_SECONDS) {
+                val ep = DateTimeUtil.fromMillis(s.finishedAt).toEpochDay()
+                countByEpoch[ep] = (countByEpoch[ep] ?: 0) + 1
+            }
+        }
         var total = 0
-        byDay.values.forEach { daySessions ->
+        countByEpoch.values.forEach { count ->
             var dayEarned = 0
-            for (round in 1..daySessions.size) {
+            for (round in 1..count) {
                 dayEarned = (dayEarned + comboBonusForRoundIndex(round)).coerceAtMost(FOCUS_COMBO_DAILY_CAP)
             }
             total += dayEarned
@@ -700,25 +704,41 @@ object DisciplinePlusEngine {
         }
         if (candidateDates.isEmpty()) return emptyList()
 
-        val doneTasksByDate = CompletedTaskLedger.mergeCompletedTasks(tasks, completedRecords)
-            .mapNotNull { t ->
-                val ms = t.completedAt ?: return@mapNotNull null
-                val iso = DateTimeUtil.fromMillis(ms).toIsoString()
-                if (iso in candidateDates) iso else null
+        val windowStartDate = if (month != null) DateYmd(year, month, 1) else DateYmd(year, 1, 1)
+        val windowEndDate = if (month != null) {
+            DateYmd(year, month, DateTimeUtil.daysInMonth(year, month))
+        } else {
+            DateYmd(year, 12, 31)
+        }
+        val windowStartMs = windowStartDate.toStartOfDayMillis()
+        val windowEndMs = windowEndDate.toEndOfDayMillis()
+
+        val doneTasksByDate = HashMap<String, Int>()
+        CompletedTaskLedger.mergeCompletedTasks(tasks, completedRecords).forEach { t ->
+            val ms = t.completedAt ?: return@forEach
+            if (ms !in windowStartMs..windowEndMs) return@forEach
+            val iso = DateTimeUtil.fromMillis(ms).toIsoString()
+            if (iso in candidateDates) {
+                doneTasksByDate[iso] = (doneTasksByDate[iso] ?: 0) + 1
             }
-            .groupingBy { it }
-            .eachCount()
+        }
 
-        val focusMinsByDate = focusSessions
-            .filter { it.completed && it.effectiveSeconds >= 60 }
-            .groupBy { DateTimeUtil.fromMillis(it.finishedAt).toIsoString() }
-            .filterKeys { it in candidateDates }
-            .mapValues { (_, list) -> list.sumOf { it.effectiveSeconds } / 60 }
+        val focusSecsByDate = HashMap<String, Int>()
+        focusSessions.forEach { s ->
+            if (!s.completed || s.effectiveSeconds < 60 || s.finishedAt !in windowStartMs..windowEndMs) return@forEach
+            val iso = DateTimeUtil.fromMillis(s.finishedAt).toIsoString()
+            if (iso in candidateDates) {
+                focusSecsByDate[iso] = (focusSecsByDate[iso] ?: 0) + s.effectiveSeconds
+            }
+        }
+        val focusMinsByDate = focusSecsByDate.mapValues { it.value / 60 }
 
-        val habitsByDate = HabitStatsEngine.completedLogs(habitLogs, habits)
-            .filter { it.dateIso in candidateDates }
-            .groupingBy { it.dateIso }
-            .eachCount()
+        val habitsByDate = HashMap<String, Int>()
+        HabitStatsEngine.completedLogs(habitLogs, habits).forEach { log ->
+            if (log.dateIso in candidateDates) {
+                habitsByDate[log.dateIso] = (habitsByDate[log.dateIso] ?: 0) + 1
+            }
+        }
 
         val cleanQuery = query.trim()
         return candidateDates

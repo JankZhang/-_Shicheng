@@ -353,7 +353,10 @@ internal object WidgetListQueries {
                     TaskScheduleEngine.isVisibleOnDate(t, today, today)
                 } else {
                     val dueAt = t.dueAt ?: return@filter false
-                    DateTimeUtil.fromMillis(dueAt) == targetDate && t.status != TaskStatus.TRASHED && t.status != TaskStatus.ARCHIVED
+                    DateTimeUtil.fromMillis(dueAt) == targetDate &&
+                        t.status != TaskStatus.TRASHED &&
+                        t.status != TaskStatus.ARCHIVED &&
+                        t.status != TaskStatus.PURGED_HIDDEN
                 }
             }
             .forEach { t ->

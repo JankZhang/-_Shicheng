@@ -61,12 +61,20 @@ data class DateYmd(
 
     companion object {
         fun parse(iso: String): DateYmd? {
-            val trimmed = iso.trim()
-            val parts = trimmed.split("-")
-            if (parts.size != 3) return null
-            val y = parts[0].toIntOrNull() ?: return null
-            val m = parts[1].toIntOrNull() ?: return null
-            val d = parts[2].toIntOrNull() ?: return null
+            var start = 0
+            var end = iso.length
+            while (start < end && iso[start] <= ' ') start++
+            while (end > start && iso[end - 1] <= ' ') end--
+            val len = end - start
+            if (len < 8 || len > 10) return null
+            val dash1 = iso.indexOf('-', start)
+            if (dash1 <= start || dash1 >= end) return null
+            val dash2 = iso.indexOf('-', dash1 + 1)
+            if (dash2 <= dash1 + 1 || dash2 >= end - 1) return null
+            if (iso.indexOf('-', dash2 + 1) in (dash2 + 1) until end) return null
+            val y = parsePositiveInt(iso, start, dash1)
+            val m = parsePositiveInt(iso, dash1 + 1, dash2)
+            val d = parsePositiveInt(iso, dash2 + 1, end)
             if (y !in 1900..2100 || m !in 1..12) return null
             val maxD = DateTimeUtil.daysInMonth(y, m)
             if (d !in 1..maxD) return null
@@ -88,17 +96,32 @@ data class TimeHm(val hour: Int, val minute: Int) : Comparable<TimeHm> {
     fun totalMinutes(): Int = hour * 60 + minute
 
     companion object {
-        private val HM_REGEX = Regex("^(\\d{1,2}):(\\d{2})$")
-
         fun parse(text: String): TimeHm? {
-            val trimmed = text.trim()
-            val match = HM_REGEX.matchEntire(trimmed) ?: return null
-            val h = match.groupValues[1].toIntOrNull() ?: return null
-            val m = match.groupValues[2].toIntOrNull() ?: return null
+            var start = 0
+            var end = text.length
+            while (start < end && text[start] <= ' ') start++
+            while (end > start && text[end - 1] <= ' ') end--
+            val len = end - start
+            if (len != 4 && len != 5) return null
+            val colon = end - 3
+            if (text[colon] != ':') return null
+            val h = parsePositiveInt(text, start, colon)
+            val m = parsePositiveInt(text, colon + 1, end)
             if (h !in 0..23 || m !in 0..59) return null
             return TimeHm(h, m)
         }
     }
+}
+
+private fun parsePositiveInt(s: String, start: Int, end: Int): Int {
+    if (start >= end) return -1
+    var acc = 0
+    for (i in start until end) {
+        val d = s[i] - '0'
+        if (d !in 0..9) return -1
+        acc = acc * 10 + d
+    }
+    return acc
 }
 
 private fun StringBuilder.appendTwoDigits(v: Int) {
@@ -245,8 +268,14 @@ object DateTimeUtil {
         return date.plusDays(-diff)
     }
 
-    fun weekDayOrder(weekStartIso: Int): List<Int> =
-        (0 until 7).map { ((weekStartIso - 1 + it) % 7) + 1 }
+    private val WEEK_DAY_ORDERS: Array<List<Int>> = Array(7) { idx ->
+        List(7) { offset -> ((idx + offset) % 7) + 1 }
+    }
+
+    fun weekDayOrder(weekStartIso: Int): List<Int> {
+        val idx = ((weekStartIso - 1) % 7 + 7) % 7
+        return WEEK_DAY_ORDERS[idx]
+    }
 
     fun weekdayShortCn(isoDow: Int): String = when (isoDow) {
         1 -> "一"
@@ -262,25 +291,60 @@ object DateTimeUtil {
     fun weekdayFullCn(isoDow: Int): String = "周${weekdayShortCn(isoDow)}"
 
     fun formatTaskDue(dueAt: Long, isAllDay: Boolean): String {
-        val d = fromMillis(dueAt)
-        return if (isAllDay) {
-            d.toMmDd()
-        } else {
-            val t = timeFromMillis(dueAt)
-            "${d.toMmDd()} ${t.toHmString()}"
+        val cal = threadCal()
+        cal.timeInMillis = dueAt
+        val month = cal.get(Calendar.MONTH) + 1
+        val day = cal.get(Calendar.DAY_OF_MONTH)
+        if (isAllDay) {
+            return buildString(5) {
+                appendTwoDigits(month)
+                append('-')
+                appendTwoDigits(day)
+            }
+        }
+        val hour = cal.get(Calendar.HOUR_OF_DAY)
+        val minute = cal.get(Calendar.MINUTE)
+        return buildString(11) {
+            appendTwoDigits(month)
+            append('-')
+            appendTwoDigits(day)
+            append(' ')
+            appendTwoDigits(hour)
+            append(':')
+            appendTwoDigits(minute)
         }
     }
 
     fun formatNotificationTime(timestamp: Long, now: Long = System.currentTimeMillis()): String {
-        val target = fromMillis(timestamp)
-        val today = fromMillis(now)
-        val yesterday = today.plusDays(-1)
-        val hm = timeFromMillis(timestamp).toHmString()
+        val cal = threadCal()
+        cal.timeInMillis = timestamp
+        val ty = cal.get(Calendar.YEAR)
+        val tm = cal.get(Calendar.MONTH) + 1
+        val td = cal.get(Calendar.DAY_OF_MONTH)
+        val th = cal.get(Calendar.HOUR_OF_DAY)
+        val tmin = cal.get(Calendar.MINUTE)
+
+        cal.timeInMillis = now
+        val ny = cal.get(Calendar.YEAR)
+        val nm = cal.get(Calendar.MONTH) + 1
+        val nd = cal.get(Calendar.DAY_OF_MONTH)
+
+        val targetEpoch = toEpochDay(ty, tm, td)
+        val todayEpoch = toEpochDay(ny, nm, nd)
         return when {
-            target == today -> hm
-            target == yesterday -> "昨天 $hm"
-            target.year == today.year -> "${target.toMmDd()} $hm"
-            else -> target.toIsoString()
+            targetEpoch == todayEpoch -> buildString(5) {
+                appendTwoDigits(th); append(':'); appendTwoDigits(tmin)
+            }
+            targetEpoch == todayEpoch - 1L -> buildString(8) {
+                append("昨天 "); appendTwoDigits(th); append(':'); appendTwoDigits(tmin)
+            }
+            ty == ny -> buildString(11) {
+                appendTwoDigits(tm); append('-'); appendTwoDigits(td); append(' ')
+                appendTwoDigits(th); append(':'); appendTwoDigits(tmin)
+            }
+            else -> buildString(10) {
+                appendFourDigits(ty); append('-'); appendTwoDigits(tm); append('-'); appendTwoDigits(td)
+            }
         }
     }
 
@@ -301,13 +365,30 @@ object DateTimeUtil {
     }
 
     fun formatCompactDateTime(millis: Long, today: DateYmd = today()): String {
-        val target = fromMillis(millis)
-        val hm = timeFromMillis(millis).toHmString()
+        val cal = threadCal()
+        cal.timeInMillis = millis
+        val ty = cal.get(Calendar.YEAR)
+        val tm = cal.get(Calendar.MONTH) + 1
+        val td = cal.get(Calendar.DAY_OF_MONTH)
+        val th = cal.get(Calendar.HOUR_OF_DAY)
+        val tmin = cal.get(Calendar.MINUTE)
+        val targetEpoch = toEpochDay(ty, tm, td)
+        val todayEpoch = today.toEpochDay()
         return when {
-            target == today -> "今天 $hm"
-            target == today.plusDays(-1) -> "昨天 $hm"
-            target.year == today.year -> "${target.toMmDd()} $hm"
-            else -> "${target.toIsoString()} $hm"
+            targetEpoch == todayEpoch -> buildString(8) {
+                append("今天 "); appendTwoDigits(th); append(':'); appendTwoDigits(tmin)
+            }
+            targetEpoch == todayEpoch - 1L -> buildString(8) {
+                append("昨天 "); appendTwoDigits(th); append(':'); appendTwoDigits(tmin)
+            }
+            ty == today.year -> buildString(11) {
+                appendTwoDigits(tm); append('-'); appendTwoDigits(td); append(' ')
+                appendTwoDigits(th); append(':'); appendTwoDigits(tmin)
+            }
+            else -> buildString(16) {
+                appendFourDigits(ty); append('-'); appendTwoDigits(tm); append('-'); appendTwoDigits(td)
+                append(' '); appendTwoDigits(th); append(':'); appendTwoDigits(tmin)
+            }
         }
     }
 

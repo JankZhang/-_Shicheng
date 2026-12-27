@@ -854,8 +854,8 @@ internal fun MonthViewContent(
 
 
 private val WEEK_PAGER_BASE_DATE = DateYmd(2020, 1, 6) // Monday
-private const val WEEK_PAGER_CENTER = 520
-private const val WEEK_PAGER_COUNT = 1041
+private const val WEEK_PAGER_CENTER = 6300
+private const val WEEK_PAGER_COUNT = 12601
 
 private fun weekStartToPage(weekStart: DateYmd, weekStartDay: Int): Int {
     val anchor = DateTimeUtil.startOfWeek(WEEK_PAGER_BASE_DATE, weekStartDay)

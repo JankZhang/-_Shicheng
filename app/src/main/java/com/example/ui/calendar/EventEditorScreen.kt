@@ -86,6 +86,7 @@ fun EventEditorScreen(
 
     var loaded by remember(eventId, splitInstanceDateIso) { mutableStateOf(eventId == null) }
     var existing by remember(eventId, splitInstanceDateIso) { mutableStateOf<CalendarEventEntity?>(null) }
+    var isSaving by remember { mutableStateOf(false) }
 
     var entryType by remember { mutableStateOf(EventEditorEntryType.EVENT) }
     var title by remember { mutableStateOf("") }
@@ -111,39 +112,42 @@ fun EventEditorScreen(
     LaunchedEffect(eventId, splitInstanceDateIso) {
         if (eventId != null) {
             val ev = vm.repo.getEventById(eventId)
-            if (ev != null) {
-                existing = ev
-                title = ev.title
-                if (splitInstanceDate != null) {
-                    val duration = (ev.endTime - ev.startTime).coerceAtLeast(0L)
-                    val origStartDate = DateTimeUtil.fromMillis(ev.startTime)
-                    val origEndDate = DateTimeUtil.fromMillis(ev.endTime).let { if (it < origStartDate) origStartDate else it }
-                    val allDaySpanDays = DateTimeUtil.daysBetween(origStartDate, origEndDate).coerceAtLeast(0)
-                    val startHm = DateTimeUtil.timeFromMillis(ev.startTime)
-                    startTime = if (ev.isAllDay) {
-                        splitInstanceDate.toStartOfDayMillis()
-                    } else {
-                        splitInstanceDate.toMillisAt(startHm.hour, startHm.minute)
-                    }
-                    endTime = if (ev.isAllDay) {
-                        splitInstanceDate.plusDays(allDaySpanDays).toEndOfDayMillis()
-                    } else {
-                        startTime + duration
-                    }
-                    recurrenceRule = null
-                    customReminderTokens = emptyList()
-                } else {
-                    startTime = ev.startTime
-                    endTime = ev.endTime
-                    recurrenceRule = ev.recurrenceRule
-                    customReminderTokens = ReminderScheduler.parseCustomDateTimeTokens(ev.customRemindersCsv)
-                }
-                isAllDay = ev.isAllDay
-                location = ev.location
-                notes = ev.notes
-                reminderOffsets = ev.reminderOffsetsCsv.split(",").mapNotNull { it.trim().toIntOrNull() }.toSet()
-                colorArgb = ev.colorArgb
+            if (ev == null) {
+                vm.showMessage("该日程已不存在")
+                onBack()
+                return@LaunchedEffect
             }
+            existing = ev
+            title = ev.title
+            if (splitInstanceDate != null) {
+                val duration = (ev.endTime - ev.startTime).coerceAtLeast(0L)
+                val origStartDate = DateTimeUtil.fromMillis(ev.startTime)
+                val origEndDate = DateTimeUtil.fromMillis(ev.endTime).let { if (it < origStartDate) origStartDate else it }
+                val allDaySpanDays = DateTimeUtil.daysBetween(origStartDate, origEndDate).coerceAtLeast(0)
+                val startHm = DateTimeUtil.timeFromMillis(ev.startTime)
+                startTime = if (ev.isAllDay) {
+                    splitInstanceDate.toStartOfDayMillis()
+                } else {
+                    splitInstanceDate.toMillisAt(startHm.hour, startHm.minute)
+                }
+                endTime = if (ev.isAllDay) {
+                    splitInstanceDate.plusDays(allDaySpanDays).toEndOfDayMillis()
+                } else {
+                    startTime + duration
+                }
+                recurrenceRule = null
+                customReminderTokens = emptyList()
+            } else {
+                startTime = ev.startTime
+                endTime = ev.endTime
+                recurrenceRule = ev.recurrenceRule
+                customReminderTokens = ReminderScheduler.parseCustomDateTimeTokens(ev.customRemindersCsv)
+            }
+            isAllDay = ev.isAllDay
+            location = ev.location
+            notes = ev.notes
+            reminderOffsets = ev.reminderOffsetsCsv.split(",").mapNotNull { it.trim().toIntOrNull() }.toSet()
+            colorArgb = ev.colorArgb
             loaded = true
         }
     }
@@ -237,42 +241,49 @@ fun EventEditorScreen(
                         }
                     }
                     Button(
+                        enabled = loaded && !isSaving,
                         onClick = {
+                            if (isSaving) return@Button
                             if (entryType == EventEditorEntryType.BUSY) {
+                                isSaving = true
                                 scope.launch {
-                                    val busyDate = DateTimeUtil.fromMillis(startTime)
-                                    val startHm = DateTimeUtil.timeFromMillis(startTime)
-                                    val endDate = DateTimeUtil.fromMillis(endTime)
-                                    val endHm = DateTimeUtil.timeFromMillis(endTime)
-                                    val busyStartMs = busyDate.toMillisAt(startHm.hour, startHm.minute)
-                                    val rawEndMs = if (endDate == busyDate) {
-                                        busyDate.toMillisAt(endHm.hour, endHm.minute)
-                                    } else {
-                                        busyDate.toMillisAt(23, 55)
-                                    }
-                                    val busyEndMs = if (rawEndMs > busyStartMs) {
-                                        rawEndMs
-                                    } else {
-                                        (busyStartMs + 30 * 60_000L).coerceAtMost(busyDate.toMillisAt(23, 59))
-                                    }
-                                    val busyNote = title.trim().ifBlank { notes.trim() }
-                                    vm.repo.addBusyBlock(
-                                        BusyBlockEntity(
-                                            dateIso = busyDate.toIsoString(),
-                                            startTime = busyStartMs,
-                                            endTime = busyEndMs,
-                                            note = busyNote
-                                        )
-                                    )
-                                    if (eventId != null) {
-                                        if (splitInstanceDate != null) {
-                                            vm.repo.deleteRecurringEventScope(eventId, splitInstanceDate, 0)
+                                    try {
+                                        val busyDate = DateTimeUtil.fromMillis(startTime)
+                                        val startHm = DateTimeUtil.timeFromMillis(startTime)
+                                        val endDate = DateTimeUtil.fromMillis(endTime)
+                                        val endHm = DateTimeUtil.timeFromMillis(endTime)
+                                        val busyStartMs = busyDate.toMillisAt(startHm.hour, startHm.minute)
+                                        val rawEndMs = if (endDate == busyDate) {
+                                            busyDate.toMillisAt(endHm.hour, endHm.minute)
                                         } else {
-                                            vm.repo.moveEventToTrash(eventId)
+                                            busyDate.toMillisAt(23, 55)
                                         }
+                                        val busyEndMs = if (rawEndMs > busyStartMs) {
+                                            rawEndMs
+                                        } else {
+                                            (busyStartMs + 30 * 60_000L).coerceAtMost(busyDate.toMillisAt(23, 59))
+                                        }
+                                        val busyNote = title.trim().ifBlank { notes.trim() }
+                                        vm.repo.addBusyBlock(
+                                            BusyBlockEntity(
+                                                dateIso = busyDate.toIsoString(),
+                                                startTime = busyStartMs,
+                                                endTime = busyEndMs,
+                                                note = busyNote
+                                            )
+                                        )
+                                        if (eventId != null) {
+                                            if (splitInstanceDate != null) {
+                                                vm.repo.deleteRecurringEventScope(eventId, splitInstanceDate, 0)
+                                            } else {
+                                                vm.repo.moveEventToTrash(eventId)
+                                            }
+                                        }
+                                        vm.showMessage(if (eventId == null) "已添加占用时段" else "已转为占用时段")
+                                        onBack()
+                                    } finally {
+                                        isSaving = false
                                     }
-                                    vm.showMessage(if (eventId == null) "已添加占用时段" else "已转为占用时段")
-                                    onBack()
                                 }
                                 return@Button
                             }
@@ -281,60 +292,65 @@ fun EventEditorScreen(
                                 vm.showMessage("请输入日程标题")
                                 return@Button
                             }
+                            isSaving = true
                             scope.launch {
-                                val base = existing ?: CalendarEventEntity(title = cleanTitle, startTime = startTime, endTime = endTime)
-                                val finalStartTime = if (isAllDay) {
-                                    DateTimeUtil.fromMillis(startTime).toStartOfDayMillis()
-                                } else {
-                                    startTime
-                                }
-                                val finalEndTime = if (isAllDay) {
-                                    val sDay = DateTimeUtil.fromMillis(finalStartTime)
-                                    val eDay = DateTimeUtil.fromMillis(endTime).let { if (it < sDay) sDay else it }
-                                    eDay.toEndOfDayMillis()
-                                } else {
-                                    if (endTime < finalStartTime) finalStartTime else endTime
-                                }
-                                val savedEntity = base.copy(
-                                    title = cleanTitle,
-                                    startTime = finalStartTime,
-                                    endTime = finalEndTime,
-                                    isAllDay = isAllDay,
-                                    location = location.trim(),
-                                    notes = notes.trim(),
-                                    recurrenceRule = recurrenceRule,
-                                    reminderOffsetsCsv = reminderOffsets.sorted().joinToString(","),
-                                    customRemindersCsv = customReminderTokens.distinct().sorted().joinToString(","),
-                                    colorArgb = colorArgb
-                                )
-                                val newId = if (isSplittingInstance && eventId != null && splitInstanceDate != null) {
-                                    val splitId = vm.repo.saveSplitRecurringEventInstance(
-                                        parentEventId = eventId,
-                                        instanceDate = splitInstanceDate,
-                                        editedEvent = savedEntity
+                                try {
+                                    val base = existing ?: CalendarEventEntity(title = cleanTitle, startTime = startTime, endTime = endTime)
+                                    val finalStartTime = if (isAllDay) {
+                                        DateTimeUtil.fromMillis(startTime).toStartOfDayMillis()
+                                    } else {
+                                        startTime
+                                    }
+                                    val finalEndTime = if (isAllDay) {
+                                        val sDay = DateTimeUtil.fromMillis(finalStartTime)
+                                        val eDay = DateTimeUtil.fromMillis(endTime).let { if (it < sDay) sDay else it }
+                                        eDay.toEndOfDayMillis()
+                                    } else {
+                                        if (endTime < finalStartTime) finalStartTime else endTime
+                                    }
+                                    val savedEntity = base.copy(
+                                        title = cleanTitle,
+                                        startTime = finalStartTime,
+                                        endTime = finalEndTime,
+                                        isAllDay = isAllDay,
+                                        location = location.trim(),
+                                        notes = notes.trim(),
+                                        recurrenceRule = recurrenceRule,
+                                        reminderOffsetsCsv = reminderOffsets.sorted().joinToString(","),
+                                        customRemindersCsv = customReminderTokens.distinct().sorted().joinToString(","),
+                                        colorArgb = colorArgb
                                     )
-                                    if (splitId == null) {
-                                        vm.showMessage("例外已达上限，无法拆分此实例")
-                                        return@launch
+                                    val newId = if (isSplittingInstance && eventId != null && splitInstanceDate != null) {
+                                        val splitId = vm.repo.saveSplitRecurringEventInstance(
+                                            parentEventId = eventId,
+                                            instanceDate = splitInstanceDate,
+                                            editedEvent = savedEntity
+                                        )
+                                        if (splitId == null) {
+                                            vm.showMessage("例外已达上限，无法拆分此实例")
+                                            return@launch
+                                        }
+                                        splitId
+                                    } else {
+                                        vm.repo.saveEvent(savedEntity)
                                     }
-                                    splitId
-                                } else {
-                                    vm.repo.saveEvent(savedEntity)
+                                    val persisted = vm.repo.getEventById(newId) ?: savedEntity.copy(id = newId)
+                                    vm.systemCalendarSync.writeBackIfEnabled(persisted)
+                                    vm.showMessage(
+                                        when {
+                                            isSplittingInstance -> "已保存此日程实例"
+                                            eventId == null -> "日程已创建"
+                                            else -> "日程已保存"
+                                        }
+                                    )
+                                    onBack()
+                                } finally {
+                                    isSaving = false
                                 }
-                                val persisted = vm.repo.getEventById(newId) ?: savedEntity.copy(id = newId)
-                                vm.systemCalendarSync.writeBackIfEnabled(persisted)
-                                vm.showMessage(
-                                    when {
-                                        isSplittingInstance -> "已保存此日程实例"
-                                        eventId == null -> "日程已创建"
-                                        else -> "日程已保存"
-                                    }
-                                )
-                                onBack()
                             }
                         },
                         modifier = Modifier.testTag("event_save_button")
-                    ) { Text("保存") }
+                    ) { Text(if (isSaving) "保存中…" else "保存") }
                 }
             )
         }

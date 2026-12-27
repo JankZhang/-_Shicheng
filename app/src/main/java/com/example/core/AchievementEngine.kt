@@ -189,6 +189,23 @@ object AchievementEngine {
     const val BLESSING_LT_100 = "lt_stage_100"
     const val BLESSING_ALL_COMPLETE = "all_achievements_grand_slam"
 
+    data class PreparsedActiveHabit(
+        val id: Long,
+        val createdEpochDay: Long?,
+        val scheduledWeekdayMask: Int,
+        val freezeStarts: LongArray,
+        val freezeEnds: LongArray
+    ) {
+        fun isScheduledAndActiveOn(epochDay: Long, dow: Int): Boolean {
+            if (createdEpochDay != null && epochDay < createdEpochDay) return false
+            if ((scheduledWeekdayMask and (1 shl dow)) == 0) return false
+            for (i in freezeStarts.indices) {
+                if (epochDay >= freezeStarts[i] && epochDay <= freezeEnds[i]) return false
+            }
+            return true
+        }
+    }
+
     data class DailyActivityIndex(
         val tasksDoneByDate: Map<DateYmd, Int>,
         val focusTotalMinsByDate: Map<DateYmd, Int>,
@@ -201,7 +218,8 @@ object AchievementEngine {
         val activeHabits: List<HabitEntity>,
         val focusActiveDates: Set<DateYmd>,
         val taskActiveDates: Set<DateYmd>,
-        val allActiveDates: Set<DateYmd>
+        val allActiveDates: Set<DateYmd>,
+        val preparsedActiveHabits: List<PreparsedActiveHabit> = emptyList()
     )
 
     fun buildActivityIndex(
@@ -216,14 +234,14 @@ object AchievementEngine {
         subtasksById: Map<Long, SubtaskEntity> = emptyMap()
     ): DailyActivityIndex {
         val nonNoteDoneTasks = CompletedTaskLedger.mergeCompletedTasks(tasks, completedRecords)
-            .filter { it.completedAt != null }
         val tasksDoneByDate = HashMap<DateYmd, Int>()
         nonNoteDoneTasks.forEach { t ->
-            val d = DateTimeUtil.fromMillis(t.completedAt!!)
+            val completedAt = t.completedAt ?: return@forEach
+            val d = DateTimeUtil.fromMillis(completedAt)
             tasksDoneByDate[d] = (tasksDoneByDate[d] ?: 0) + 1
         }
 
-        val tasksById = tasks.associateBy { it.id }
+        val tasksById = if (excludedGoalKeywords.isNotEmpty()) tasks.associateBy { it.id } else emptyMap()
         val focusTotalSecsByDate = HashMap<DateYmd, Int>()
         val focusGoalSecsByDate = HashMap<DateYmd, Int>()
         val focusPomosByDate = HashMap<DateYmd, Int>()
@@ -246,6 +264,28 @@ object AchievementEngine {
         val nonTrashedById = nonTrashedHabits.associateBy { it.id }
         val activeHabits = nonTrashedHabits.filter { !it.isArchived }
         val freezesByHabitId = habitFreezes.groupBy { it.habitId }
+        val preparsedActiveHabits = activeHabits.map { habit ->
+            var mask = 0
+            HabitStatsEngine.scheduledWeekdays(habit).forEach { dow ->
+                if (dow in 1..7) mask = mask or (1 shl dow)
+            }
+            val freezes = freezesByHabitId[habit.id].orEmpty()
+            val starts = ArrayList<Long>(freezes.size)
+            val ends = ArrayList<Long>(freezes.size)
+            freezes.forEach { f ->
+                val fStart = DateYmd.parse(f.startDateIso) ?: return@forEach
+                val fEnd = f.endDateIso?.let { DateYmd.parse(it) }
+                starts.add(fStart.toEpochDay())
+                ends.add(fEnd?.toEpochDay() ?: Long.MAX_VALUE)
+            }
+            PreparsedActiveHabit(
+                id = habit.id,
+                createdEpochDay = DateYmd.parse(habit.createdDateIso)?.toEpochDay(),
+                scheduledWeekdayMask = mask,
+                freezeStarts = starts.toLongArray(),
+                freezeEnds = ends.toLongArray()
+            )
+        }
         val habitCheckInsByDate = HashMap<DateYmd, Int>()
         val checkedHabitIdsByDate = HashMap<DateYmd, MutableSet<Long>>()
         val skippedHabitIdsByDate = HashMap<DateYmd, MutableSet<Long>>()
@@ -281,22 +321,25 @@ object AchievementEngine {
             activeHabits = activeHabits,
             focusActiveDates = focusActiveDates,
             taskActiveDates = taskActiveDates,
-            allActiveDates = allActiveDates
+            allActiveDates = allActiveDates,
+            preparsedActiveHabits = preparsedActiveHabits
         )
     }
 
     private fun computeLongestConsecutiveDays(dates: Set<DateYmd>): Int {
         if (dates.isEmpty()) return 0
-        val sorted = dates.sorted()
+        val epochs = LongArray(dates.size)
+        var i = 0
+        for (d in dates) epochs[i++] = d.toEpochDay()
+        epochs.sort()
         var longest = 1
         var current = 1
-        for (i in 1 until sorted.size) {
-            val prev = sorted[i - 1]
-            val cur = sorted[i]
-            if (prev.plusDays(1) == cur) {
+        for (j in 1 until epochs.size) {
+            val diff = epochs[j] - epochs[j - 1]
+            if (diff == 1L) {
                 current++
                 if (current > longest) longest = current
-            } else if (prev != cur) {
+            } else if (diff > 1L) {
                 current = 1
             }
         }
@@ -314,20 +357,31 @@ object AchievementEngine {
         val safeGoal = dailyFocusGoalMinutes.coerceAtLeast(10)
 
         val skippedOnDay = index.skippedHabitIdsByDate[date].orEmpty()
-        val scheduledHabits = index.activeHabits.filter { habit ->
-            val created = DateYmd.parse(habit.createdDateIso)
-            val existedOnDate = created == null || date >= created
-            if (!existedOnDate || !HabitStatsEngine.isScheduledDay(habit, date)) return@filter false
-            val isFrozen = HabitStatsEngine.isFrozenOn(index.freezesByHabitId[habit.id].orEmpty(), date) != null
-            val isSkipped = habit.id in skippedOnDay
-            !isFrozen && !isSkipped
-        }
         val checkedOnDay = index.checkedHabitIdsByDate[date].orEmpty()
-        val habitDueCount = scheduledHabits.size
-        val habitCheckedScheduled = if (habitDueCount > 0) {
-            scheduledHabits.count { it.id in checkedOnDay }
+        var habitDueCount = 0
+        var habitCheckedScheduled = 0
+        if (index.preparsedActiveHabits.isNotEmpty() || index.activeHabits.isEmpty()) {
+            val epochDay = date.toEpochDay()
+            val dow = date.dayOfWeekIso()
+            for (h in index.preparsedActiveHabits) {
+                if (h.id in skippedOnDay) continue
+                if (!h.isScheduledAndActiveOn(epochDay, dow)) continue
+                habitDueCount++
+                if (h.id in checkedOnDay) habitCheckedScheduled++
+            }
         } else {
-            checkedOnDay.size
+            for (habit in index.activeHabits) {
+                val created = DateYmd.parse(habit.createdDateIso)
+                if (created != null && date < created) continue
+                if (!HabitStatsEngine.isScheduledDay(habit, date)) continue
+                if (habit.id in skippedOnDay) continue
+                if (HabitStatsEngine.isFrozenOn(index.freezesByHabitId[habit.id].orEmpty(), date) != null) continue
+                habitDueCount++
+                if (habit.id in checkedOnDay) habitCheckedScheduled++
+            }
+        }
+        if (habitDueCount == 0) {
+            habitCheckedScheduled = checkedOnDay.size
         }
         val habitTarget = if (habitDueCount > 0) habitDueCount else 1
         val habitAllDone = if (habitDueCount > 0) habitCheckedScheduled >= habitDueCount else checkedOnDay.isNotEmpty()
@@ -921,9 +975,10 @@ object AchievementEngine {
         excludedGoalKeywords: Set<String> = emptySet(),
         completedRecords: List<CompletedTaskRecordEntity> = emptyList(),
         subtasksById: Map<Long, SubtaskEntity> = emptyMap(),
-        habitFreezes: List<HabitFreezeEntity> = emptyList()
+        habitFreezes: List<HabitFreezeEntity> = emptyList(),
+        prebuiltIndex: DailyActivityIndex? = null
     ): PeriodAchievementReport {
-        val index = buildActivityIndex(
+        val index = prebuiltIndex ?: buildActivityIndex(
             tasks = tasks,
             focusSessions = focusSessions,
             habits = habits,

@@ -77,7 +77,48 @@ import com.example.system.TaskFocusLaunchRequest
 import com.example.ui.ShichengViewModel
 import com.example.ui.components.*
 import com.example.ui.theme.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private data class HomeDayLoadInput(
+    val needDayLoad: Boolean,
+    val events: List<CalendarEventEntity>,
+    val courses: List<CourseEntity>,
+    val periodTimes: List<PeriodTimeEntity>,
+    val busyBlocks: List<BusyBlockEntity>,
+    val semesterStartDateIso: String,
+    val dailyRoutineJson: String,
+    val today: DateYmd,
+    val todayIso: String
+)
+
+private data class HomeDoneTimelineInput(
+    val needDoneTimeline: Boolean,
+    val today: DateYmd,
+    val tasks: List<TaskEntity>,
+    val completedTaskRecords: List<CompletedTaskRecordEntity>,
+    val focusSessions: List<FocusSessionEntity>,
+    val habits: List<HabitEntity>,
+    val habitLogs: List<HabitLogEntity>,
+    val unplannedWinsJson: String,
+    val notToDoJson: String
+)
+
+private data class HomePrereqInput(
+    val tasksById: Map<Long, TaskEntity>,
+    val subtasks: List<SubtaskEntity>,
+    val subtasksById: Map<Long, SubtaskEntity>,
+    val prereqMap: Map<Long, List<Long>>,
+    val completedRecordIds: Set<Long>,
+    val today: DateYmd
+)
+
+private data class HomePrereqMetrics(
+    val blockingPrereqTitlesByTask: Map<Long, List<String>> = emptyMap(),
+    val blockingPrereqTitlesBySubtask: Map<Long, List<String>> = emptyMap(),
+    val unlocksCountByNode: Map<Long, Int> = emptyMap()
+)
 
 enum class TaskSmartFilter(val label: String) {
     TODAY("今天"),
@@ -265,33 +306,17 @@ fun TasksHomeScreen(
         }
     }
 
-    val needTrashMeta = isTrashView || showMoreMenu || showViewPickerSheet || showEmptyTrashConfirm
-    val needArchiveMeta = isArchiveView || showMoreMenu || showViewPickerSheet
     val needDayLoad = (!prefs.minimalHomeWorkspace && prefs.homeShowRitualBanners && isTodaySmartView && !multiSelectMode) || showMorningStartSheet
     val needDoneTimeline = !prefs.minimalHomeWorkspace && isTodaySmartView && !multiSelectMode
     val needStreakStrip = !prefs.minimalHomeWorkspace && !isTrashView && !isArchiveView && !multiSelectMode
 
-    val events = if (needDayLoad || needTrashMeta || quickTimeboxTarget != null) {
-        vm.events.collectAsStateWithLifecycle().value
-    } else emptyList()
-    val habits = if (needArchiveMeta || needTrashMeta || needDoneTimeline || showEveningWindDownSheet) {
-        vm.habits.collectAsStateWithLifecycle().value
-    } else emptyList()
-    val habitLogs = if (needDoneTimeline || showEveningWindDownSheet || isTrashView) {
-        vm.habitLogs.collectAsStateWithLifecycle().value
-    } else emptyList()
-    val countdowns = if (needTrashMeta) {
-        vm.countdowns.collectAsStateWithLifecycle().value
-    } else emptyList()
-    val courses = if (needDayLoad || needTrashMeta || quickTimeboxTarget != null) {
-        vm.courses.collectAsStateWithLifecycle().value
-    } else emptyList()
-    val periodTimes = if (needDayLoad || quickTimeboxTarget != null) {
-        vm.periodTimes.collectAsStateWithLifecycle().value
-    } else emptyList()
-    val busyBlocks = if (needDayLoad || quickTimeboxTarget != null) {
-        vm.busyBlocks.collectAsStateWithLifecycle().value
-    } else emptyList()
+    val events by vm.events.collectAsStateWithLifecycle()
+    val habits by vm.habits.collectAsStateWithLifecycle()
+    val habitLogs by vm.habitLogs.collectAsStateWithLifecycle()
+    val countdowns by vm.countdowns.collectAsStateWithLifecycle()
+    val courses by vm.courses.collectAsStateWithLifecycle()
+    val periodTimes by vm.periodTimes.collectAsStateWithLifecycle()
+    val busyBlocks by vm.busyBlocks.collectAsStateWithLifecycle()
 
     val today by vm.currentDate.collectAsStateWithLifecycle()
 
@@ -439,33 +464,57 @@ fun TasksHomeScreen(
             deletedDoneMitSnaps.isEmpty() &&
             prefs.dailyMitClearedDateIso != todayIso
     }
-    val todayDayLoad = remember(events, courses, periodTimes, busyBlocks, prefs.semesterStartDateIso, prefs.dailyRoutineJson, today) {
-        val todayEvents = events.filter { ev ->
-            !ev.isTrashed &&
-                !com.example.core.TimeboxEventUtil.isTaskTimeboxEvent(ev) &&
-                RecurrenceEngine.resolveEventOccurrenceOnDate(
-                    startTime = ev.startTime,
-                    endTime = ev.endTime,
-                    isAllDay = ev.isAllDay,
-                    recurrenceRule = ev.recurrenceRule,
-                    exceptionDatesCsv = ev.exceptionDatesCsv,
-                    targetDate = today
-                ) != null
-        }
-        val todayBusy = busyBlocks.filter { it.dateIso == todayIso }
-        val todayCourses = CourseScheduleEngine.coursesForDate(courses, prefs.semesterStartDateIso, today).second
-        com.example.core.MotivationAdvancedEngine.estimateDayLoad(
-            events = todayEvents,
-            coursesToday = todayCourses,
+    val dayLoadInput = remember(needDayLoad, events, courses, periodTimes, busyBlocks, prefs.semesterStartDateIso, prefs.dailyRoutineJson, today, todayIso) {
+        HomeDayLoadInput(
+            needDayLoad = needDayLoad,
+            events = events,
+            courses = courses,
             periodTimes = periodTimes,
-            busyBlocks = todayBusy,
-            targetDate = today,
-            dailyRoutineJson = prefs.dailyRoutineJson
+            busyBlocks = busyBlocks,
+            semesterStartDateIso = prefs.semesterStartDateIso,
+            dailyRoutineJson = prefs.dailyRoutineJson,
+            today = today,
+            todayIso = todayIso
         )
     }
-    val rewardWallet = if (needStreakStrip || showRewardShopSheet) {
-        vm.rewardWallet.collectAsStateWithLifecycle().value
-    } else vm.rewardWallet.value
+    val todayDayLoad by produceState(
+        initialValue = com.example.core.DayLoadEstimate(0, 0, 0, 0, ""),
+        key1 = dayLoadInput
+    ) {
+        value = if (!dayLoadInput.needDayLoad) {
+            com.example.core.DayLoadEstimate(0, 0, 0, 0, "")
+        } else {
+            withContext(Dispatchers.Default) {
+                val todayEvents = dayLoadInput.events.filter { ev ->
+                    !ev.isTrashed &&
+                        !com.example.core.TimeboxEventUtil.isTaskTimeboxEvent(ev) &&
+                        RecurrenceEngine.resolveEventOccurrenceOnDate(
+                            startTime = ev.startTime,
+                            endTime = ev.endTime,
+                            isAllDay = ev.isAllDay,
+                            recurrenceRule = ev.recurrenceRule,
+                            exceptionDatesCsv = ev.exceptionDatesCsv,
+                            targetDate = dayLoadInput.today
+                        ) != null
+                }
+                val todayBusy = dayLoadInput.busyBlocks.filter { it.dateIso == dayLoadInput.todayIso }
+                val todayCourses = CourseScheduleEngine.coursesForDate(
+                    dayLoadInput.courses,
+                    dayLoadInput.semesterStartDateIso,
+                    dayLoadInput.today
+                ).second
+                com.example.core.MotivationAdvancedEngine.estimateDayLoad(
+                    events = todayEvents,
+                    coursesToday = todayCourses,
+                    periodTimes = dayLoadInput.periodTimes,
+                    busyBlocks = todayBusy,
+                    targetDate = dayLoadInput.today,
+                    dailyRoutineJson = dayLoadInput.dailyRoutineJson
+                )
+            }
+        }
+    }
+    val rewardWallet by vm.rewardWallet.collectAsStateWithLifecycle()
     val allNotToDoRules = remember(prefs.notToDoJson) {
         com.example.core.DisciplinePlusEngine.parseNotToDoRules(prefs.notToDoJson)
     }
@@ -517,17 +566,21 @@ fun TasksHomeScreen(
         com.example.core.MotivationAdvancedEngine.parseTaskEstimatedPomodoros(prefs.taskEstimatedPomodorosJson)
     }
     val dayPlanRealism = remember(
-        tasks, mitHighlightTaskIdsToday, estimatedPomosMap,
+        needDayLoad, tasks, mitHighlightTaskIdsToday, estimatedPomosMap,
         prefs.focusPomodoroMinutes, todayDayLoad, today
     ) {
-        com.example.core.MomentumProEngine.computeDayPlanRealism(
-            tasks = tasks,
-            mitIdsToday = mitHighlightTaskIdsToday,
-            estimatedPomos = estimatedPomosMap,
-            pomodoroMinutes = prefs.focusPomodoroMinutes,
-            dayLoad = todayDayLoad,
-            today = today
-        )
+        if (!needDayLoad) {
+            com.example.core.DayPlanRealismInfo(false, 0, 0, 0, emptyList(), "")
+        } else {
+            com.example.core.MomentumProEngine.computeDayPlanRealism(
+                tasks = tasks,
+                mitIdsToday = mitHighlightTaskIdsToday,
+                estimatedPomos = estimatedPomosMap,
+                pomodoroMinutes = prefs.focusPomodoroMinutes,
+                dayLoad = todayDayLoad,
+                today = today
+            )
+        }
     }
     val rewardShopItems = remember(prefs.rewardShopItemsJson) {
         com.example.core.MotivationAdvancedEngine.parseRewardShopItems(prefs.rewardShopItemsJson)
@@ -552,20 +605,42 @@ fun TasksHomeScreen(
             currentWeekIso = currentWeekIso
         )
     }
-    val todayDoneTimeline = remember(
-        today, tasks, completedTaskRecords, focusSessions, habits, habitLogs,
+    val doneTimelineInput = remember(
+        needDoneTimeline, today, tasks, completedTaskRecords, focusSessions, habits, habitLogs,
         prefs.unplannedWinsJson, prefs.notToDoJson
     ) {
-        com.example.core.RetentionAndRitualEngine.buildTodayDoneTimeline(
+        HomeDoneTimelineInput(
+            needDoneTimeline = needDoneTimeline,
             today = today,
             tasks = tasks,
+            completedTaskRecords = completedTaskRecords,
             focusSessions = focusSessions,
             habits = habits,
             habitLogs = habitLogs,
             unplannedWinsJson = prefs.unplannedWinsJson,
-            completedRecords = completedTaskRecords,
             notToDoJson = prefs.notToDoJson
         )
+    }
+    val todayDoneTimeline by produceState(
+        initialValue = emptyList<com.example.core.DoneListEntry>(),
+        key1 = doneTimelineInput
+    ) {
+        value = if (!doneTimelineInput.needDoneTimeline) {
+            emptyList()
+        } else {
+            withContext(Dispatchers.Default) {
+                com.example.core.RetentionAndRitualEngine.buildTodayDoneTimeline(
+                    today = doneTimelineInput.today,
+                    tasks = doneTimelineInput.tasks,
+                    focusSessions = doneTimelineInput.focusSessions,
+                    habits = doneTimelineInput.habits,
+                    habitLogs = doneTimelineInput.habitLogs,
+                    unplannedWinsJson = doneTimelineInput.unplannedWinsJson,
+                    completedRecords = doneTimelineInput.completedTaskRecords,
+                    notToDoJson = doneTimelineInput.notToDoJson
+                )
+            }
+        }
     }
     val inboxTodoTasks = remember(tasks, lists) {
         val defaultListId = lists.firstOrNull { it.isDefault }?.id
@@ -580,68 +655,89 @@ fun TasksHomeScreen(
     val completedRecordIds = remember(completedTaskRecords) {
         com.example.core.TaskDependencyEngine.extractCompletedRecordIds(completedTaskRecords)
     }
-    val blockingPrereqTitlesByTask = remember(tasksById, subtasksById, prereqMap, completedRecordIds, today) {
-        if (prereqMap.isEmpty()) emptyMap()
-        else {
-            prereqMap.keys.filter { it > 0L }.associateWith { tid ->
-                com.example.core.TaskDependencyEngine.blockingPrerequisitesForNode(
-                    nodeId = tid,
-                    tasksById = tasksById,
-                    subtasksById = subtasksById,
-                    prerequisitesMap = prereqMap,
-                    completedRecordIds = completedRecordIds,
-                    today = today
-                ).map { it.displayTitle }
-            }.filterValues { it.isNotEmpty() }
-        }
+    val prereqInput = remember(tasksById, subtasks, subtasksById, prereqMap, completedRecordIds, today) {
+        HomePrereqInput(
+            tasksById = tasksById,
+            subtasks = subtasks,
+            subtasksById = subtasksById,
+            prereqMap = prereqMap,
+            completedRecordIds = completedRecordIds,
+            today = today
+        )
     }
-    val blockingPrereqTitlesBySubtask = remember(tasksById, subtasks, subtasksById, prereqMap, completedRecordIds, today) {
-        if (prereqMap.isEmpty()) emptyMap()
-        else {
-            val map = HashMap<Long, List<String>>()
-            subtasks.forEach { sub ->
-                if (!sub.isDone) {
-                    val encId = FocusGoalFilter.encodeSubtaskFocusId(sub.id)
-                    if (prereqMap.containsKey(encId) || prereqMap.containsKey(sub.taskId)) {
-                        val blocking = com.example.core.TaskDependencyEngine.blockingPrerequisitesForNode(
-                            nodeId = encId,
-                            tasksById = tasksById,
-                            subtasksById = subtasksById,
-                            prerequisitesMap = prereqMap,
-                            completedRecordIds = completedRecordIds,
-                            today = today
-                        )
-                        if (blocking.isNotEmpty()) {
-                            map[sub.id] = blocking.map { it.displayTitle }
+    val prereqMetrics by produceState(
+        initialValue = HomePrereqMetrics(),
+        key1 = prereqInput
+    ) {
+        value = if (prereqInput.prereqMap.isEmpty()) {
+            HomePrereqMetrics()
+        } else {
+            withContext(Dispatchers.Default) {
+                val pMap = prereqInput.prereqMap
+                val tById = prereqInput.tasksById
+                val sById = prereqInput.subtasksById
+                val compIds = prereqInput.completedRecordIds
+                val d = prereqInput.today
+
+                val taskBlocking = pMap.keys.filter { it > 0L }.associateWith { tid ->
+                    com.example.core.TaskDependencyEngine.blockingPrerequisitesForNode(
+                        nodeId = tid,
+                        tasksById = tById,
+                        subtasksById = sById,
+                        prerequisitesMap = pMap,
+                        completedRecordIds = compIds,
+                        today = d
+                    ).map { it.displayTitle }
+                }.filterValues { it.isNotEmpty() }
+
+                val subBlocking = HashMap<Long, List<String>>()
+                prereqInput.subtasks.forEach { sub ->
+                    if (!sub.isDone) {
+                        val encId = FocusGoalFilter.encodeSubtaskFocusId(sub.id)
+                        if (pMap.containsKey(encId) || pMap.containsKey(sub.taskId)) {
+                            val blocking = com.example.core.TaskDependencyEngine.blockingPrerequisitesForNode(
+                                nodeId = encId,
+                                tasksById = tById,
+                                subtasksById = sById,
+                                prerequisitesMap = pMap,
+                                completedRecordIds = compIds,
+                                today = d
+                            )
+                            if (blocking.isNotEmpty()) {
+                                subBlocking[sub.id] = blocking.map { it.displayTitle }
+                            }
                         }
                     }
                 }
+
+                val counts = HashMap<Long, Int>()
+                pMap.forEach { (depId, prereqs) ->
+                    val depActive = if (depId > 0L) {
+                        val dep = tById[depId]
+                        dep != null && !dep.isNote && dep.status == TaskStatus.TODO
+                    } else {
+                        val subId = FocusGoalFilter.decodeSubtaskId(depId)
+                        val sub = subId?.let { sById[it] }
+                        val parent = sub?.let { tById[it.taskId] }
+                        sub != null && !sub.isDone && parent != null && !parent.isNote && parent.status == TaskStatus.TODO
+                    }
+                    if (depActive) {
+                        prereqs.forEach { pid -> counts[pid] = (counts[pid] ?: 0) + 1 }
+                    }
+                }
+
+                HomePrereqMetrics(
+                    blockingPrereqTitlesByTask = taskBlocking,
+                    blockingPrereqTitlesBySubtask = subBlocking,
+                    unlocksCountByNode = counts
+                )
             }
-            map
         }
     }
+    val blockingPrereqTitlesByTask = prereqMetrics.blockingPrereqTitlesByTask
+    val blockingPrereqTitlesBySubtask = prereqMetrics.blockingPrereqTitlesBySubtask
     val lockedTaskIds = remember(blockingPrereqTitlesByTask) { blockingPrereqTitlesByTask.keys }
-    val unlocksCountByNode = remember(tasksById, subtasksById, prereqMap) {
-        if (prereqMap.isEmpty()) emptyMap()
-        else {
-            val counts = HashMap<Long, Int>()
-            prereqMap.forEach { (depId, prereqs) ->
-                val depActive = if (depId > 0L) {
-                    val dep = tasksById[depId]
-                    dep != null && !dep.isNote && dep.status == TaskStatus.TODO
-                } else {
-                    val subId = FocusGoalFilter.decodeSubtaskId(depId)
-                    val sub = subId?.let { subtasksById[it] }
-                    val parent = sub?.let { tasksById[it.taskId] }
-                    sub != null && !sub.isDone && parent != null && !parent.isNote && parent.status == TaskStatus.TODO
-                }
-                if (depActive) {
-                    prereqs.forEach { pid -> counts[pid] = (counts[pid] ?: 0) + 1 }
-                }
-            }
-            counts
-        }
-    }
+    val unlocksCountByNode = prereqMetrics.unlocksCountByNode
     val unlocksCountByTask = remember(unlocksCountByNode) {
         unlocksCountByNode.filterKeys { it > 0L }
     }
@@ -669,9 +765,21 @@ fun TasksHomeScreen(
     val completedTodayCount = remember(completedTasksForLedger, completedTaskRecords, today) {
         val todayEnd = today.toEndOfDayMillis()
         val todayStart = today.toStartOfDayMillis()
-        com.example.core.CompletedTaskLedger.mergeCompletedTasks(completedTasksForLedger, completedTaskRecords).count {
-            it.completedAt != null && it.completedAt in todayStart..todayEnd
+        val overriddenIds = HashSet<Long>(completedTasksForLedger.size * 2)
+        var count = 0
+        for (t in completedTasksForLedger) {
+            val doneAt = t.completedAt ?: continue
+            overriddenIds.add(t.id)
+            if (doneAt in todayStart..todayEnd) count++
         }
+        val countedRecordIds = HashSet<Long>()
+        for (rec in completedTaskRecords) {
+            if (com.example.core.CompletedTaskLedger.isRecurringSubtaskOccurrenceRecordId(rec.taskId)) continue
+            if (rec.completedAt !in todayStart..todayEnd) continue
+            if (rec.taskId in overriddenIds) continue
+            if (countedRecordIds.add(rec.taskId)) count++
+        }
+        count
     }
     val remainingTodayCount = remember(tasks, today) {
         val todayEnd = today.toEndOfDayMillis()

@@ -217,31 +217,54 @@ fun HabitsScreen(
     var activeStackFlow by remember { mutableStateOf<Pair<com.example.core.HabitRoutineSlot, List<HabitEntity>>?>(null) }
     val today by vm.currentDate.collectAsStateWithLifecycle()
 
-    val habitStatsById = remember(habits, logsByHabit, freezesByHabit, today) {
-        habits.associate { h ->
-            h.id to HabitStatsEngine.computeStats(
+    val habitStatsById = remember(habits, logsByHabit, freezesByHabit, today, showArchivedMode) {
+        val map = HashMap<Long, HabitComputedStats>(habits.size * 2)
+        habits.forEach { h ->
+            if (h.isTrashed) return@forEach
+            if (!showArchivedMode && h.isArchived) return@forEach
+            map[h.id] = HabitStatsEngine.computeStats(
                 habit = h,
                 logs = logsByHabit[h.id].orEmpty(),
                 freezes = freezesByHabit[h.id].orEmpty(),
                 today = today
             )
         }
+        map
     }
 
-    val activeTodayStats = remember(habits, habitStatsById, today) {
-        val active = habits.filter { !it.isArchived && !it.isTrashed }
-        val scheduledToday = active.filter { HabitStatsEngine.isScheduledDay(it, today) }
-        val checked = scheduledToday.count { h -> habitStatsById[h.id]?.isTodayChecked == true }
-        Triple(checked, scheduledToday.size, active.size - scheduledToday.size)
+    val scheduledTodayIds = remember(habits, today) {
+        val set = HashSet<Long>(habits.size * 2)
+        habits.forEach { h ->
+            if (!h.isTrashed && !h.isArchived && HabitStatsEngine.isScheduledDay(h, today)) {
+                set.add(h.id)
+            }
+        }
+        set
     }
 
-    val activeHabits = remember(habits, selectedGroupId, onlyTodayScheduled, today) {
+    val activeTodayStats = remember(habits, habitStatsById, scheduledTodayIds) {
+        var activeCount = 0
+        var scheduledCount = 0
+        var checkedCount = 0
+        habits.forEach { h ->
+            if (!h.isArchived && !h.isTrashed) {
+                activeCount++
+                if (h.id in scheduledTodayIds) {
+                    scheduledCount++
+                    if (habitStatsById[h.id]?.isTodayChecked == true) checkedCount++
+                }
+            }
+        }
+        Triple(checkedCount, scheduledCount, activeCount - scheduledCount)
+    }
+
+    val activeHabits = remember(habits, selectedGroupId, onlyTodayScheduled, scheduledTodayIds) {
         habits.filter { !it.isTrashed && !it.isArchived }
             .filter { selectedGroupId == null || it.groupId == selectedGroupId }
-            .filter { !onlyTodayScheduled || HabitStatsEngine.isScheduledDay(it, today) }
+            .filter { !onlyTodayScheduled || it.id in scheduledTodayIds }
             .sortedWith(
                 compareByDescending<HabitEntity> { it.isPinned }
-                    .thenByDescending { if (HabitStatsEngine.isScheduledDay(it, today)) 1 else 0 }
+                    .thenByDescending { if (it.id in scheduledTodayIds) 1 else 0 }
                     .thenBy { it.sortOrder }
                     .thenBy { it.id }
             )

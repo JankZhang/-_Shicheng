@@ -103,11 +103,38 @@ object HabitReminderWorkManager {
         val times = parseReminderTimes(habit.reminderTimeHm)
         if (times.isEmpty()) return null
         val today = DateTimeUtil.fromMillis(nowMillis)
+        val todayEpoch = today.toEpochDay()
+        var scheduledMask = 0
+        HabitStatsEngine.scheduledWeekdays(habit).forEach { dow ->
+            if (dow in 1..7) scheduledMask = scheduledMask or (1 shl dow)
+        }
+        if (scheduledMask == 0) return null
+
+        val freezeStarts = LongArray(freezes.size)
+        val freezeEnds = LongArray(freezes.size)
+        var freezeCount = 0
+        freezes.forEach { f ->
+            val fStart = com.example.core.DateYmd.parse(f.startDateIso) ?: return@forEach
+            val fEnd = f.endDateIso?.let { com.example.core.DateYmd.parse(it) }
+            freezeStarts[freezeCount] = fStart.toEpochDay()
+            freezeEnds[freezeCount] = fEnd?.toEpochDay() ?: Long.MAX_VALUE
+            freezeCount++
+        }
+
         val startOffset = if (skipToday) 1 else 0
         for (dOff in startOffset..30) {
+            val curEpoch = todayEpoch + dOff
+            val dow = (((curEpoch + 3L) % 7L + 7L) % 7L).toInt() + 1
+            if ((scheduledMask and (1 shl dow)) == 0) continue
+            var frozen = false
+            for (i in 0 until freezeCount) {
+                if (curEpoch >= freezeStarts[i] && curEpoch <= freezeEnds[i]) {
+                    frozen = true
+                    break
+                }
+            }
+            if (frozen) continue
             val d = today.plusDays(dOff)
-            if (!HabitStatsEngine.isScheduledDay(habit, d)) continue
-            if (HabitStatsEngine.isFrozenOn(freezes, d) != null) continue
             for (hm in times) {
                 val triggerMillis = d.toMillisAt(hm.hour, hm.minute)
                 if (triggerMillis > nowMillis) {
@@ -404,7 +431,7 @@ class HabitReminderWorker(
         }
         val checkInPi = PendingIntent.getBroadcast(
             context,
-            notifId + 3,
+            ReminderScheduler.stableActionRequestCode("habit", habit.id, 1),
             checkInIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -416,7 +443,7 @@ class HabitReminderWorker(
         }
         val snoozePi = PendingIntent.getBroadcast(
             context,
-            notifId + 4,
+            ReminderScheduler.stableActionRequestCode("habit", habit.id, 2),
             snoozeIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )

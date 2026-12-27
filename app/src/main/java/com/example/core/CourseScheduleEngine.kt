@@ -35,11 +35,14 @@ data class CourseGroup(
     val distinctNames: List<String>
         get() = sessions.map { it.name.trim() }.filter { it.isNotBlank() }.distinct()
     val displayTitle: String
-        get() = when {
-            distinctNames.isEmpty() -> name
-            distinctNames.size == 1 -> distinctNames.first()
-            distinctNames.size == 2 -> "${distinctNames[0]} / ${distinctNames[1]}"
-            else -> "${distinctNames[0]} / ${distinctNames[1]} 等${distinctNames.size}门"
+        get() {
+            val names = distinctNames
+            return when {
+                names.isEmpty() -> name
+                names.size == 1 -> names.first()
+                names.size == 2 -> "${names[0]} / ${names[1]}"
+                else -> "${names[0]} / ${names[1]} 等${names.size}门"
+            }
         }
     val distinctLocations: List<String>
         get() = sessions.map { it.location.trim() }.filter { it.isNotBlank() }.distinct()

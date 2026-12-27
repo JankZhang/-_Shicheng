@@ -198,8 +198,9 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
 
     val focusState: StateFlow<FocusUiState> = focusEngine.state
 
-    private val _permissions = MutableStateFlow(readPermissions())
+    private val _permissions = MutableStateFlow(PermissionStatusSnapshot())
     val permissions: StateFlow<PermissionStatusSnapshot> = _permissions.asStateFlow()
+    private var refreshPermissionsJob: kotlinx.coroutines.Job? = null
 
     private val _snackbarEvents = MutableSharedFlow<SnackbarEvent>(extraBufferCapacity = 8)
     val snackbarEvents: SharedFlow<SnackbarEvent> = _snackbarEvents.asSharedFlow()
@@ -254,55 +255,47 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
     }
 
     @Volatile
-    private var cachedPrereqJson: String? = null
+    private var cachedPrereqPair: Pair<String, Map<Long, List<Long>>>? = null
     @Volatile
-    private var cachedPrereqMap: Map<Long, List<Long>> = emptyMap()
+    private var cachedTasksPair: Pair<List<TaskEntity>, Map<Long, TaskEntity>>? = null
     @Volatile
-    private var cachedTasksRef: List<TaskEntity>? = null
+    private var cachedSubtasksPair: Pair<List<SubtaskEntity>, Map<Long, SubtaskEntity>>? = null
     @Volatile
-    private var cachedTasksById: Map<Long, TaskEntity> = emptyMap()
-    @Volatile
-    private var cachedSubtasksRef: List<SubtaskEntity>? = null
-    @Volatile
-    private var cachedSubtasksById: Map<Long, SubtaskEntity> = emptyMap()
-    @Volatile
-    private var cachedCompletedRef: List<CompletedTaskRecordEntity>? = null
-    @Volatile
-    private var cachedCompletedIds: Set<Long> = emptySet()
+    private var cachedCompletedPair: Pair<List<CompletedTaskRecordEntity>, Set<Long>>? = null
 
     private fun parsedPrereqMap(json: String = appPrefs.value.taskPrerequisitesJson): Map<Long, List<Long>> {
-        if (json == cachedPrereqJson) return cachedPrereqMap
+        val snap = cachedPrereqPair
+        if (snap != null && snap.first == json) return snap.second
         val parsed = TaskDependencyEngine.parsePrerequisites(json)
-        cachedPrereqJson = json
-        cachedPrereqMap = parsed
+        cachedPrereqPair = json to parsed
         return parsed
     }
 
     private fun cachedTasksMap(): Map<Long, TaskEntity> {
         val current = tasks.value
-        if (current === cachedTasksRef) return cachedTasksById
-        return current.associateBy { it.id }.also {
-            cachedTasksById = it
-            cachedTasksRef = current
-        }
+        val snap = cachedTasksPair
+        if (snap != null && snap.first === current) return snap.second
+        val map = current.associateBy { it.id }
+        cachedTasksPair = current to map
+        return map
     }
 
     private fun cachedSubtasksMap(): Map<Long, SubtaskEntity> {
         val current = subtasks.value
-        if (current === cachedSubtasksRef) return cachedSubtasksById
-        return current.associateBy { it.id }.also {
-            cachedSubtasksById = it
-            cachedSubtasksRef = current
-        }
+        val snap = cachedSubtasksPair
+        if (snap != null && snap.first === current) return snap.second
+        val map = current.associateBy { it.id }
+        cachedSubtasksPair = current to map
+        return map
     }
 
     private fun cachedCompletedIdSet(): Set<Long> {
         val current = completedTaskRecords.value
-        if (current === cachedCompletedRef) return cachedCompletedIds
-        return TaskDependencyEngine.extractCompletedRecordIds(current).also {
-            cachedCompletedIds = it
-            cachedCompletedRef = current
-        }
+        val snap = cachedCompletedPair
+        if (snap != null && snap.first === current) return snap.second
+        val set = TaskDependencyEngine.extractCompletedRecordIds(current)
+        cachedCompletedPair = current to set
+        return set
     }
 
     fun findBlockingPrerequisitesForTask(rawNodeId: Long?): List<com.example.core.PrerequisiteNodeRef> {
@@ -544,7 +537,10 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
      * Background-computed shared motivation summaries (Dispatchers.Default) so Tasks, Focus,
      * and Stats tabs reuse cached results instead of recomputing synchronously on the UI thread.
      */
-    val rewardWallet: StateFlow<RewardWalletSummary> = combine(
+    @Volatile
+    private var hasWalletComputed: Boolean = false
+
+    private val rewardWalletFlow: Flow<RewardWalletSummary> = combine(
         combine(tasks, completedTaskRecords, focusSessions, habits, habitLogs) { t, c, f, h, hl ->
             WalletDataSlice(t, c, f, h, hl)
         },
@@ -581,16 +577,23 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
             archivedReflectionCount = pref.archivedEveningReflectionCount,
             archivedUnplannedWinsCount = pref.archivedUnplannedWinsCount,
             archivedNotToDoKeptCount = pref.archivedNotToDoKeptCount
-        )
-    }.flowOn(Dispatchers.Default).stateIn(
+        ).also {
+            hasWalletComputed = true
+        }
+    }.flowOn(Dispatchers.Default)
+
+    val rewardWallet: StateFlow<RewardWalletSummary> = rewardWalletFlow.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
         RewardWalletSummary(0, 0, 0, 0, 0, 0, 0, emptyList())
     )
 
+    private suspend fun awaitCurrentRewardWallet(): RewardWalletSummary =
+        if (hasWalletComputed) rewardWallet.value else rewardWalletFlow.first()
+
     suspend fun redeemRewardItem(item: com.example.core.RewardShopItem): Boolean {
-        val snapPrefs = appPrefs.value
-        val wallet = rewardWallet.value
+        val snapPrefs = prefs.getSnapshot()
+        val wallet = awaitCurrentRewardWallet()
         val sealSpend = com.example.core.DisciplinePlusEngine.totalSealBeansSpent(snapPrefs.unlockedSealIdsCsv)
         return prefs.redeemRewardIfAffordable(
             itemId = item.id,
@@ -607,8 +610,8 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
         seal: com.example.core.CommemorativeSeal,
         autoEquip: Boolean = true
     ): Boolean {
-        val snapPrefs = appPrefs.value
-        val wallet = rewardWallet.value
+        val snapPrefs = prefs.getSnapshot()
+        val wallet = awaitCurrentRewardWallet()
         return prefs.unlockSealIfAffordable(
             sealId = seal.id,
             sealCostBeans = seal.costBeans,
@@ -680,6 +683,7 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
     }
 
     init {
+        refreshPermissions()
         viewModelScope.launch {
             while (isActive) {
                 val now = System.currentTimeMillis()
@@ -702,7 +706,10 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun refreshPermissions() {
-        _permissions.value = readPermissions()
+        refreshPermissionsJob?.cancel()
+        refreshPermissionsJob = viewModelScope.launch(Dispatchers.IO) {
+            _permissions.value = readPermissions()
+        }
     }
 
     private fun readPermissions(): PermissionStatusSnapshot = PermissionStatusSnapshot(
@@ -1177,7 +1184,16 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
         _manualCelebrations.tryEmit(event.copy(eventId = System.nanoTime()))
     }
 
-    suspend fun performSearch(query: String): SearchResultBundle = repo.searchAll(query)
+    suspend fun performSearch(query: String, recordHistory: Boolean = false): SearchResultBundle =
+        repo.searchAll(query, recordHistory = recordHistory)
+
+    fun recordSearchHistory(query: String) {
+        val q = query.trim()
+        if (q.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.recordSearchHistory(q)
+        }
+    }
 }
 
 private data class WalletDataSlice(

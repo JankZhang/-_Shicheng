@@ -38,28 +38,33 @@ object FocusDndController {
             if (!isDndPermissionGranted(context)) return
             runCatching {
                 val prevFilter = nm.currentInterruptionFilter
-                sp.edit()
-                    .putBoolean(KEY_ENGAGED, true)
-                    .putInt(KEY_PREV_FILTER, prevFilter)
-                    .apply()
                 if (prevFilter == NotificationManager.INTERRUPTION_FILTER_ALL ||
                     prevFilter == NotificationManager.INTERRUPTION_FILTER_UNKNOWN
                 ) {
                     nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY)
+                    sp.edit()
+                        .putBoolean(KEY_ENGAGED, true)
+                        .putInt(KEY_PREV_FILTER, prevFilter)
+                        .apply()
                 }
             }
         } else {
             if (!engaged) return
-            runCatching {
-                if (isDndPermissionGranted(context)) {
-                    val prevFilter = sp.getInt(KEY_PREV_FILTER, NotificationManager.INTERRUPTION_FILTER_ALL)
-                    val safeRestore = if (prevFilter == NotificationManager.INTERRUPTION_FILTER_UNKNOWN) {
-                        NotificationManager.INTERRUPTION_FILTER_ALL
-                    } else prevFilter
-                    nm.setInterruptionFilter(safeRestore)
+            try {
+                runCatching {
+                    if (isDndPermissionGranted(context) &&
+                        nm.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_PRIORITY
+                    ) {
+                        val prevFilter = sp.getInt(KEY_PREV_FILTER, NotificationManager.INTERRUPTION_FILTER_ALL)
+                        val safeRestore = if (prevFilter == NotificationManager.INTERRUPTION_FILTER_UNKNOWN) {
+                            NotificationManager.INTERRUPTION_FILTER_ALL
+                        } else prevFilter
+                        nm.setInterruptionFilter(safeRestore)
+                    }
                 }
+            } finally {
+                sp.edit().putBoolean(KEY_ENGAGED, false).apply()
             }
-            sp.edit().putBoolean(KEY_ENGAGED, false).apply()
         }
     }
 }

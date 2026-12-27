@@ -3,15 +3,23 @@ package com.example.system
 import android.content.Context
 import android.net.Uri
 import android.util.Base64
+import android.util.JsonReader
+import android.util.JsonToken
 import androidx.room.withTransaction
 import com.example.BuildConfig
 import com.example.core.DateTimeUtil
 import com.example.data.local.*
 import com.example.ui.theme.AppThemeMode
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.BufferedWriter
 import java.io.File
+import java.io.FileOutputStream
+import java.io.OutputStreamWriter
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -47,6 +55,8 @@ class BackupExportManager(
     private val onRestored: () -> Unit
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val backupOpMutex = Mutex()
+    private val debounceLock = Any()
     private var debounceJob: Job? = null
     private var firstMutationInWindowAt: Long = 0L
 
@@ -60,21 +70,30 @@ class BackupExportManager(
      */
     fun notifyDataMutated() {
         val now = System.currentTimeMillis()
-        if (firstMutationInWindowAt == 0L) {
-            firstMutationInWindowAt = now
+        var triggerImmediate = false
+        synchronized(debounceLock) {
+            if (firstMutationInWindowAt == 0L) {
+                firstMutationInWindowAt = now
+            }
+            val elapsed = now - firstMutationInWindowAt
+            if (elapsed >= 10 * 60_000L) {
+                debounceJob?.cancel()
+                debounceJob = null
+                firstMutationInWindowAt = 0L
+                triggerImmediate = true
+            } else {
+                debounceJob?.cancel()
+                debounceJob = scope.launch {
+                    delay(30_000L)
+                    synchronized(debounceLock) {
+                        firstMutationInWindowAt = 0L
+                    }
+                    performAutoBackup()
+                }
+            }
         }
-        val elapsed = now - firstMutationInWindowAt
-        if (elapsed >= 10 * 60_000L) {
-            debounceJob?.cancel()
-            firstMutationInWindowAt = 0L
+        if (triggerImmediate) {
             scope.launch { performAutoBackup() }
-            return
-        }
-        debounceJob?.cancel()
-        debounceJob = scope.launch {
-            delay(30_000L)
-            firstMutationInWindowAt = 0L
-            performAutoBackup()
         }
     }
 
@@ -87,18 +106,24 @@ class BackupExportManager(
 
     private val backupMetaCache = ConcurrentHashMap<String, CachedBackupMeta>()
 
-    private fun writeFileAtomically(target: File, content: String) {
+    private suspend fun writeBackupAtomically(target: File): Int {
         val parent = target.parentFile
         if (parent != null && !parent.exists()) {
             parent.mkdirs()
         }
         val tmp = File(parent, "${target.name}.tmp")
         try {
-            tmp.writeText(content)
+            val activeCount = BufferedWriter(
+                OutputStreamWriter(FileOutputStream(tmp), Charsets.UTF_8),
+                32 * 1024
+            ).use { writer ->
+                writeBackupSnapshot(writer)
+            }
             if (!tmp.renameTo(target)) {
                 tmp.copyTo(target, overwrite = true)
                 tmp.delete()
             }
+            return activeCount
         } catch (t: Throwable) {
             runCatching { tmp.delete() }
             throw t
@@ -106,52 +131,92 @@ class BackupExportManager(
     }
 
     suspend fun performAutoBackup(): Result<Int> = withContext(Dispatchers.IO) {
-        try {
-            val (json, activeCount) = buildBackupJson()
-            val file = File(autoDir(), "auto-${DateTimeUtil.formatBackupStamp()}.json")
-            writeFileAtomically(file, json.toString())
-            trimDir(autoDir(), 7)
-            val totalFiles = autoDir().listFiles()?.size ?: 1
-            prefs.recordBackupResult(System.currentTimeMillis(), totalFiles, "")
-            Result.success(activeCount)
-        } catch (t: Throwable) {
-            val msg = t.message ?: "写入失败"
-            prefs.recordBackupResult(0L, 0, msg)
-            db.utilityDao().insertNotification(
-                NotificationRecordEntity(
-                    category = NotificationCategory.SYSTEM,
-                    title = "自动备份失败",
-                    body = "自动备份写入异常：$msg"
+        backupOpMutex.withLock {
+            try {
+                val file = File(autoDir(), "auto-${DateTimeUtil.formatBackupStamp()}.json")
+                val activeCount = writeBackupAtomically(file)
+                trimDir(autoDir(), 7)
+                val totalFiles = autoDir().listFiles()?.size ?: 1
+                prefs.recordBackupResult(System.currentTimeMillis(), totalFiles, "")
+                Result.success(activeCount)
+            } catch (t: Throwable) {
+                val msg = t.message ?: "写入失败"
+                prefs.recordBackupResult(0L, 0, msg)
+                db.utilityDao().insertNotification(
+                    NotificationRecordEntity(
+                        category = NotificationCategory.SYSTEM,
+                        title = "自动备份失败",
+                        body = "自动备份写入异常：$msg"
+                    )
                 )
-            )
-            Result.failure(t)
+                Result.failure(t)
+            }
         }
     }
 
     suspend fun checkAndCreatePreUpgradeSnapshot() = withContext(Dispatchers.IO) {
-        val pref = prefs.getSnapshot()
-        val currentVersion = BuildConfig.VERSION_CODE
-        if (pref.lastVersionCode in 1 until currentVersion) {
-            runCatching {
-                val (json, _) = buildBackupJson()
-                val file = File(preUpgradeDir(), "upgrade-v${pref.lastVersionCode}-${DateTimeUtil.formatBackupStamp()}.json")
-                writeFileAtomically(file, json.toString())
-                trimDir(preUpgradeDir(), 3)
+        backupOpMutex.withLock {
+            val pref = prefs.getSnapshot()
+            val currentVersion = BuildConfig.VERSION_CODE
+            if (pref.lastVersionCode in 1 until currentVersion) {
+                runCatching {
+                    val file = File(preUpgradeDir(), "upgrade-v${pref.lastVersionCode}-${DateTimeUtil.formatBackupStamp()}.json")
+                    writeBackupAtomically(file)
+                    trimDir(preUpgradeDir(), 3)
+                }
             }
-        }
-        if (pref.lastVersionCode != currentVersion) {
-            prefs.setLastVersionCode(currentVersion)
+            if (pref.lastVersionCode != currentVersion) {
+                prefs.setLastVersionCode(currentVersion)
+            }
         }
     }
 
     private suspend fun createPreImportSnapshot(): Boolean = withContext(Dispatchers.IO) {
         runCatching {
-            val (json, _) = buildBackupJson()
             val file = File(preImportDir(), "pre-import-${DateTimeUtil.formatBackupStamp()}.json")
-            writeFileAtomically(file, json.toString())
+            writeBackupAtomically(file)
             trimDir(preImportDir(), 3)
             true
         }.getOrDefault(false)
+    }
+
+    private fun readBackupMetaStreaming(file: File): Pair<Int, Int> {
+        var schemaVersion = 1
+        var foundSchema = false
+        var activeCount: Int? = null
+        var tasksFallbackCount = 0
+        JsonReader(file.bufferedReader(Charsets.UTF_8)).use { reader ->
+            reader.beginObject()
+            while (reader.hasNext()) {
+                when (reader.nextName()) {
+                    "schemaVersion" -> {
+                        schemaVersion = reader.nextInt()
+                        foundSchema = true
+                    }
+                    "activeCount" -> {
+                        activeCount = reader.nextInt()
+                    }
+                    "tasks" -> {
+                        if (activeCount == null) {
+                            reader.beginArray()
+                            while (reader.hasNext()) {
+                                reader.skipValue()
+                                tasksFallbackCount++
+                            }
+                            reader.endArray()
+                        } else {
+                            reader.skipValue()
+                        }
+                    }
+                    else -> reader.skipValue()
+                }
+                if (foundSchema && activeCount != null) {
+                    return schemaVersion to activeCount!!
+                }
+            }
+            reader.endObject()
+        }
+        return schemaVersion to (activeCount ?: tasksFallbackCount)
     }
 
     fun listRestorableBackups(): List<LocalBackupFileInfo> {
@@ -168,10 +233,7 @@ class BackupExportManager(
                     cached.schemaVersion to cached.itemCount
                 } else {
                     val parsed = runCatching {
-                        val obj = JSONObject(file.readText())
-                        val ver = obj.optInt("schemaVersion", 1)
-                        val count = obj.optInt("activeCount", obj.optJSONArray("tasks")?.length() ?: 0)
-                        ver to count
+                        readBackupMetaStreaming(file)
                     }.getOrDefault(1 to 0)
                     backupMetaCache[path] = CachedBackupMeta(lastMod, fileLen, parsed.first, parsed.second)
                     parsed
@@ -195,10 +257,119 @@ class BackupExportManager(
     }
 
     suspend fun restoreFromLocalBackup(file: File): Result<Int> = withContext(Dispatchers.IO) {
-        val raw = runCatching { file.readText() }.getOrElse {
-            return@withContext Result.failure(IllegalStateException("无法读取备份文件：${it.message}"))
+        backupOpMutex.withLock {
+            val raw = runCatching { file.readText() }.getOrElse {
+                return@withLock Result.failure(IllegalStateException("无法读取备份文件：${it.message}"))
+            }
+            importJsonString(raw)
         }
-        importJsonString(raw)
+    }
+
+    private data class BackupRecoveryData(
+        val completedRecords: List<CompletedTaskRecordEntity>,
+        val completedTasks: List<CompletedTaskRecordEntity>
+    )
+
+    private fun readRecoveryDataStreaming(file: File): BackupRecoveryData {
+        val records = mutableListOf<CompletedTaskRecordEntity>()
+        val tasks = mutableListOf<CompletedTaskRecordEntity>()
+        JsonReader(file.bufferedReader(Charsets.UTF_8)).use { reader ->
+            reader.beginObject()
+            while (reader.hasNext()) {
+                when (reader.nextName()) {
+                    "completedTaskRecords" -> {
+                        if (reader.peek() == JsonToken.BEGIN_ARRAY) {
+                            reader.beginArray()
+                            while (reader.hasNext()) {
+                                var tid = 0L
+                                var title = ""
+                                var tagsCsv = ""
+                                var createdAt = 0L
+                                var completedAt = 0L
+                                reader.beginObject()
+                                while (reader.hasNext()) {
+                                    when (reader.nextName()) {
+                                        "taskId" -> tid = if (reader.peek() == JsonToken.NULL) { reader.nextNull(); 0L } else reader.nextLong()
+                                        "title" -> title = if (reader.peek() == JsonToken.NULL) { reader.nextNull(); "" } else reader.nextString()
+                                        "tagsCsv" -> tagsCsv = if (reader.peek() == JsonToken.NULL) { reader.nextNull(); "" } else reader.nextString()
+                                        "createdAt" -> createdAt = if (reader.peek() == JsonToken.NULL) { reader.nextNull(); 0L } else reader.nextLong()
+                                        "completedAt" -> completedAt = if (reader.peek() == JsonToken.NULL) { reader.nextNull(); 0L } else reader.nextLong()
+                                        else -> reader.skipValue()
+                                    }
+                                }
+                                reader.endObject()
+                                if (completedAt > 0L) {
+                                    records.add(
+                                        CompletedTaskRecordEntity(
+                                            taskId = tid,
+                                            title = title,
+                                            tagsCsv = tagsCsv,
+                                            createdAt = if (createdAt > 0L) createdAt else completedAt,
+                                            completedAt = completedAt
+                                        )
+                                    )
+                                }
+                            }
+                            reader.endArray()
+                        } else {
+                            reader.skipValue()
+                        }
+                    }
+                    "tasks" -> {
+                        if (reader.peek() == JsonToken.BEGIN_ARRAY) {
+                            reader.beginArray()
+                            while (reader.hasNext()) {
+                                var tid = -1L
+                                var isNote = false
+                                var status = TaskStatus.TODO
+                                var title = ""
+                                var tagsCsv = ""
+                                var createdAt = 0L
+                                var updatedAt = 0L
+                                var completedAt: Long? = null
+                                reader.beginObject()
+                                while (reader.hasNext()) {
+                                    when (reader.nextName()) {
+                                        "id" -> tid = if (reader.peek() == JsonToken.NULL) { reader.nextNull(); -1L } else reader.nextLong()
+                                        "isNote" -> isNote = if (reader.peek() == JsonToken.NULL) { reader.nextNull(); false } else reader.nextBoolean()
+                                        "status" -> status = if (reader.peek() == JsonToken.NULL) { reader.nextNull(); TaskStatus.TODO } else reader.nextInt()
+                                        "title" -> title = if (reader.peek() == JsonToken.NULL) { reader.nextNull(); "" } else reader.nextString()
+                                        "tagsCsv" -> tagsCsv = if (reader.peek() == JsonToken.NULL) { reader.nextNull(); "" } else reader.nextString()
+                                        "createdAt" -> createdAt = if (reader.peek() == JsonToken.NULL) { reader.nextNull(); 0L } else reader.nextLong()
+                                        "updatedAt" -> updatedAt = if (reader.peek() == JsonToken.NULL) { reader.nextNull(); 0L } else reader.nextLong()
+                                        "completedAt" -> completedAt = if (reader.peek() == JsonToken.NULL) { reader.nextNull(); null } else reader.nextLong()
+                                        else -> reader.skipValue()
+                                    }
+                                }
+                                reader.endObject()
+                                val wasCompleted = status == TaskStatus.DONE || (completedAt != null && completedAt > 0L)
+                                if (tid > 0L && !isNote && wasCompleted) {
+                                    val doneTs = completedAt
+                                        ?: updatedAt.takeIf { it > 0L }
+                                        ?: createdAt.takeIf { it > 0L }
+                                        ?: System.currentTimeMillis()
+                                    tasks.add(
+                                        CompletedTaskRecordEntity(
+                                            taskId = tid,
+                                            title = title,
+                                            tagsCsv = tagsCsv,
+                                            createdAt = createdAt.takeIf { it > 0L } ?: doneTs,
+                                            completedAt = doneTs
+                                        )
+                                    )
+                                }
+                            }
+                            reader.endArray()
+                        } else {
+                            reader.skipValue()
+                        }
+                    }
+                    else -> reader.skipValue()
+                }
+            }
+            reader.endObject()
+        }
+        return BackupRecoveryData(records, tasks)
     }
 
     /**
@@ -207,132 +378,113 @@ class BackupExportManager(
      * for completed tasks that were permanently deleted in v2.0.6 or earlier.
      */
     suspend fun recoverDeletedCompletedRecordsFromLocalBackups(): Result<DeletedTaskRecoveryResult> = withContext(Dispatchers.IO) {
-        runCatching {
-            val backups = listRestorableBackups()
-            if (backups.isEmpty()) {
-                return@runCatching DeletedTaskRecoveryResult(0, 0, 0)
-            }
-            val liveTasksById = db.taskDao().getAllTasksOnce().associateBy { it.id }
-            val existingRecordIds = db.taskDao().getAllCompletedTaskRecordsOnce().map { it.taskId }.toMutableSet()
-            val pref = prefs.getSnapshot()
-            val today = DateTimeUtil.today()
-            val todayIso = today.toIsoString()
-            val todayMitIds = if (pref.dailyMitDateIso == todayIso) pref.dailyMitTaskIds.toSet() else emptySet()
-            val existingMitSnapIds = com.example.core.CompletedTaskLedger.parseMitDoneSnapshots(
-                pref.dailyMitDoneSnapshotsJson,
-                todayIso
-            ).map { it.taskId }.toMutableSet()
-
-            val recordsToUpsert = mutableListOf<CompletedTaskRecordEntity>()
-            val recoveredMitDonePairs = LinkedHashMap<Long, String>()
-
-            backups.forEach { info ->
-                val root = runCatching { JSONObject(info.file.readText()) }.getOrNull() ?: return@forEach
-                root.optJSONArray("completedTaskRecords")?.forEachObj { o ->
-                    val tid = o.optLong("taskId", 0L)
-                    val isRecurringRecord = com.example.core.CompletedTaskLedger.isRecurringOccurrenceRecordId(tid)
-                    if (tid <= 0L && !isRecurringRecord) return@forEachObj
-                    val live = if (!isRecurringRecord) liveTasksById[tid] else null
-                    if (live != null && live.status == TaskStatus.TODO) return@forEachObj
-                    val completedAt = o.optLong("completedAt", 0L).takeIf { it > 0L } ?: return@forEachObj
-                    val title = o.optString("title", "")
-                    if (tid !in existingRecordIds) {
-                        recordsToUpsert.add(
-                            CompletedTaskRecordEntity(
-                                taskId = tid,
-                                title = title,
-                                tagsCsv = o.optString("tagsCsv", ""),
-                                createdAt = o.optLong("createdAt", completedAt),
-                                completedAt = completedAt
-                            )
-                        )
-                        existingRecordIds.add(tid)
-                    }
-                    if (tid in todayMitIds && tid !in existingMitSnapIds) {
-                        recoveredMitDonePairs[tid] = title.ifBlank { "(无标题)" }
-                    }
+        backupOpMutex.withLock {
+            runCatching {
+                val backups = listRestorableBackups()
+                if (backups.isEmpty()) {
+                    return@runCatching DeletedTaskRecoveryResult(0, 0, 0)
                 }
-                root.optJSONArray("tasks")?.forEachObj { o ->
-                    val tid = o.optLong("id", -1L)
-                    if (tid <= 0L || o.optBoolean("isNote", false)) return@forEachObj
-                    val st = o.optInt("status", TaskStatus.TODO)
-                    val completedAt = o.optNullableLong("completedAt")
-                    val wasCompleted = st == TaskStatus.DONE || (completedAt != null && completedAt > 0L)
-                    if (!wasCompleted) return@forEachObj
-                    val live = liveTasksById[tid]
-                    if (live != null && live.status == TaskStatus.TODO) return@forEachObj
+                val liveTasksById = db.taskDao().getAllTasksOnce().associateBy { it.id }
+                val existingRecordIds = db.taskDao().getAllCompletedTaskRecordsOnce().map { it.taskId }.toMutableSet()
+                val pref = prefs.getSnapshot()
+                val today = DateTimeUtil.today()
+                val todayIso = today.toIsoString()
+                val todayMitIds = if (pref.dailyMitDateIso == todayIso) pref.dailyMitTaskIds.toSet() else emptySet()
+                val existingMitSnapIds = com.example.core.CompletedTaskLedger.parseMitDoneSnapshots(
+                    pref.dailyMitDoneSnapshotsJson,
+                    todayIso
+                ).map { it.taskId }.toMutableSet()
 
-                    val title = o.optString("title", "")
-                    val doneTs = (completedAt ?: o.optLong("updatedAt", o.optLong("createdAt", System.currentTimeMillis())))
-                    if (tid !in existingRecordIds) {
-                        recordsToUpsert.add(
-                            CompletedTaskRecordEntity(
-                                taskId = tid,
-                                title = title,
-                                tagsCsv = o.optString("tagsCsv", ""),
-                                createdAt = o.optLong("createdAt", doneTs),
-                                completedAt = doneTs
-                            )
-                        )
-                        existingRecordIds.add(tid)
+                val recordsToUpsert = mutableListOf<CompletedTaskRecordEntity>()
+                val recoveredMitDonePairs = LinkedHashMap<Long, String>()
+
+                backups.forEach { info ->
+                    val parsed = runCatching { readRecoveryDataStreaming(info.file) }.getOrNull() ?: return@forEach
+                    parsed.completedRecords.forEach { rec ->
+                        val tid = rec.taskId
+                        val isRecurringRecord = com.example.core.CompletedTaskLedger.isRecurringOccurrenceRecordId(tid)
+                        if (tid <= 0L && !isRecurringRecord) return@forEach
+                        val live = if (!isRecurringRecord) liveTasksById[tid] else null
+                        if (live != null && live.status == TaskStatus.TODO) return@forEach
+                        if (tid !in existingRecordIds) {
+                            recordsToUpsert.add(rec)
+                            existingRecordIds.add(tid)
+                        }
+                        if (tid in todayMitIds && tid !in existingMitSnapIds) {
+                            recoveredMitDonePairs[tid] = rec.title.ifBlank { "(无标题)" }
+                        }
                     }
-                    if (tid in todayMitIds && tid !in existingMitSnapIds) {
-                        recoveredMitDonePairs[tid] = title.ifBlank { "(无标题)" }
+                    parsed.completedTasks.forEach { rec ->
+                        val tid = rec.taskId
+                        val live = liveTasksById[tid]
+                        if (live != null && live.status == TaskStatus.TODO) return@forEach
+                        if (tid !in existingRecordIds) {
+                            recordsToUpsert.add(rec)
+                            existingRecordIds.add(tid)
+                        }
+                        if (tid in todayMitIds && tid !in existingMitSnapIds) {
+                            recoveredMitDonePairs[tid] = rec.title.ifBlank { "(无标题)" }
+                        }
                     }
                 }
-            }
 
-            val recoveredLedger = recordsToUpsert.size
-            if (recordsToUpsert.isNotEmpty()) {
-                val taskDao = db.taskDao()
-                db.withTransaction {
-                    recordsToUpsert.forEach { taskDao.upsertCompletedTaskRecord(it) }
+                val recoveredLedger = recordsToUpsert.size
+                if (recordsToUpsert.isNotEmpty()) {
+                    val taskDao = db.taskDao()
+                    db.withTransaction {
+                        recordsToUpsert.forEach { taskDao.upsertCompletedTaskRecord(it) }
+                    }
                 }
-            }
 
-            if (recoveredMitDonePairs.isNotEmpty() && pref.dailyMitDateIso == todayIso) {
-                val allDoneIds = existingMitSnapIds + recoveredMitDonePairs.keys +
-                    liveTasksById.values.filter { it.id in todayMitIds && it.status == TaskStatus.DONE }.map { it.id }
-                val hasUndoneLiveMit = todayMitIds.any { id ->
-                    val t = liveTasksById[id]
-                    t != null && t.status == TaskStatus.TODO
+                if (recoveredMitDonePairs.isNotEmpty() && pref.dailyMitDateIso == todayIso) {
+                    val allDoneIds = existingMitSnapIds + recoveredMitDonePairs.keys +
+                        liveTasksById.values.filter { it.id in todayMitIds && it.status == TaskStatus.DONE }.map { it.id }
+                    val hasUndoneLiveMit = todayMitIds.any { id ->
+                        val t = liveTasksById[id]
+                        t != null && t.status == TaskStatus.TODO
+                    }
+                    val markAllCleared = !hasUndoneLiveMit && allDoneIds.isNotEmpty()
+                    prefs.recordDailyMitDoneSnapshots(
+                        dateIso = todayIso,
+                        doneItems = recoveredMitDonePairs.entries.map { it.key to it.value },
+                        markAllCleared = markAllCleared
+                    )
                 }
-                val markAllCleared = !hasUndoneLiveMit && allDoneIds.isNotEmpty()
-                prefs.recordDailyMitDoneSnapshots(
-                    dateIso = todayIso,
-                    doneItems = recoveredMitDonePairs.entries.map { it.key to it.value },
-                    markAllCleared = markAllCleared
+
+                DeletedTaskRecoveryResult(
+                    recoveredCompletedLedgerCount = recoveredLedger,
+                    recoveredMitSnapshotsCount = recoveredMitDonePairs.size,
+                    scannedBackupCount = backups.size
                 )
             }
-
-            DeletedTaskRecoveryResult(
-                recoveredCompletedLedgerCount = recoveredLedger,
-                recoveredMitSnapshotsCount = recoveredMitDonePairs.size,
-                scannedBackupCount = backups.size
-            )
         }
     }
 
     suspend fun exportJsonToUri(uri: Uri): Result<Int> = withContext(Dispatchers.IO) {
-        try {
-            val (json, activeCount) = buildBackupJson()
-            context.contentResolver.openOutputStream(uri)?.use { out ->
-                out.write(json.toString(2).toByteArray(Charsets.UTF_8))
-            } ?: return@withContext Result.failure(IllegalStateException("无法打开目标文件"))
-            Result.success(activeCount)
-        } catch (t: Throwable) {
-            Result.failure(t)
+        backupOpMutex.withLock {
+            try {
+                val outStream = context.contentResolver.openOutputStream(uri)
+                    ?: return@withLock Result.failure(IllegalStateException("无法打开目标文件"))
+                val activeCount = BufferedWriter(OutputStreamWriter(outStream, Charsets.UTF_8), 32 * 1024).use { writer ->
+                    writeBackupSnapshot(writer)
+                }
+                Result.success(activeCount)
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
         }
     }
 
     suspend fun importJsonFromUri(uri: Uri): Result<Int> = withContext(Dispatchers.IO) {
-        val raw = try {
-            context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-                ?: return@withContext Result.failure(IllegalStateException("无法读取所选文件"))
-        } catch (t: Throwable) {
-            return@withContext Result.failure(t)
+        backupOpMutex.withLock {
+            val raw = try {
+                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    ?: return@withLock Result.failure(IllegalStateException("无法读取所选文件"))
+            } catch (t: Throwable) {
+                return@withLock Result.failure(t)
+            }
+            importJsonString(raw)
         }
-        importJsonString(raw)
     }
 
     private suspend fun importJsonString(raw: String): Result<Int> {
@@ -363,7 +515,11 @@ class BackupExportManager(
         }
 
         var shouldRecoverOnFailure = false
+        var dbCommitted = false
         val newlyWrittenAttachmentFiles = mutableListOf<File>()
+        val oldAttachmentPaths = runCatching {
+            db.taskDao().getAllAttachmentsOnce().map { it.filePath }.toSet()
+        }.getOrDefault(emptySet())
         return try {
             // Prepare restored attachment files BEFORE acquiring the SQLite write lock in withTransaction
             val attachmentsArr = root.optJSONArray("attachments")
@@ -386,25 +542,31 @@ class BackupExportManager(
                         .take(40)
                         .ifBlank { "file" }
                     val b64 = o.optString("base64")
+                    if (b64.isBlank()) return@forEachObj
                     val candidateFile = File(attDir, "restored-$batchTs-$attId-$restoredAttachmentIndex-$safeName")
                     val targetFile = if (candidateFile.canonicalPath.startsWith(attDirCanonicalPrefix)) {
                         candidateFile
                     } else {
                         File(attDir, "restored-$batchTs-$attId-$restoredAttachmentIndex.bin")
                     }
-                    if (b64.isNotEmpty()) {
-                        runCatching {
-                            targetFile.writeBytes(Base64.decode(b64, Base64.NO_WRAP))
-                            newlyWrittenAttachmentFiles.add(targetFile)
-                        }
+                    val written = runCatching {
+                        val decoded = Base64.decode(b64, Base64.NO_WRAP)
+                        targetFile.writeBytes(decoded)
+                        newlyWrittenAttachmentFiles.add(targetFile)
+                        true
+                    }.getOrElse {
+                        runCatching { targetFile.delete() }
+                        false
                     }
-                    preparedAttachments.add(
-                        TaskAttachmentEntity(
-                            id = attId, taskId = o.getLong("taskId"), type = o.optInt("type"),
-                            displayName = name, filePath = targetFile.absolutePath,
-                            sizeBytes = o.optLong("sizeBytes"), createdAt = o.optLong("createdAt")
+                    if (written) {
+                        preparedAttachments.add(
+                            TaskAttachmentEntity(
+                                id = attId, taskId = o.getLong("taskId"), type = o.optInt("type"),
+                                displayName = name, filePath = targetFile.absolutePath,
+                                sizeBytes = o.optLong("sizeBytes", targetFile.length()), createdAt = o.optLong("createdAt")
+                            )
                         )
-                    )
+                    }
                 }
             }
 
@@ -680,6 +842,13 @@ class BackupExportManager(
                     db.utilityDao().insertAchievementLock(AchievementLockEntity(o.getString("badgeKey"), o.getLong("unlockedAt")))
                 }
             }
+            dbCommitted = true
+            val newlyWrittenPaths = newlyWrittenAttachmentFiles.mapTo(HashSet()) { it.absolutePath }
+            oldAttachmentPaths.forEach { oldPath ->
+                if (oldPath !in newlyWrittenPaths) {
+                    runCatching { File(oldPath).delete() }
+                }
+            }
             root.optJSONObject("preferences")?.let { pObj ->
                 val current = prefs.getSnapshot()
                 val restored = current.copy(
@@ -819,7 +988,7 @@ class BackupExportManager(
                         ?: current.expandedSubtaskTaskIds,
                     expandedHabitGroupIds = pObj.optJSONArray("expandedHabitGroupIds")?.toLongSet()
                         ?: current.expandedHabitGroupIds,
-                    focusCountdownMinutes = pObj.optInt("focusCountdownMinutes", current.focusCountdownMinutes).coerceIn(1, 180),
+                    focusCountdownMinutes = pObj.optInt("focusCountdownMinutes", current.focusCountdownMinutes).coerceIn(1, 360),
                     coursesHideWeekend = pObj.optBoolean("coursesHideWeekend", current.coursesHideWeekend),
                     calendarViewMode = pObj.optString("calendarViewMode", current.calendarViewMode),
                     focusSelectedTab = pObj.optInt("focusSelectedTab", current.focusSelectedTab).coerceIn(0, 2),
@@ -863,7 +1032,9 @@ class BackupExportManager(
             onRestored()
             Result.success(importedVisibleCount)
         } catch (t: Throwable) {
-            newlyWrittenAttachmentFiles.forEach { f -> runCatching { f.delete() } }
+            if (!dbCommitted) {
+                newlyWrittenAttachmentFiles.forEach { f -> runCatching { f.delete() } }
+            }
             if (shouldRecoverOnFailure) {
                 runCatching { onRestored() }
             }
@@ -871,563 +1042,651 @@ class BackupExportManager(
         }
     }
 
+    private data class BackupDbSnapshot(
+        val tasks: List<TaskEntity>,
+        val subtasks: List<SubtaskEntity>,
+        val reminders: List<TaskReminderEntity>,
+        val attachments: List<TaskAttachmentEntity>,
+        val lists: List<TaskListEntity>,
+        val listGroups: List<TaskListGroupEntity>,
+        val sections: List<TaskSectionEntity>,
+        val tags: List<TagEntity>,
+        val smartLists: List<SmartListEntity>,
+        val kanbanCols: List<KanbanColumnEntity>,
+        val templates: List<TaskTemplateEntity>,
+        val events: List<CalendarEventEntity>,
+        val busyBlocks: List<BusyBlockEntity>,
+        val habitGroups: List<HabitGroupEntity>,
+        val habits: List<HabitEntity>,
+        val habitLogs: List<HabitLogEntity>,
+        val habitFreezes: List<HabitFreezeEntity>,
+        val countdowns: List<CountdownEntity>,
+        val courses: List<CourseEntity>,
+        val periodTimes: List<PeriodTimeEntity>,
+        val focusSessions: List<FocusSessionEntity>,
+        val namedTimers: List<NamedTimerEntity>,
+        val achievementLocks: List<AchievementLockEntity>,
+        val completedTaskRecords: List<CompletedTaskRecordEntity>
+    )
+
+    private inline fun <T> writeJsonArrayField(
+        writer: BufferedWriter,
+        key: String,
+        items: List<T>,
+        toJson: (T) -> JSONObject
+    ) {
+        writer.write(",\"")
+        writer.write(key)
+        writer.write("\":[")
+        items.forEachIndexed { idx, item ->
+            if (idx > 0) writer.write(",")
+            writer.write(toJson(item).toString())
+        }
+        writer.write("]")
+    }
+
+    private fun writeFileBase64Chunks(writer: BufferedWriter, file: File) {
+        // 12288 is a multiple of 3, so every full chunk encodes seamlessly without '=' padding.
+        val buffer = ByteArray(12 * 1024)
+        BufferedInputStream(file.inputStream(), 16 * 1024).use { input ->
+            while (true) {
+                var filled = 0
+                while (filled < buffer.size) {
+                    val read = input.read(buffer, filled, buffer.size - filled)
+                    if (read <= 0) break
+                    filled += read
+                }
+                if (filled <= 0) break
+                writer.write(Base64.encodeToString(buffer, 0, filled, Base64.NO_WRAP))
+                if (filled < buffer.size) break
+            }
+        }
+    }
+
     /**
+     * Captures a consistent transactional DB snapshot and streams JSON directly to [writer],
+     * avoiding full-backup String/ByteArray copies in memory (especially for Base64 attachments).
      * Fixes B-14: activeCount only counts actual active/present tasks & events (no deleted ghost rows).
      */
-    private suspend fun buildBackupJson(): Pair<JSONObject, Int> {
-        val tasks = db.taskDao().getAllTasksOnce()
-        val subtasks = db.taskDao().getAllSubtasksOnce()
-        val reminders = db.taskDao().getAllRemindersOnce()
-        val attachments = db.taskDao().getAllAttachmentsOnce()
-        val lists = db.organizationDao().getListsOnce()
-        val listGroups = db.organizationDao().getListGroupsOnce()
-        val sections = db.organizationDao().getAllSectionsOnce()
-        val tags = db.organizationDao().getTagsOnce()
-        val smartLists = db.organizationDao().getSmartListsOnce()
-        val kanbanCols = db.organizationDao().getKanbanColumnsOnce()
-        val templates = db.organizationDao().getTemplatesOnce()
-        val events = db.calendarDao().getAllEventsOnce()
-        val busyBlocks = db.calendarDao().getAllBusyBlocksOnce()
-        val habitGroups = db.habitDao().getHabitGroupsOnce()
-        val habits = db.habitDao().getAllHabitsOnce()
-        val habitLogs = db.habitDao().getAllLogsOnce()
-        val habitFreezes = db.habitDao().getAllFreezesOnce()
-        val countdowns = db.utilityDao().getAllCountdownsOnce()
-        val courses = db.utilityDao().getAllCoursesOnce()
-        val periodTimes = db.utilityDao().getPeriodTimesOnce()
-        val focusSessions = db.utilityDao().getFocusSessionsOnce()
-        val namedTimers = db.utilityDao().getNamedTimersOnce()
-        val achievementLocks = db.utilityDao().getAchievementLocksOnce()
-        val completedTaskRecords = db.taskDao().getAllCompletedTaskRecordsOnce()
-
-        val prefSnapshot = prefs.getSnapshot()
-        val activeCount = tasks.count { it.status != TaskStatus.TRASHED && it.status != TaskStatus.PURGED_HIDDEN } + events.count { !it.isTrashed }
-
-        val root = JSONObject().apply {
-            put("app", "shicheng")
-            put("schemaVersion", CURRENT_SCHEMA_VERSION)
-            put("exportedAt", System.currentTimeMillis())
-            put("activeCount", activeCount)
-
-            put("listGroups", JSONArray().apply {
-                listGroups.forEach { put(JSONObject().put("id", it.id).put("name", it.name).put("sortOrder", it.sortOrder)) }
-            })
-            put("lists", JSONArray().apply {
-                lists.forEach {
-                    put(JSONObject().put("id", it.id).put("name", it.name).put("groupId", it.groupId).put("sortOrder", it.sortOrder).put("isDefault", it.isDefault))
-                }
-            })
-            put("sections", JSONArray().apply {
-                sections.forEach { put(JSONObject().put("id", it.id).put("listId", it.listId).put("name", it.name).put("sortOrder", it.sortOrder)) }
-            })
-            put("tags", JSONArray().apply {
-                tags.forEach { put(JSONObject().put("id", it.id).put("name", it.name).put("colorArgb", it.colorArgb)) }
-            })
-            put("smartLists", JSONArray().apply {
-                smartLists.forEach {
-                    put(JSONObject().put("id", it.id).put("name", it.name).put("statusFilter", it.statusFilter)
-                        .put("minPriority", it.minPriority).put("dueFilter", it.dueFilter).put("tagContains", it.tagContains).put("createdAt", it.createdAt))
-                }
-            })
-            put("kanbanColumns", JSONArray().apply {
-                kanbanCols.forEach { put(JSONObject().put("id", it.id).put("name", it.name).put("sortOrder", it.sortOrder)) }
-            })
-            put("templates", JSONArray().apply {
-                templates.forEach {
-                    put(JSONObject().put("id", it.id).put("name", it.name).put("title", it.title).put("content", it.content)
-                        .put("listId", it.listId).put("priority", it.priority).put("tagsCsv", it.tagsCsv).put("quadrant", it.quadrant)
-                        .put("isAllDay", it.isAllDay).put("hasDueTime", it.hasDueTime).put("defaultTimeHm", it.defaultTimeHm)
-                        .put("recurrenceRule", it.recurrenceRule).put("subtasksJson", it.subtasksJson)
-                        .put("remindersJson", it.remindersJson).put("createdAt", it.createdAt))
-                }
-            })
-            put("tasks", JSONArray().apply {
-                tasks.forEach {
-                    put(JSONObject().put("id", it.id).put("title", it.title).put("content", it.content).put("isNote", it.isNote)
-                        .put("status", it.status).put("listId", it.listId).put("sectionId", it.sectionId).put("dueAt", it.dueAt)
-                        .put("isAllDay", it.isAllDay).put("priority", it.priority).put("progress", it.progress).put("quadrant", it.quadrant)
-                        .put("isPinned", it.isPinned).put("pinnedAt", it.pinnedAt).put("kanbanColumnId", it.kanbanColumnId)
-                        .put("manualOrder", it.manualOrder).put("recurrenceRule", it.recurrenceRule)
-                        .put("recurrenceAnchorDate", it.recurrenceAnchorDate).put("exceptionDatesCsv", it.exceptionDatesCsv)
-                        .put("tagsCsv", it.tagsCsv).put("createdAt", it.createdAt).put("updatedAt", it.updatedAt).put("completedAt", it.completedAt).put("purgedAt", it.purgedAt))
-                }
-            })
-            put("subtasks", JSONArray().apply {
-                subtasks.forEach {
-                    put(JSONObject().put("id", it.id).put("taskId", it.taskId).put("title", it.title)
-                        .put("content", it.content).put("isDone", it.isDone)
-                        .put("dueAt", it.dueAt).put("isAllDay", it.isAllDay)
-                        .put("priority", it.priority).put("progress", it.progress).put("quadrant", it.quadrant)
-                        .put("recurrenceRule", it.recurrenceRule).put("recurrenceAnchorDate", it.recurrenceAnchorDate).put("reminderTimeHm", it.reminderTimeHm)
-                        .put("remindersCsv", it.remindersCsv).put("tagsCsv", it.tagsCsv)
-                        .put("excludeFromFocusGoal", it.excludeFromFocusGoal).put("sortOrder", it.sortOrder)
-                        .put("createdAt", it.createdAt).put("updatedAt", it.updatedAt))
-                }
-            })
-            put("taskReminders", JSONArray().apply {
-                reminders.forEach {
-                    put(JSONObject().put("id", it.id).put("taskId", it.taskId).put("offsetMinutes", it.offsetMinutes).put("absoluteTimeHm", it.absoluteTimeHm))
-                }
-            })
-            put("attachments", JSONArray().apply {
-                attachments.forEach { att ->
-                    val f = File(att.filePath)
-                    val b64 = if (f.exists() && f.length() <= 10 * 1024 * 1024) {
-                        runCatching {
-                            val out = java.io.ByteArrayOutputStream(((f.length() * 4L) / 3L + 8L).toInt())
-                            android.util.Base64OutputStream(out, Base64.NO_WRAP).use { b64Out ->
-                                f.inputStream().buffered(16 * 1024).use { input ->
-                                    input.copyTo(b64Out, 16 * 1024)
-                                }
-                            }
-                            out.toString(Charsets.US_ASCII.name())
-                        }.getOrDefault("")
-                    } else ""
-                    put(JSONObject().put("id", att.id).put("taskId", att.taskId).put("type", att.type)
-                        .put("displayName", att.displayName).put("sizeBytes", att.sizeBytes)
-                        .put("createdAt", att.createdAt).put("base64", b64))
-                }
-            })
-            put("events", JSONArray().apply {
-                events.forEach {
-                    put(JSONObject().put("id", it.id).put("title", it.title).put("startTime", it.startTime).put("endTime", it.endTime)
-                        .put("isAllDay", it.isAllDay).put("location", it.location).put("notes", it.notes)
-                        .put("recurrenceRule", it.recurrenceRule).put("exceptionDatesCsv", it.exceptionDatesCsv)
-                        .put("reminderOffsetsCsv", it.reminderOffsetsCsv)
-                        .put("customRemindersCsv", it.customRemindersCsv)
-                        .put("colorArgb", it.colorArgb)
-                        .put("listId", it.listId).put("icsUid", it.icsUid)
-                        .put("isTrashed", it.isTrashed).put("trashedAt", it.trashedAt).put("purgedAt", it.purgedAt)
-                        .put("createdAt", it.createdAt).put("updatedAt", it.updatedAt))
-                }
-            })
-            put("busyBlocks", JSONArray().apply {
-                busyBlocks.forEach {
-                    put(JSONObject().put("id", it.id).put("dateIso", it.dateIso).put("startTime", it.startTime).put("endTime", it.endTime).put("note", it.note))
-                }
-            })
-            put("habitGroups", JSONArray().apply {
-                habitGroups.forEach { put(JSONObject().put("id", it.id).put("name", it.name).put("sortOrder", it.sortOrder)) }
-            })
-            put("habits", JSONArray().apply {
-                habits.forEach {
-                    put(JSONObject().put("id", it.id).put("name", it.name).put("icon", it.icon).put("colorArgb", it.colorArgb)
-                        .put("isNumeric", it.isNumeric).put("targetValue", it.targetValue).put("stepValue", it.stepValue)
-                        .put("unit", it.unit).put("repeatDaysCsv", it.repeatDaysCsv).put("groupId", it.groupId)
-                        .put("reminderTimeHm", it.reminderTimeHm).put("goalDays", it.goalDays)
-                        .put("cycleStartDateIso", it.cycleStartDateIso).put("completedCycles", it.completedCycles)
-                        .put("isArchived", it.isArchived).put("archivedAt", it.archivedAt)
-                        .put("isTrashed", it.isTrashed).put("trashedAt", it.trashedAt).put("purgedAt", it.purgedAt)
-                        .put("isPinned", it.isPinned)
-                        .put("sortOrder", it.sortOrder)
-                        .put("createdDateIso", it.createdDateIso).put("createdAt", it.createdAt))
-                }
-            })
-            put("habitLogs", JSONArray().apply {
-                habitLogs.forEach {
-                    put(JSONObject().put("id", it.id).put("habitId", it.habitId).put("dateIso", it.dateIso)
-                        .put("value", it.value).put("isSkipped", it.isSkipped).put("updatedAt", it.updatedAt))
-                }
-            })
-            put("habitFreezes", JSONArray().apply {
-                habitFreezes.forEach {
-                    put(JSONObject().put("id", it.id).put("habitId", it.habitId).put("startDateIso", it.startDateIso).put("endDateIso", it.endDateIso))
-                }
-            })
-            put("countdowns", JSONArray().apply {
-                countdowns.forEach {
-                    put(JSONObject().put("id", it.id).put("name", it.name).put("icon", it.icon).put("targetDateIso", it.targetDateIso)
-                        .put("isLunar", it.isLunar).put("lunarMonth", it.lunarMonth).put("lunarDay", it.lunarDay)
-                        .put("repeatYearly", it.repeatYearly).put("remindAt9Am", it.remindAt9Am)
-                        .put("reminderDaysBeforeCsv", it.reminderDaysBeforeCsv).put("showAge", it.showAge)
-                        .put("milestoneMode", it.milestoneMode)
-                        .put("customMilestoneCount", it.customMilestoneCount)
-                        .put("customMilestoneAnchorYear", it.customMilestoneAnchorYear)
-                        .put("note", it.note).put("cardStyle", it.cardStyle).put("colorArgb", it.colorArgb)
-                        .put("isPinned", it.isPinned)
-                        .put("isTrashed", it.isTrashed)
-                        .put("trashedAt", it.trashedAt)
-                        .put("purgedAt", it.purgedAt)
-                        .put("createdAt", it.createdAt))
-                }
-            })
-            put("courses", JSONArray().apply {
-                courses.forEach {
-                    put(JSONObject().put("id", it.id).put("name", it.name).put("teacher", it.teacher).put("location", it.location)
-                        .put("dayOfWeek", it.dayOfWeek).put("startPeriod", it.startPeriod).put("endPeriod", it.endPeriod)
-                        .put("startWeek", it.startWeek).put("endWeek", it.endWeek).put("weekType", it.weekType)
-                        .put("customWeeksCsv", it.customWeeksCsv)
-                        .put("groupKey", it.groupKey)
-                        .put("colorArgb", it.colorArgb).put("reminderMinutes", it.reminderMinutes)
-                        .put("isTrashed", it.isTrashed).put("trashedAt", it.trashedAt).put("purgedAt", it.purgedAt))
-                }
-            })
-            put("periodTimes", JSONArray().apply {
-                periodTimes.forEach { put(JSONObject().put("period", it.period).put("startHm", it.startHm).put("endHm", it.endHm)) }
-            })
-            put("focusSessions", JSONArray().apply {
-                focusSessions.forEach {
-                    put(JSONObject().put("id", it.id).put("mode", it.mode).put("taskId", it.taskId)
-                        .put("taskTitleSnapshot", it.taskTitleSnapshot).put("startedAt", it.startedAt)
-                        .put("finishedAt", it.finishedAt).put("effectiveSeconds", it.effectiveSeconds).put("completed", it.completed))
-                }
-            })
-            put("namedTimers", JSONArray().apply {
-                namedTimers.forEach { put(JSONObject().put("id", it.id).put("name", it.name).put("durationMinutes", it.durationMinutes).put("sortOrder", it.sortOrder)) }
-            })
-            put("achievementLocks", JSONArray().apply {
-                achievementLocks.forEach { put(JSONObject().put("badgeKey", it.badgeKey).put("unlockedAt", it.unlockedAt)) }
-            })
-            put("completedTaskRecords", JSONArray().apply {
-                completedTaskRecords.forEach {
-                    put(
-                        JSONObject()
-                            .put("taskId", it.taskId)
-                            .put("title", it.title)
-                            .put("tagsCsv", it.tagsCsv)
-                            .put("createdAt", it.createdAt)
-                            .put("completedAt", it.completedAt)
-                    )
-                }
-            })
-            put("preferences", JSONObject().apply {
-                put("themeMode", prefSnapshot.themeMode.name)
-                put("themeStyle", prefSnapshot.themeStyle.name)
-                put("dynamicColor", prefSnapshot.dynamicColor)
-                put("weekStartDay", prefSnapshot.weekStartDay)
-                put("showLunar", prefSnapshot.showLunar)
-                put("showHolidays", prefSnapshot.showHolidays)
-                put("calendarShowCourses", prefSnapshot.calendarShowCourses)
-                put("agendaRangeDays", prefSnapshot.agendaRangeDays)
-                put("appLockTimeoutMinutes", prefSnapshot.appLockTimeoutMinutes)
-                put("appBlockerEnabled", prefSnapshot.appBlockerEnabled)
-                put("blockerWhitelist", JSONArray(prefSnapshot.blockerWhitelist.toList()))
-                put("defaultReminderOffsetMinutes", prefSnapshot.defaultReminderOffsetMinutes)
-                put("defaultListId", prefSnapshot.defaultListId)
-                put("defaultPriority", prefSnapshot.defaultPriority)
-                put("defaultDueRule", prefSnapshot.defaultDueRule.name)
-                put("autoNlpOnSave", prefSnapshot.autoNlpOnSave)
-                put("taskSortOrder", prefSnapshot.taskSortOrder.name)
-                put("taskSortAscending", prefSnapshot.taskSortAscending)
-                put("swipeRightAction", prefSnapshot.swipeRightAction.name)
-                put("swipeLeftAction", prefSnapshot.swipeLeftAction.name)
-                put("showNavCalendar", prefSnapshot.showNavCalendar)
-                put("showNavHabits", prefSnapshot.showNavHabits)
-                put("showNavFocus", prefSnapshot.showNavFocus)
-                put("showNavCountdown", prefSnapshot.showNavCountdown)
-                put("lockScreenHideContent", prefSnapshot.lockScreenHideContent)
-                put("dailyDigestEnabled", prefSnapshot.dailyDigestEnabled)
-                put("dailyDigestTimeHm", prefSnapshot.dailyDigestTimeHm)
-                put("habitHapticsEnabled", prefSnapshot.habitHapticsEnabled)
-                put("silentModeForceVibrate", prefSnapshot.silentModeForceVibrate)
-                put("reminderPersistentRetryEnabled", prefSnapshot.reminderPersistentRetryEnabled)
-                put("focusPomodoroMinutes", prefSnapshot.focusPomodoroMinutes)
-                put("focusShortBreakMinutes", prefSnapshot.focusShortBreakMinutes)
-                put("focusLongBreakMinutes", prefSnapshot.focusLongBreakMinutes)
-                put("focusLongBreakInterval", prefSnapshot.focusLongBreakInterval)
-                put("focusAutoStartBreak", prefSnapshot.focusAutoStartBreak)
-                put("focusAutoStartPomodoro", prefSnapshot.focusAutoStartPomodoro)
-                put("focusDailyGoalMinutes", prefSnapshot.focusDailyGoalMinutes)
-                put("focusWhiteNoiseEnabled", prefSnapshot.focusWhiteNoiseEnabled)
-                put("focusMinimalNightTheme", prefSnapshot.focusMinimalNightTheme)
-                put("focusVibrateOnComplete", prefSnapshot.focusVibrateOnComplete)
-                put("focusGoalExcludedTaskIds", JSONArray(prefSnapshot.focusGoalExcludedTaskIds.map { it.toString() }))
-                put("focusGoalExcludedKeywords", JSONArray(prefSnapshot.focusGoalExcludedKeywords.toList()))
-                val soundPrefs = context.getSharedPreferences(FocusEngine.SOUND_PREFS_NAME, Context.MODE_PRIVATE)
-                put(
-                    "focusSoundTrackId",
-                    FocusSoundTrack.fromId(soundPrefs.getString(FocusEngine.KEY_SOUND_TRACK_ID, null)).id
-                )
-                put(
-                    "focusSoundVolume",
-                    soundPrefs.getFloat(FocusEngine.KEY_SOUND_VOLUME, FocusEngine.DEFAULT_SOUND_VOLUME).toDouble()
-                )
-                put(
-                    "focusSoundContinueOutside",
-                    soundPrefs.getBoolean(FocusEngine.KEY_SOUND_CONTINUE_OUTSIDE, false)
-                )
-                put("achievementRewards", JSONObject().apply {
-                    prefSnapshot.achievementRewards.forEach { (k, v) -> put(k, v) }
-                })
-                put("claimedAchievementRewards", JSONArray(prefSnapshot.claimedAchievementRewards.toList()))
-                put("focusCalmAbortEnabled", prefSnapshot.focusCalmAbortEnabled)
-                put("focusAbortReasonsJson", prefSnapshot.focusAbortReasonsJson)
-                put("streakShieldDatesCsv", prefSnapshot.streakShieldDatesCsv)
-                put("eveningWindDownTimeHm", prefSnapshot.eveningWindDownTimeHm)
-                put("eveningReflectionsJson", prefSnapshot.eveningReflectionsJson)
-                put("morningEnergyDateIso", prefSnapshot.morningEnergyDateIso)
-                put("morningEnergyLevel", prefSnapshot.morningEnergyLevel)
-                put("morningStartDismissedDateIso", prefSnapshot.morningStartDismissedDateIso)
-                put("taskEstimatedPomodorosJson", prefSnapshot.taskEstimatedPomodorosJson)
-                put("habitCueAndFallbackJson", prefSnapshot.habitCueAndFallbackJson)
-                put("rewardShopItemsJson", prefSnapshot.rewardShopItemsJson)
-                put("rewardRedemptionsJson", prefSnapshot.rewardRedemptionsJson)
-                put("rewardArchivedSpentBeans", prefSnapshot.rewardArchivedSpentBeans)
-                put("archivedEveningReflectionCount", prefSnapshot.archivedEveningReflectionCount)
-                put("archivedUnplannedWinsCount", prefSnapshot.archivedUnplannedWinsCount)
-                put("archivedNotToDoKeptCount", prefSnapshot.archivedNotToDoKeptCount)
-                put("pinnedGoalCountdownId", prefSnapshot.pinnedGoalCountdownId)
-                put("pinnedGoalLinkTag", prefSnapshot.pinnedGoalLinkTag)
-                put("weeklyPlanWeekIso", prefSnapshot.weeklyPlanWeekIso)
-                put("weeklyBig3Json", prefSnapshot.weeklyBig3Json)
-                put("taskPostponeCountsJson", prefSnapshot.taskPostponeCountsJson)
-                put("focusAutoDndEnabled", prefSnapshot.focusAutoDndEnabled)
-                put("habitRoutineGroupsJson", prefSnapshot.habitRoutineGroupsJson)
-                put("unplannedWinsJson", prefSnapshot.unplannedWinsJson)
-                put("morningReminderEnabled", prefSnapshot.morningReminderEnabled)
-                put("morningReminderTimeHm", prefSnapshot.morningReminderTimeHm)
-                put("eveningReminderEnabled", prefSnapshot.eveningReminderEnabled)
-                put("weeklyReviewReminderEnabled", prefSnapshot.weeklyReviewReminderEnabled)
-                put("weeklyReviewReminderTimeHm", prefSnapshot.weeklyReviewReminderTimeHm)
-                put("streakRescueReminderEnabled", prefSnapshot.streakRescueReminderEnabled)
-                put("flipToFocusEnabled", prefSnapshot.flipToFocusEnabled)
-                put("breakKeepBlockingEnabled", prefSnapshot.breakKeepBlockingEnabled)
-                put("focusNoteToSelf", prefSnapshot.focusNoteToSelf)
-                put("focusCompanionEnabled", prefSnapshot.focusCompanionEnabled)
-                put("focusSecondarySoundTrack", prefSnapshot.focusSecondarySoundTrack)
-                put("focusSecondarySoundVolume", prefSnapshot.focusSecondarySoundVolume.toDouble())
-                put("minimalHomeWorkspace", prefSnapshot.minimalHomeWorkspace)
-                put("stakeRecoveryPoolBeans", prefSnapshot.stakeRecoveryPoolBeans)
-                put("stakeBonusBeansEarned", prefSnapshot.stakeBonusBeansEarned)
-                put("weeklyChallengeWeekIso", prefSnapshot.weeklyChallengeWeekIso)
-                put("weeklyChallengeClaimedIdsCsv", prefSnapshot.weeklyChallengeClaimedIdsCsv)
-                put("activeDisciplineContractJson", prefSnapshot.activeDisciplineContractJson)
-                put("completedContractsJson", prefSnapshot.completedContractsJson)
-                put("timeCapsulesJson", prefSnapshot.timeCapsulesJson)
-                put("dailyMitClearedDateIso", prefSnapshot.dailyMitClearedDateIso)
-                put("dailyMitDoneSnapshotsJson", prefSnapshot.dailyMitDoneSnapshotsJson)
-                put("trashPurgeDelayDays", prefSnapshot.trashPurgeDelayDays)
-                put("notToDoJson", prefSnapshot.notToDoJson)
-                put("nextMorningDominoDateIso", prefSnapshot.nextMorningDominoDateIso)
-                put("nextMorningDominoTaskId", prefSnapshot.nextMorningDominoTaskId)
-                put("nextMorningDominoTitle", prefSnapshot.nextMorningDominoTitle)
-                put("nextMorningDominoFirstStep", prefSnapshot.nextMorningDominoFirstStep)
-                put("taskWoopPlansJson", prefSnapshot.taskWoopPlansJson)
-                put("taskPrerequisitesJson", prefSnapshot.taskPrerequisitesJson)
-                put("focusBreathPreludeEnabled", prefSnapshot.focusBreathPreludeEnabled)
-                put("focusFlowtimeAutoOvertime", prefSnapshot.focusFlowtimeAutoOvertime)
-                put("lastActiveDateIso", prefSnapshot.lastActiveDateIso)
-                put("welcomeBackDismissedDateIso", prefSnapshot.welcomeBackDismissedDateIso)
-                put("unlockedSealIdsCsv", prefSnapshot.unlockedSealIdsCsv)
-                put("equippedSealId", prefSnapshot.equippedSealId)
-                put("dailyRoutineJson", prefSnapshot.dailyRoutineJson)
-                put("semesterStartDateIso", prefSnapshot.semesterStartDateIso)
-                put("systemCalendarTwoWaySync", prefSnapshot.systemCalendarTwoWaySync)
-                put("widgetDisplayCount", prefSnapshot.widgetDisplayCount)
-                put("widgetThemeMode", prefSnapshot.widgetThemeMode.name)
-                put("widgetBgOpacity", prefSnapshot.widgetBgOpacity.name)
-                put("widgetTaskScope", prefSnapshot.widgetTaskScope.name)
-                put("settingsSectionOrder", prefSnapshot.settingsSectionOrder.joinToString(",") { it.name })
-                put("settingsExpandedSections", JSONArray(prefSnapshot.settingsExpandedSections.map { it.name }))
-                put("dailyMitDateIso", prefSnapshot.dailyMitDateIso)
-                put("dailyMitTaskIds", JSONArray(prefSnapshot.dailyMitTaskIds.map { it.toString() }))
-                put("homeShowHeroCard", prefSnapshot.homeShowHeroCard)
-                put("homeShowQuickTools", prefSnapshot.homeShowQuickTools)
-                put("homeShowGoalBanner", prefSnapshot.homeShowGoalBanner)
-                put("homeShowRitualBanners", prefSnapshot.homeShowRitualBanners)
-                put("homeShowWeeklyBig3", prefSnapshot.homeShowWeeklyBig3)
-                put("calendarDayHourHeightDp", prefSnapshot.calendarDayHourHeightDp.toDouble())
-                put("expandedSubtaskTaskIds", JSONArray(prefSnapshot.expandedSubtaskTaskIds.map { it.toString() }))
-                put("expandedHabitGroupIds", JSONArray(prefSnapshot.expandedHabitGroupIds.map { it.toString() }))
-                put("focusCountdownMinutes", prefSnapshot.focusCountdownMinutes)
-                put("coursesHideWeekend", prefSnapshot.coursesHideWeekend)
-                put("calendarViewMode", prefSnapshot.calendarViewMode)
-                put("focusSelectedTab", prefSnapshot.focusSelectedTab)
-                put("habitsOnlyToday", prefSnapshot.habitsOnlyToday)
-                put("habitsWeeklyMatrix", prefSnapshot.habitsWeeklyMatrix)
-                put("countdownFilterMode", prefSnapshot.countdownFilterMode)
-                put("countdownSortMode", prefSnapshot.countdownSortMode)
-                put("countdownExpandPast", prefSnapshot.countdownExpandPast)
-                put("statsSubTab", prefSnapshot.statsSubTab)
-                put("statsGranularity", prefSnapshot.statsGranularity)
-            })
+    private suspend fun writeBackupSnapshot(writer: BufferedWriter): Int {
+        val snap = db.withTransaction {
+            BackupDbSnapshot(
+                tasks = db.taskDao().getAllTasksOnce(),
+                subtasks = db.taskDao().getAllSubtasksOnce(),
+                reminders = db.taskDao().getAllRemindersOnce(),
+                attachments = db.taskDao().getAllAttachmentsOnce(),
+                lists = db.organizationDao().getListsOnce(),
+                listGroups = db.organizationDao().getListGroupsOnce(),
+                sections = db.organizationDao().getAllSectionsOnce(),
+                tags = db.organizationDao().getTagsOnce(),
+                smartLists = db.organizationDao().getSmartListsOnce(),
+                kanbanCols = db.organizationDao().getKanbanColumnsOnce(),
+                templates = db.organizationDao().getTemplatesOnce(),
+                events = db.calendarDao().getAllEventsOnce(),
+                busyBlocks = db.calendarDao().getAllBusyBlocksOnce(),
+                habitGroups = db.habitDao().getHabitGroupsOnce(),
+                habits = db.habitDao().getAllHabitsOnce(),
+                habitLogs = db.habitDao().getAllLogsOnce(),
+                habitFreezes = db.habitDao().getAllFreezesOnce(),
+                countdowns = db.utilityDao().getAllCountdownsOnce(),
+                courses = db.utilityDao().getAllCoursesOnce(),
+                periodTimes = db.utilityDao().getPeriodTimesOnce(),
+                focusSessions = db.utilityDao().getFocusSessionsOnce(),
+                namedTimers = db.utilityDao().getNamedTimersOnce(),
+                achievementLocks = db.utilityDao().getAchievementLocksOnce(),
+                completedTaskRecords = db.taskDao().getAllCompletedTaskRecordsOnce()
+            )
         }
-        return root to activeCount
+        val prefSnapshot = prefs.getSnapshot()
+        val activeCount = snap.tasks.count { it.status != TaskStatus.TRASHED && it.status != TaskStatus.PURGED_HIDDEN } +
+            snap.events.count { !it.isTrashed }
+
+        writer.write("{\"app\":\"shicheng\",\"schemaVersion\":")
+        writer.write(CURRENT_SCHEMA_VERSION.toString())
+        writer.write(",\"exportedAt\":")
+        writer.write(System.currentTimeMillis().toString())
+        writer.write(",\"activeCount\":")
+        writer.write(activeCount.toString())
+
+        writeJsonArrayField(writer, "listGroups", snap.listGroups) {
+            JSONObject().put("id", it.id).put("name", it.name).put("sortOrder", it.sortOrder)
+        }
+        writeJsonArrayField(writer, "lists", snap.lists) {
+            JSONObject().put("id", it.id).put("name", it.name).put("groupId", it.groupId)
+                .put("sortOrder", it.sortOrder).put("isDefault", it.isDefault)
+        }
+        writeJsonArrayField(writer, "sections", snap.sections) {
+            JSONObject().put("id", it.id).put("listId", it.listId).put("name", it.name).put("sortOrder", it.sortOrder)
+        }
+        writeJsonArrayField(writer, "tags", snap.tags) {
+            JSONObject().put("id", it.id).put("name", it.name).put("colorArgb", it.colorArgb)
+        }
+        writeJsonArrayField(writer, "smartLists", snap.smartLists) {
+            JSONObject().put("id", it.id).put("name", it.name).put("statusFilter", it.statusFilter)
+                .put("minPriority", it.minPriority).put("dueFilter", it.dueFilter)
+                .put("tagContains", it.tagContains).put("createdAt", it.createdAt)
+        }
+        writeJsonArrayField(writer, "kanbanColumns", snap.kanbanCols) {
+            JSONObject().put("id", it.id).put("name", it.name).put("sortOrder", it.sortOrder)
+        }
+        writeJsonArrayField(writer, "templates", snap.templates) {
+            JSONObject().put("id", it.id).put("name", it.name).put("title", it.title).put("content", it.content)
+                .put("listId", it.listId).put("priority", it.priority).put("tagsCsv", it.tagsCsv).put("quadrant", it.quadrant)
+                .put("isAllDay", it.isAllDay).put("hasDueTime", it.hasDueTime).put("defaultTimeHm", it.defaultTimeHm)
+                .put("recurrenceRule", it.recurrenceRule).put("subtasksJson", it.subtasksJson)
+                .put("remindersJson", it.remindersJson).put("createdAt", it.createdAt)
+        }
+        writeJsonArrayField(writer, "tasks", snap.tasks) {
+            JSONObject().put("id", it.id).put("title", it.title).put("content", it.content).put("isNote", it.isNote)
+                .put("status", it.status).put("listId", it.listId).put("sectionId", it.sectionId).put("dueAt", it.dueAt)
+                .put("isAllDay", it.isAllDay).put("priority", it.priority).put("progress", it.progress).put("quadrant", it.quadrant)
+                .put("isPinned", it.isPinned).put("pinnedAt", it.pinnedAt).put("kanbanColumnId", it.kanbanColumnId)
+                .put("manualOrder", it.manualOrder).put("recurrenceRule", it.recurrenceRule)
+                .put("recurrenceAnchorDate", it.recurrenceAnchorDate).put("exceptionDatesCsv", it.exceptionDatesCsv)
+                .put("tagsCsv", it.tagsCsv).put("createdAt", it.createdAt).put("updatedAt", it.updatedAt)
+                .put("completedAt", it.completedAt).put("purgedAt", it.purgedAt)
+        }
+        writeJsonArrayField(writer, "subtasks", snap.subtasks) {
+            JSONObject().put("id", it.id).put("taskId", it.taskId).put("title", it.title)
+                .put("content", it.content).put("isDone", it.isDone)
+                .put("dueAt", it.dueAt).put("isAllDay", it.isAllDay)
+                .put("priority", it.priority).put("progress", it.progress).put("quadrant", it.quadrant)
+                .put("recurrenceRule", it.recurrenceRule).put("recurrenceAnchorDate", it.recurrenceAnchorDate)
+                .put("reminderTimeHm", it.reminderTimeHm).put("remindersCsv", it.remindersCsv)
+                .put("tagsCsv", it.tagsCsv).put("excludeFromFocusGoal", it.excludeFromFocusGoal)
+                .put("sortOrder", it.sortOrder).put("createdAt", it.createdAt).put("updatedAt", it.updatedAt)
+        }
+        writeJsonArrayField(writer, "taskReminders", snap.reminders) {
+            JSONObject().put("id", it.id).put("taskId", it.taskId)
+                .put("offsetMinutes", it.offsetMinutes).put("absoluteTimeHm", it.absoluteTimeHm)
+        }
+
+        // Stream attachments directly so large Base64 payloads are never held in memory
+        writer.write(",\"attachments\":[")
+        snap.attachments.forEachIndexed { idx, att ->
+            if (idx > 0) writer.write(",")
+            writer.write("{\"id\":")
+            writer.write(att.id.toString())
+            writer.write(",\"taskId\":")
+            writer.write(att.taskId.toString())
+            writer.write(",\"type\":")
+            writer.write(att.type.toString())
+            writer.write(",\"displayName\":")
+            writer.write(JSONObject.quote(att.displayName))
+            writer.write(",\"sizeBytes\":")
+            writer.write(att.sizeBytes.toString())
+            writer.write(",\"createdAt\":")
+            writer.write(att.createdAt.toString())
+            writer.write(",\"base64\":\"")
+            val f = File(att.filePath)
+            if (f.exists() && f.length() <= 10 * 1024 * 1024) {
+                runCatching { writeFileBase64Chunks(writer, f) }
+            }
+            writer.write("\"}")
+        }
+        writer.write("]")
+
+        writeJsonArrayField(writer, "events", snap.events) {
+            JSONObject().put("id", it.id).put("title", it.title).put("startTime", it.startTime).put("endTime", it.endTime)
+                .put("isAllDay", it.isAllDay).put("location", it.location).put("notes", it.notes)
+                .put("recurrenceRule", it.recurrenceRule).put("exceptionDatesCsv", it.exceptionDatesCsv)
+                .put("reminderOffsetsCsv", it.reminderOffsetsCsv)
+                .put("customRemindersCsv", it.customRemindersCsv)
+                .put("colorArgb", it.colorArgb)
+                .put("listId", it.listId).put("icsUid", it.icsUid)
+                .put("isTrashed", it.isTrashed).put("trashedAt", it.trashedAt).put("purgedAt", it.purgedAt)
+                .put("createdAt", it.createdAt).put("updatedAt", it.updatedAt)
+        }
+        writeJsonArrayField(writer, "busyBlocks", snap.busyBlocks) {
+            JSONObject().put("id", it.id).put("dateIso", it.dateIso).put("startTime", it.startTime)
+                .put("endTime", it.endTime).put("note", it.note)
+        }
+        writeJsonArrayField(writer, "habitGroups", snap.habitGroups) {
+            JSONObject().put("id", it.id).put("name", it.name).put("sortOrder", it.sortOrder)
+        }
+        writeJsonArrayField(writer, "habits", snap.habits) {
+            JSONObject().put("id", it.id).put("name", it.name).put("icon", it.icon).put("colorArgb", it.colorArgb)
+                .put("isNumeric", it.isNumeric).put("targetValue", it.targetValue).put("stepValue", it.stepValue)
+                .put("unit", it.unit).put("repeatDaysCsv", it.repeatDaysCsv).put("groupId", it.groupId)
+                .put("reminderTimeHm", it.reminderTimeHm).put("goalDays", it.goalDays)
+                .put("cycleStartDateIso", it.cycleStartDateIso).put("completedCycles", it.completedCycles)
+                .put("isArchived", it.isArchived).put("archivedAt", it.archivedAt)
+                .put("isTrashed", it.isTrashed).put("trashedAt", it.trashedAt).put("purgedAt", it.purgedAt)
+                .put("isPinned", it.isPinned).put("sortOrder", it.sortOrder)
+                .put("createdDateIso", it.createdDateIso).put("createdAt", it.createdAt)
+        }
+        writeJsonArrayField(writer, "habitLogs", snap.habitLogs) {
+            JSONObject().put("id", it.id).put("habitId", it.habitId).put("dateIso", it.dateIso)
+                .put("value", it.value).put("isSkipped", it.isSkipped).put("updatedAt", it.updatedAt)
+        }
+        writeJsonArrayField(writer, "habitFreezes", snap.habitFreezes) {
+            JSONObject().put("id", it.id).put("habitId", it.habitId)
+                .put("startDateIso", it.startDateIso).put("endDateIso", it.endDateIso)
+        }
+        writeJsonArrayField(writer, "countdowns", snap.countdowns) {
+            JSONObject().put("id", it.id).put("name", it.name).put("icon", it.icon).put("targetDateIso", it.targetDateIso)
+                .put("isLunar", it.isLunar).put("lunarMonth", it.lunarMonth).put("lunarDay", it.lunarDay)
+                .put("repeatYearly", it.repeatYearly).put("remindAt9Am", it.remindAt9Am)
+                .put("reminderDaysBeforeCsv", it.reminderDaysBeforeCsv).put("showAge", it.showAge)
+                .put("milestoneMode", it.milestoneMode)
+                .put("customMilestoneCount", it.customMilestoneCount)
+                .put("customMilestoneAnchorYear", it.customMilestoneAnchorYear)
+                .put("note", it.note).put("cardStyle", it.cardStyle).put("colorArgb", it.colorArgb)
+                .put("isPinned", it.isPinned).put("isTrashed", it.isTrashed)
+                .put("trashedAt", it.trashedAt).put("purgedAt", it.purgedAt).put("createdAt", it.createdAt)
+        }
+        writeJsonArrayField(writer, "courses", snap.courses) {
+            JSONObject().put("id", it.id).put("name", it.name).put("teacher", it.teacher).put("location", it.location)
+                .put("dayOfWeek", it.dayOfWeek).put("startPeriod", it.startPeriod).put("endPeriod", it.endPeriod)
+                .put("startWeek", it.startWeek).put("endWeek", it.endWeek).put("weekType", it.weekType)
+                .put("customWeeksCsv", it.customWeeksCsv).put("groupKey", it.groupKey)
+                .put("colorArgb", it.colorArgb).put("reminderMinutes", it.reminderMinutes)
+                .put("isTrashed", it.isTrashed).put("trashedAt", it.trashedAt).put("purgedAt", it.purgedAt)
+        }
+        writeJsonArrayField(writer, "periodTimes", snap.periodTimes) {
+            JSONObject().put("period", it.period).put("startHm", it.startHm).put("endHm", it.endHm)
+        }
+        writeJsonArrayField(writer, "focusSessions", snap.focusSessions) {
+            JSONObject().put("id", it.id).put("mode", it.mode).put("taskId", it.taskId)
+                .put("taskTitleSnapshot", it.taskTitleSnapshot).put("startedAt", it.startedAt)
+                .put("finishedAt", it.finishedAt).put("effectiveSeconds", it.effectiveSeconds).put("completed", it.completed)
+        }
+        writeJsonArrayField(writer, "namedTimers", snap.namedTimers) {
+            JSONObject().put("id", it.id).put("name", it.name)
+                .put("durationMinutes", it.durationMinutes).put("sortOrder", it.sortOrder)
+        }
+        writeJsonArrayField(writer, "achievementLocks", snap.achievementLocks) {
+            JSONObject().put("badgeKey", it.badgeKey).put("unlockedAt", it.unlockedAt)
+        }
+        writeJsonArrayField(writer, "completedTaskRecords", snap.completedTaskRecords) {
+            JSONObject().put("taskId", it.taskId).put("title", it.title)
+                .put("tagsCsv", it.tagsCsv).put("createdAt", it.createdAt).put("completedAt", it.completedAt)
+        }
+
+        val prefsObj = JSONObject().apply {
+            put("themeMode", prefSnapshot.themeMode.name)
+            put("themeStyle", prefSnapshot.themeStyle.name)
+            put("dynamicColor", prefSnapshot.dynamicColor)
+            put("weekStartDay", prefSnapshot.weekStartDay)
+            put("showLunar", prefSnapshot.showLunar)
+            put("showHolidays", prefSnapshot.showHolidays)
+            put("calendarShowCourses", prefSnapshot.calendarShowCourses)
+            put("agendaRangeDays", prefSnapshot.agendaRangeDays)
+            put("appLockTimeoutMinutes", prefSnapshot.appLockTimeoutMinutes)
+            put("appBlockerEnabled", prefSnapshot.appBlockerEnabled)
+            put("blockerWhitelist", JSONArray(prefSnapshot.blockerWhitelist.toList()))
+            put("defaultReminderOffsetMinutes", prefSnapshot.defaultReminderOffsetMinutes)
+            put("defaultListId", prefSnapshot.defaultListId)
+            put("defaultPriority", prefSnapshot.defaultPriority)
+            put("defaultDueRule", prefSnapshot.defaultDueRule.name)
+            put("autoNlpOnSave", prefSnapshot.autoNlpOnSave)
+            put("taskSortOrder", prefSnapshot.taskSortOrder.name)
+            put("taskSortAscending", prefSnapshot.taskSortAscending)
+            put("swipeRightAction", prefSnapshot.swipeRightAction.name)
+            put("swipeLeftAction", prefSnapshot.swipeLeftAction.name)
+            put("showNavCalendar", prefSnapshot.showNavCalendar)
+            put("showNavHabits", prefSnapshot.showNavHabits)
+            put("showNavFocus", prefSnapshot.showNavFocus)
+            put("showNavCountdown", prefSnapshot.showNavCountdown)
+            put("lockScreenHideContent", prefSnapshot.lockScreenHideContent)
+            put("dailyDigestEnabled", prefSnapshot.dailyDigestEnabled)
+            put("dailyDigestTimeHm", prefSnapshot.dailyDigestTimeHm)
+            put("habitHapticsEnabled", prefSnapshot.habitHapticsEnabled)
+            put("silentModeForceVibrate", prefSnapshot.silentModeForceVibrate)
+            put("reminderPersistentRetryEnabled", prefSnapshot.reminderPersistentRetryEnabled)
+            put("focusPomodoroMinutes", prefSnapshot.focusPomodoroMinutes)
+            put("focusShortBreakMinutes", prefSnapshot.focusShortBreakMinutes)
+            put("focusLongBreakMinutes", prefSnapshot.focusLongBreakMinutes)
+            put("focusLongBreakInterval", prefSnapshot.focusLongBreakInterval)
+            put("focusAutoStartBreak", prefSnapshot.focusAutoStartBreak)
+            put("focusAutoStartPomodoro", prefSnapshot.focusAutoStartPomodoro)
+            put("focusDailyGoalMinutes", prefSnapshot.focusDailyGoalMinutes)
+            put("focusWhiteNoiseEnabled", prefSnapshot.focusWhiteNoiseEnabled)
+            put("focusMinimalNightTheme", prefSnapshot.focusMinimalNightTheme)
+            put("focusVibrateOnComplete", prefSnapshot.focusVibrateOnComplete)
+            put("focusGoalExcludedTaskIds", JSONArray(prefSnapshot.focusGoalExcludedTaskIds.map { it.toString() }))
+            put("focusGoalExcludedKeywords", JSONArray(prefSnapshot.focusGoalExcludedKeywords.toList()))
+            val soundPrefs = context.getSharedPreferences(FocusEngine.SOUND_PREFS_NAME, Context.MODE_PRIVATE)
+            put(
+                "focusSoundTrackId",
+                FocusSoundTrack.fromId(soundPrefs.getString(FocusEngine.KEY_SOUND_TRACK_ID, null)).id
+            )
+            put(
+                "focusSoundVolume",
+                soundPrefs.getFloat(FocusEngine.KEY_SOUND_VOLUME, FocusEngine.DEFAULT_SOUND_VOLUME).toDouble()
+            )
+            put(
+                "focusSoundContinueOutside",
+                soundPrefs.getBoolean(FocusEngine.KEY_SOUND_CONTINUE_OUTSIDE, false)
+            )
+            put("achievementRewards", JSONObject().apply {
+                prefSnapshot.achievementRewards.forEach { (k, v) -> put(k, v) }
+            })
+            put("claimedAchievementRewards", JSONArray(prefSnapshot.claimedAchievementRewards.toList()))
+            put("focusCalmAbortEnabled", prefSnapshot.focusCalmAbortEnabled)
+            put("focusAbortReasonsJson", prefSnapshot.focusAbortReasonsJson)
+            put("streakShieldDatesCsv", prefSnapshot.streakShieldDatesCsv)
+            put("eveningWindDownTimeHm", prefSnapshot.eveningWindDownTimeHm)
+            put("eveningReflectionsJson", prefSnapshot.eveningReflectionsJson)
+            put("morningEnergyDateIso", prefSnapshot.morningEnergyDateIso)
+            put("morningEnergyLevel", prefSnapshot.morningEnergyLevel)
+            put("morningStartDismissedDateIso", prefSnapshot.morningStartDismissedDateIso)
+            put("taskEstimatedPomodorosJson", prefSnapshot.taskEstimatedPomodorosJson)
+            put("habitCueAndFallbackJson", prefSnapshot.habitCueAndFallbackJson)
+            put("rewardShopItemsJson", prefSnapshot.rewardShopItemsJson)
+            put("rewardRedemptionsJson", prefSnapshot.rewardRedemptionsJson)
+            put("rewardArchivedSpentBeans", prefSnapshot.rewardArchivedSpentBeans)
+            put("archivedEveningReflectionCount", prefSnapshot.archivedEveningReflectionCount)
+            put("archivedUnplannedWinsCount", prefSnapshot.archivedUnplannedWinsCount)
+            put("archivedNotToDoKeptCount", prefSnapshot.archivedNotToDoKeptCount)
+            put("pinnedGoalCountdownId", prefSnapshot.pinnedGoalCountdownId)
+            put("pinnedGoalLinkTag", prefSnapshot.pinnedGoalLinkTag)
+            put("weeklyPlanWeekIso", prefSnapshot.weeklyPlanWeekIso)
+            put("weeklyBig3Json", prefSnapshot.weeklyBig3Json)
+            put("taskPostponeCountsJson", prefSnapshot.taskPostponeCountsJson)
+            put("focusAutoDndEnabled", prefSnapshot.focusAutoDndEnabled)
+            put("habitRoutineGroupsJson", prefSnapshot.habitRoutineGroupsJson)
+            put("unplannedWinsJson", prefSnapshot.unplannedWinsJson)
+            put("morningReminderEnabled", prefSnapshot.morningReminderEnabled)
+            put("morningReminderTimeHm", prefSnapshot.morningReminderTimeHm)
+            put("eveningReminderEnabled", prefSnapshot.eveningReminderEnabled)
+            put("weeklyReviewReminderEnabled", prefSnapshot.weeklyReviewReminderEnabled)
+            put("weeklyReviewReminderTimeHm", prefSnapshot.weeklyReviewReminderTimeHm)
+            put("streakRescueReminderEnabled", prefSnapshot.streakRescueReminderEnabled)
+            put("flipToFocusEnabled", prefSnapshot.flipToFocusEnabled)
+            put("breakKeepBlockingEnabled", prefSnapshot.breakKeepBlockingEnabled)
+            put("focusNoteToSelf", prefSnapshot.focusNoteToSelf)
+            put("focusCompanionEnabled", prefSnapshot.focusCompanionEnabled)
+            put("focusSecondarySoundTrack", prefSnapshot.focusSecondarySoundTrack)
+            put("focusSecondarySoundVolume", prefSnapshot.focusSecondarySoundVolume.toDouble())
+            put("minimalHomeWorkspace", prefSnapshot.minimalHomeWorkspace)
+            put("stakeRecoveryPoolBeans", prefSnapshot.stakeRecoveryPoolBeans)
+            put("stakeBonusBeansEarned", prefSnapshot.stakeBonusBeansEarned)
+            put("weeklyChallengeWeekIso", prefSnapshot.weeklyChallengeWeekIso)
+            put("weeklyChallengeClaimedIdsCsv", prefSnapshot.weeklyChallengeClaimedIdsCsv)
+            put("activeDisciplineContractJson", prefSnapshot.activeDisciplineContractJson)
+            put("completedContractsJson", prefSnapshot.completedContractsJson)
+            put("timeCapsulesJson", prefSnapshot.timeCapsulesJson)
+            put("dailyMitClearedDateIso", prefSnapshot.dailyMitClearedDateIso)
+            put("dailyMitDoneSnapshotsJson", prefSnapshot.dailyMitDoneSnapshotsJson)
+            put("trashPurgeDelayDays", prefSnapshot.trashPurgeDelayDays)
+            put("notToDoJson", prefSnapshot.notToDoJson)
+            put("nextMorningDominoDateIso", prefSnapshot.nextMorningDominoDateIso)
+            put("nextMorningDominoTaskId", prefSnapshot.nextMorningDominoTaskId)
+            put("nextMorningDominoTitle", prefSnapshot.nextMorningDominoTitle)
+            put("nextMorningDominoFirstStep", prefSnapshot.nextMorningDominoFirstStep)
+            put("taskWoopPlansJson", prefSnapshot.taskWoopPlansJson)
+            put("taskPrerequisitesJson", prefSnapshot.taskPrerequisitesJson)
+            put("focusBreathPreludeEnabled", prefSnapshot.focusBreathPreludeEnabled)
+            put("focusFlowtimeAutoOvertime", prefSnapshot.focusFlowtimeAutoOvertime)
+            put("lastActiveDateIso", prefSnapshot.lastActiveDateIso)
+            put("welcomeBackDismissedDateIso", prefSnapshot.welcomeBackDismissedDateIso)
+            put("unlockedSealIdsCsv", prefSnapshot.unlockedSealIdsCsv)
+            put("equippedSealId", prefSnapshot.equippedSealId)
+            put("dailyRoutineJson", prefSnapshot.dailyRoutineJson)
+            put("semesterStartDateIso", prefSnapshot.semesterStartDateIso)
+            put("systemCalendarTwoWaySync", prefSnapshot.systemCalendarTwoWaySync)
+            put("widgetDisplayCount", prefSnapshot.widgetDisplayCount)
+            put("widgetThemeMode", prefSnapshot.widgetThemeMode.name)
+            put("widgetBgOpacity", prefSnapshot.widgetBgOpacity.name)
+            put("widgetTaskScope", prefSnapshot.widgetTaskScope.name)
+            put("settingsSectionOrder", prefSnapshot.settingsSectionOrder.joinToString(",") { it.name })
+            put("settingsExpandedSections", JSONArray(prefSnapshot.settingsExpandedSections.map { it.name }))
+            put("dailyMitDateIso", prefSnapshot.dailyMitDateIso)
+            put("dailyMitTaskIds", JSONArray(prefSnapshot.dailyMitTaskIds.map { it.toString() }))
+            put("homeShowHeroCard", prefSnapshot.homeShowHeroCard)
+            put("homeShowQuickTools", prefSnapshot.homeShowQuickTools)
+            put("homeShowGoalBanner", prefSnapshot.homeShowGoalBanner)
+            put("homeShowRitualBanners", prefSnapshot.homeShowRitualBanners)
+            put("homeShowWeeklyBig3", prefSnapshot.homeShowWeeklyBig3)
+            put("calendarDayHourHeightDp", prefSnapshot.calendarDayHourHeightDp.toDouble())
+            put("expandedSubtaskTaskIds", JSONArray(prefSnapshot.expandedSubtaskTaskIds.map { it.toString() }))
+            put("expandedHabitGroupIds", JSONArray(prefSnapshot.expandedHabitGroupIds.map { it.toString() }))
+            put("focusCountdownMinutes", prefSnapshot.focusCountdownMinutes)
+            put("coursesHideWeekend", prefSnapshot.coursesHideWeekend)
+            put("calendarViewMode", prefSnapshot.calendarViewMode)
+            put("focusSelectedTab", prefSnapshot.focusSelectedTab)
+            put("habitsOnlyToday", prefSnapshot.habitsOnlyToday)
+            put("habitsWeeklyMatrix", prefSnapshot.habitsWeeklyMatrix)
+            put("countdownFilterMode", prefSnapshot.countdownFilterMode)
+            put("countdownSortMode", prefSnapshot.countdownSortMode)
+            put("countdownExpandPast", prefSnapshot.countdownExpandPast)
+            put("statsSubTab", prefSnapshot.statsSubTab)
+            put("statsGranularity", prefSnapshot.statsGranularity)
+        }
+        writer.write(",\"preferences\":")
+        writer.write(prefsObj.toString())
+        writer.write("}")
+        writer.flush()
+        return activeCount
+    }
+
+    private fun formatIcsExDates(exceptionDatesCsv: String): String? {
+        if (exceptionDatesCsv.isBlank()) return null
+        val dates = exceptionDatesCsv.split(',')
+            .map { it.trim().replace("-", "") }
+            .filter { it.length == 8 && it.all(Char::isDigit) }
+            .distinct()
+            .sorted()
+        return if (dates.isEmpty()) null else dates.joinToString(",")
     }
 
     // --- ICS Export & Import (Fixes B-15 with per-item error report) ---
     suspend fun exportIcsToUri(uri: Uri): Result<Int> = withContext(Dispatchers.IO) {
-        try {
-            val utcFmt = SimpleDateFormat("yyyyMMdd'T'HHmmss'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
-            val dateFmt = SimpleDateFormat("yyyyMMdd", Locale.US)
-            val tasks = db.taskDao().getAllTasksOnce().filter {
-                it.dueAt != null && !it.isNote &&
-                    it.status != TaskStatus.ARCHIVED &&
-                    it.status != TaskStatus.TRASHED &&
-                    it.status != TaskStatus.PURGED_HIDDEN
-            }
-            val events = db.calendarDao().getAllEventsOnce().filter {
-                !it.isTrashed && !com.example.core.TimeboxEventUtil.isTaskTimeboxEvent(it)
-            }
-            val sb = StringBuilder()
-            sb.appendLine("BEGIN:VCALENDAR")
-            sb.appendLine("VERSION:2.0")
-            sb.appendLine("PRODID:-//Shicheng//Planner 1.0//ZH")
-            sb.appendLine("CALSCALE:GREGORIAN")
+        backupOpMutex.withLock {
+            try {
+                val utcFmt = SimpleDateFormat("yyyyMMdd'T'HHmmss'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+                val (tasks, events) = db.withTransaction {
+                    val t = db.taskDao().getAllTasksOnce().filter {
+                        it.dueAt != null && !it.isNote &&
+                            it.status != TaskStatus.ARCHIVED &&
+                            it.status != TaskStatus.TRASHED &&
+                            it.status != TaskStatus.PURGED_HIDDEN
+                    }
+                    val e = db.calendarDao().getAllEventsOnce().filter {
+                        !it.isTrashed && !com.example.core.TimeboxEventUtil.isTaskTimeboxEvent(it)
+                    }
+                    t to e
+                }
+                val sb = StringBuilder()
+                sb.appendLine("BEGIN:VCALENDAR")
+                sb.appendLine("VERSION:2.0")
+                sb.appendLine("PRODID:-//Shicheng//Planner 1.0//ZH")
+                sb.appendLine("CALSCALE:GREGORIAN")
 
-            var count = 0
-            events.forEach { ev ->
-                sb.appendLine("BEGIN:VEVENT")
-                sb.appendLine("UID:${ev.icsUid ?: "shicheng-event-${ev.id}@local"}")
-                sb.appendLine("SUMMARY:${escapeIcs(ev.title)}")
-                if (ev.isAllDay) {
-                    val sDay = DateTimeUtil.fromMillis(ev.startTime)
-                    val eDay = DateTimeUtil.fromMillis(ev.endTime).let { if (it < sDay) sDay else it }
-                    sb.appendLine("DTSTART;VALUE=DATE:${sDay.toIsoString().replace("-", "")}")
-                    sb.appendLine("DTEND;VALUE=DATE:${eDay.plusDays(1).toIsoString().replace("-", "")}")
-                } else {
-                    sb.appendLine("DTSTART:${utcFmt.format(Date(ev.startTime))}")
-                    sb.appendLine("DTEND:${utcFmt.format(Date(ev.endTime))}")
+                var count = 0
+                events.forEach { ev ->
+                    sb.appendLine("BEGIN:VEVENT")
+                    sb.appendLine("UID:${ev.icsUid ?: "shicheng-event-${ev.id}@local"}")
+                    sb.appendLine("SUMMARY:${escapeIcs(ev.title)}")
+                    if (ev.isAllDay) {
+                        val sDay = DateTimeUtil.fromMillis(ev.startTime)
+                        val eDay = DateTimeUtil.fromMillis(ev.endTime).let { if (it < sDay) sDay else it }
+                        sb.appendLine("DTSTART;VALUE=DATE:${sDay.toIsoString().replace("-", "")}")
+                        sb.appendLine("DTEND;VALUE=DATE:${eDay.plusDays(1).toIsoString().replace("-", "")}")
+                    } else {
+                        sb.appendLine("DTSTART:${utcFmt.format(Date(ev.startTime))}")
+                        sb.appendLine("DTEND:${utcFmt.format(Date(ev.endTime))}")
+                    }
+                    if (ev.location.isNotBlank()) sb.appendLine("LOCATION:${escapeIcs(ev.location)}")
+                    if (ev.notes.isNotBlank()) sb.appendLine("DESCRIPTION:${escapeIcs(ev.notes)}")
+                    if (!ev.recurrenceRule.isNullOrBlank() && !ev.recurrenceRule.startsWith("LUNAR:")) {
+                        sb.appendLine("RRULE:${ev.recurrenceRule}")
+                    }
+                    formatIcsExDates(ev.exceptionDatesCsv)?.let { exDates ->
+                        sb.appendLine("EXDATE;VALUE=DATE:$exDates")
+                    }
+                    sb.appendLine("END:VEVENT")
+                    count++
                 }
-                if (ev.location.isNotBlank()) sb.appendLine("LOCATION:${escapeIcs(ev.location)}")
-                if (ev.notes.isNotBlank()) sb.appendLine("DESCRIPTION:${escapeIcs(ev.notes)}")
-                if (!ev.recurrenceRule.isNullOrBlank() && !ev.recurrenceRule.startsWith("LUNAR:")) {
-                    sb.appendLine("RRULE:${ev.recurrenceRule}")
+                tasks.forEach { t ->
+                    val due = t.dueAt ?: return@forEach
+                    sb.appendLine("BEGIN:VEVENT")
+                    sb.appendLine("UID:shicheng-task-${t.id}@local")
+                    sb.appendLine("SUMMARY:${escapeIcs(t.title)}")
+                    if (t.isAllDay) {
+                        val dDay = DateTimeUtil.fromMillis(due)
+                        sb.appendLine("DTSTART;VALUE=DATE:${dDay.toIsoString().replace("-", "")}")
+                        sb.appendLine("DTEND;VALUE=DATE:${dDay.plusDays(1).toIsoString().replace("-", "")}")
+                    } else {
+                        sb.appendLine("DTSTART:${utcFmt.format(Date(due))}")
+                        sb.appendLine("DTEND:${utcFmt.format(Date(due + 3_600_000L))}")
+                    }
+                    if (t.content.isNotBlank()) sb.appendLine("DESCRIPTION:${escapeIcs(t.content)}")
+                    if (!t.recurrenceRule.isNullOrBlank() && !t.recurrenceRule.startsWith("LUNAR:")) {
+                        sb.appendLine("RRULE:${t.recurrenceRule}")
+                    }
+                    formatIcsExDates(t.exceptionDatesCsv)?.let { exDates ->
+                        sb.appendLine("EXDATE;VALUE=DATE:$exDates")
+                    }
+                    sb.appendLine("END:VEVENT")
+                    count++
                 }
-                sb.appendLine("END:VEVENT")
-                count++
-            }
-            tasks.forEach { t ->
-                val due = t.dueAt ?: return@forEach
-                sb.appendLine("BEGIN:VEVENT")
-                sb.appendLine("UID:shicheng-task-${t.id}@local")
-                sb.appendLine("SUMMARY:${escapeIcs(t.title)}")
-                if (t.isAllDay) {
-                    val dDay = DateTimeUtil.fromMillis(due)
-                    sb.appendLine("DTSTART;VALUE=DATE:${dDay.toIsoString().replace("-", "")}")
-                    sb.appendLine("DTEND;VALUE=DATE:${dDay.plusDays(1).toIsoString().replace("-", "")}")
-                } else {
-                    sb.appendLine("DTSTART:${utcFmt.format(Date(due))}")
-                    sb.appendLine("DTEND:${utcFmt.format(Date(due + 3_600_000L))}")
-                }
-                if (t.content.isNotBlank()) sb.appendLine("DESCRIPTION:${escapeIcs(t.content)}")
-                if (!t.recurrenceRule.isNullOrBlank() && !t.recurrenceRule.startsWith("LUNAR:")) {
-                    sb.appendLine("RRULE:${t.recurrenceRule}")
-                }
-                sb.appendLine("END:VEVENT")
-                count++
-            }
-            sb.appendLine("END:VCALENDAR")
+                sb.appendLine("END:VCALENDAR")
 
-            context.contentResolver.openOutputStream(uri)?.use { it.write(sb.toString().toByteArray(Charsets.UTF_8)) }
-                ?: return@withContext Result.failure(IllegalStateException("无法写入目标文件"))
-            Result.success(count)
-        } catch (t: Throwable) {
-            Result.failure(t)
+                context.contentResolver.openOutputStream(uri)?.use { it.write(sb.toString().toByteArray(Charsets.UTF_8)) }
+                    ?: return@withLock Result.failure(IllegalStateException("无法写入目标文件"))
+                Result.success(count)
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
         }
     }
 
     suspend fun importIcsFromUri(uri: Uri): Result<IcsImportSummary> = withContext(Dispatchers.IO) {
-        try {
-            val raw = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-                ?: return@withContext Result.failure(IllegalStateException("无法读取 ICS 文件"))
-            val unfolded = raw
-                .replace("\r\n ", "")
-                .replace("\r\n\t", "")
-                .replace("\n ", "")
-                .replace("\n\t", "")
-                .replace("\r\n", "\n")
-                .replace("\r", "\n")
-            val lines = unfolded.lines()
+        backupOpMutex.withLock {
+            try {
+                val raw = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    ?: return@withLock Result.failure(IllegalStateException("无法读取 ICS 文件"))
+                val unfolded = raw
+                    .replace("\r\n ", "")
+                    .replace("\r\n\t", "")
+                    .replace("\n ", "")
+                    .replace("\n\t", "")
+                    .replace("\r\n", "\n")
+                    .replace("\r", "\n")
+                val lines = unfolded.lines()
 
-            var inEvent = false
-            var subComponentDepth = 0
-            var uid = ""
-            var summary = ""
-            var dtStartRaw = ""
-            var dtEndRaw = ""
-            var location = ""
-            var desc = ""
-            var rrule: String? = null
+                val knownUids = db.calendarDao().getAllEventsOnce()
+                    .mapNotNull { it.icsUid }
+                    .toMutableSet()
+                val toInsert = mutableListOf<CalendarEventEntity>()
 
-            var imported = 0
-            var duplicates = 0
-            val failures = mutableListOf<String>()
-            var blockIndex = 0
+                var inEvent = false
+                var subComponentDepth = 0
+                var uid = ""
+                var summary = ""
+                var dtStartRaw = ""
+                var dtEndRaw = ""
+                var location = ""
+                var desc = ""
+                var rrule: String? = null
+                val exDates = linkedSetOf<String>()
 
-            suspend fun flushBlock() {
-                blockIndex++
-                val startParsed = parseIcsDateTime(dtStartRaw)
-                if (startParsed == null) {
-                    failures.add("第 $blockIndex 条（${summary.ifBlank { "无标题" }}）：缺少或无法解析开始时间")
-                    return
-                }
-                val finalUid = uid.ifBlank { "ics-${summary.hashCode()}-${startParsed.first}" }
-                if (db.calendarDao().getEventByIcsUid(finalUid) != null) {
-                    duplicates++
-                    return
-                }
-                val endParsed = parseIcsDateTime(dtEndRaw)
-                val endMs = if (startParsed.second) {
-                    // RFC 5545 all-day DTEND is exclusive; convert back to inclusive local end-of-day
-                    val startDay = DateTimeUtil.fromMillis(startParsed.first)
-                    val inclusiveEndDay = if (endParsed != null && endParsed.first > startParsed.first) {
-                        DateTimeUtil.fromMillis(endParsed.first).plusDays(-1).let { if (it < startDay) startDay else it }
+                var duplicates = 0
+                val failures = mutableListOf<String>()
+                var blockIndex = 0
+
+                fun flushBlock() {
+                    blockIndex++
+                    val startParsed = parseIcsDateTime(dtStartRaw)
+                    if (startParsed == null) {
+                        failures.add("第 $blockIndex 条（${summary.ifBlank { "无标题" }}）：缺少或无法解析开始时间")
+                        return
+                    }
+                    val finalUid = uid.ifBlank { "ics-${summary.hashCode()}-${startParsed.first}" }
+                    if (finalUid in knownUids) {
+                        duplicates++
+                        return
+                    }
+                    val endParsed = parseIcsDateTime(dtEndRaw)
+                    val endMs = if (startParsed.second) {
+                        // RFC 5545 all-day DTEND is exclusive; convert back to inclusive local end-of-day
+                        val startDay = DateTimeUtil.fromMillis(startParsed.first)
+                        val inclusiveEndDay = if (endParsed != null && endParsed.first > startParsed.first) {
+                            DateTimeUtil.fromMillis(endParsed.first).plusDays(-1).let { if (it < startDay) startDay else it }
+                        } else {
+                            startDay
+                        }
+                        inclusiveEndDay.toEndOfDayMillis()
                     } else {
-                        startDay
+                        endParsed?.first?.coerceAtLeast(startParsed.first) ?: (startParsed.first + 3_600_000L)
                     }
-                    inclusiveEndDay.toEndOfDayMillis()
-                } else {
-                    endParsed?.first?.coerceAtLeast(startParsed.first) ?: (startParsed.first + 3_600_000L)
-                }
-                db.calendarDao().insertEvent(
-                    CalendarEventEntity(
-                        title = summary.ifBlank { "(无标题)" },
-                        startTime = startParsed.first,
-                        endTime = endMs,
-                        isAllDay = startParsed.second,
-                        location = location,
-                        notes = desc,
-                        recurrenceRule = rrule,
-                        icsUid = finalUid
+                    knownUids.add(finalUid)
+                    toInsert.add(
+                        CalendarEventEntity(
+                            title = summary.ifBlank { "(无标题)" },
+                            startTime = startParsed.first,
+                            endTime = endMs,
+                            isAllDay = startParsed.second,
+                            location = location,
+                            notes = desc,
+                            recurrenceRule = rrule,
+                            exceptionDatesCsv = exDates.sorted().joinToString(","),
+                            icsUid = finalUid
+                        )
                     )
-                )
-                imported++
-            }
+                }
 
-            for (line in lines) {
-                val trimmedUpper = line.trim().uppercase(Locale.US)
-                when {
-                    trimmedUpper == "BEGIN:VEVENT" -> {
-                        inEvent = true
-                        subComponentDepth = 0
-                        uid = ""; summary = ""; dtStartRaw = ""; dtEndRaw = ""; location = ""; desc = ""; rrule = null
-                    }
-                    trimmedUpper == "END:VEVENT" && inEvent -> {
-                        inEvent = false
-                        subComponentDepth = 0
-                        flushBlock()
-                    }
-                    inEvent && trimmedUpper.startsWith("BEGIN:") -> {
-                        // Ignore nested subcomponents such as BEGIN:VALARM ... END:VALARM
-                        subComponentDepth++
-                    }
-                    inEvent && trimmedUpper.startsWith("END:") -> {
-                        if (subComponentDepth > 0) subComponentDepth--
-                    }
-                    inEvent && subComponentDepth == 0 -> {
-                        val colon = line.indexOf(':')
-                        if (colon > 0) {
-                            val rawKey = line.substring(0, colon)
-                            val propName = rawKey.substringBefore(';').trim().uppercase(Locale.US)
-                            val rawValue = line.substring(colon + 1)
-                            when (propName) {
-                                "UID" -> uid = unescapeIcs(rawValue)
-                                "SUMMARY" -> summary = unescapeIcs(rawValue)
-                                "DTSTART" -> dtStartRaw = "$rawKey:$rawValue"
-                                "DTEND" -> dtEndRaw = "$rawKey:$rawValue"
-                                "LOCATION" -> location = unescapeIcs(rawValue)
-                                "DESCRIPTION" -> desc = unescapeIcs(rawValue)
-                                "RRULE" -> rrule = rawValue.trim()
+                for (line in lines) {
+                    val trimmedUpper = line.trim().uppercase(Locale.US)
+                    when {
+                        trimmedUpper == "BEGIN:VEVENT" -> {
+                            inEvent = true
+                            subComponentDepth = 0
+                            uid = ""; summary = ""; dtStartRaw = ""; dtEndRaw = ""; location = ""; desc = ""; rrule = null
+                            exDates.clear()
+                        }
+                        trimmedUpper == "END:VEVENT" && inEvent -> {
+                            inEvent = false
+                            subComponentDepth = 0
+                            flushBlock()
+                        }
+                        inEvent && trimmedUpper.startsWith("BEGIN:") -> {
+                            // Ignore nested subcomponents such as BEGIN:VALARM ... END:VALARM
+                            subComponentDepth++
+                        }
+                        inEvent && trimmedUpper.startsWith("END:") -> {
+                            if (subComponentDepth > 0) subComponentDepth--
+                        }
+                        inEvent && subComponentDepth == 0 -> {
+                            val colon = line.indexOf(':')
+                            if (colon > 0) {
+                                val rawKey = line.substring(0, colon)
+                                val propName = rawKey.substringBefore(';').trim().uppercase(Locale.US)
+                                val rawValue = line.substring(colon + 1)
+                                when (propName) {
+                                    "UID" -> uid = unescapeIcs(rawValue)
+                                    "SUMMARY" -> summary = unescapeIcs(rawValue)
+                                    "DTSTART" -> dtStartRaw = "$rawKey:$rawValue"
+                                    "DTEND" -> dtEndRaw = "$rawKey:$rawValue"
+                                    "LOCATION" -> location = unescapeIcs(rawValue)
+                                    "DESCRIPTION" -> desc = unescapeIcs(rawValue)
+                                    "RRULE" -> rrule = rawValue.trim()
+                                    "EXDATE" -> {
+                                        rawValue.split(',').forEach { token ->
+                                            val parsed = parseIcsDateTime("$rawKey:${token.trim()}")
+                                            if (parsed != null) {
+                                                exDates.add(DateTimeUtil.fromMillis(parsed.first).toIsoString())
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
+                if (toInsert.isNotEmpty()) {
+                    val calDao = db.calendarDao()
+                    db.withTransaction {
+                        toInsert.forEach { calDao.insertEvent(it) }
+                    }
+                    onRestored()
+                }
+                Result.success(IcsImportSummary(toInsert.size, duplicates, failures))
+            } catch (t: Throwable) {
+                Result.failure(t)
             }
-            if (imported > 0) onRestored()
-            Result.success(IcsImportSummary(imported, duplicates, failures))
-        } catch (t: Throwable) {
-            Result.failure(t)
         }
     }
 

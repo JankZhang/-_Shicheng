@@ -202,13 +202,15 @@ object FocusHistoryEngine {
         subtasksById: Map<Long, SubtaskEntity> = emptyMap()
     ): List<Pair<String, Int>> {
         val counts = LinkedHashMap<String, Int>()
-        focusSessions.asSequence()
-            .filter { it.completed }
-            .forEach { session ->
-                extractSessionTags(session, tasksById, subtasksById).forEach { tag ->
-                    counts[tag] = (counts[tag] ?: 0) + 1
-                }
+        val tagCache = HashMap<Long, List<String>>()
+        focusSessions.forEach { session ->
+            if (!session.completed) return@forEach
+            val tid = session.taskId ?: return@forEach
+            val tags = tagCache.getOrPut(tid) { extractSessionTags(session, tasksById, subtasksById) }
+            tags.forEach { tag ->
+                counts[tag] = (counts[tag] ?: 0) + 1
             }
+        }
         return counts.entries
             .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
             .map { it.key to it.value }
@@ -241,19 +243,24 @@ object FocusHistoryEngine {
     ): List<FocusSessionEntity> {
         val startMs = dateRange?.first?.toStartOfDayMillis()
         val endMs = dateRange?.second?.toEndOfDayMillis()
-        val filtered = focusSessions.asSequence()
-            .filter { it.completed }
-            .filter { s -> startMs == null || endMs == null || s.finishedAt in startMs..endMs }
-            .filter { s -> modeFilter == null || s.mode == modeFilter }
-            .filter { s -> matchesDurationFilter(s.effectiveSeconds, durationFilter) }
-            .filter { s ->
-                when (selectedTag) {
-                    null -> true
-                    TAG_FILTER_UNTAGGED -> extractSessionTags(s, tasksById, subtasksById).isEmpty()
-                    else -> selectedTag in extractSessionTags(s, tasksById, subtasksById)
+        val tagCache = if (selectedTag != null) HashMap<Long, List<String>>() else null
+        val filtered = focusSessions.filter { s ->
+            if (!s.completed) return@filter false
+            if (startMs != null && endMs != null && s.finishedAt !in startMs..endMs) return@filter false
+            if (modeFilter != null && s.mode != modeFilter) return@filter false
+            if (!matchesDurationFilter(s.effectiveSeconds, durationFilter)) return@filter false
+            if (selectedTag != null) {
+                val tid = s.taskId
+                val tags = if (tid == null) {
+                    emptyList()
+                } else {
+                    tagCache!!.getOrPut(tid) { extractSessionTags(s, tasksById, subtasksById) }
                 }
+                if (selectedTag == TAG_FILTER_UNTAGGED) tags.isEmpty() else selectedTag in tags
+            } else {
+                true
             }
-            .toList()
+        }
 
         return when (sortOption) {
             FocusHistorySortOption.TIME_DESC ->
@@ -334,11 +341,24 @@ object FocusHistoryEngine {
         DateTimeUtil.timeFromMillis(session.finishedAt).toHmString()
 
     fun formatTimeRange(session: FocusSessionEntity): String {
-        val startDate = DateTimeUtil.fromMillis(session.startedAt)
-        val endDate = DateTimeUtil.fromMillis(session.finishedAt)
-        val startHm = formatStartHm(session)
-        val endHm = formatEndHm(session)
-        return if (startDate != endDate) {
+        val cal = java.util.Calendar.getInstance()
+        cal.timeInMillis = session.startedAt
+        val sYear = cal.get(java.util.Calendar.YEAR)
+        val sDayOfYear = cal.get(java.util.Calendar.DAY_OF_YEAR)
+        val startHm = com.example.core.TimeHm(
+            cal.get(java.util.Calendar.HOUR_OF_DAY),
+            cal.get(java.util.Calendar.MINUTE)
+        ).toHmString()
+
+        cal.timeInMillis = session.finishedAt
+        val eYear = cal.get(java.util.Calendar.YEAR)
+        val eDayOfYear = cal.get(java.util.Calendar.DAY_OF_YEAR)
+        val endHm = com.example.core.TimeHm(
+            cal.get(java.util.Calendar.HOUR_OF_DAY),
+            cal.get(java.util.Calendar.MINUTE)
+        ).toHmString()
+
+        return if (sYear != eYear || sDayOfYear != eDayOfYear) {
             "$startHm – 次日 $endHm"
         } else {
             "$startHm – $endHm"

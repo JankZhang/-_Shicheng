@@ -51,6 +51,7 @@ fun ImageCropScreen(
     val bitmapLock = remember { Any() }
     var attachment by remember { mutableStateOf<TaskAttachmentEntity?>(null) }
     var bitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var isLoading by remember(attachmentId) { mutableStateOf(true) }
     var leftFrac by remember { mutableFloatStateOf(0.1f) }
     var topFrac by remember { mutableFloatStateOf(0.1f) }
     var rightFrac by remember { mutableFloatStateOf(0.9f) }
@@ -59,12 +60,15 @@ fun ImageCropScreen(
     var saving by remember { mutableStateOf(false) }
 
     LaunchedEffect(attachmentId) {
+        isLoading = true
         val att = vm.repo.getAttachmentById(attachmentId)
         attachment = att
-        if (att != null) {
-            val decoded = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(att.filePath) }
-            bitmap = decoded
+        bitmap = if (att != null) {
+            withContext(Dispatchers.IO) { decodeSampledBitmap(att.filePath, maxDimensionPx = 2048) }
+        } else {
+            null
         }
+        isLoading = false
     }
 
     DisposableEffect(bitmap) {
@@ -107,19 +111,25 @@ fun ImageCropScreen(
                                             val h = (bmp.height * (bottomFrac - topFrac)).toInt().coerceIn(1, bmp.height - y)
                                             Bitmap.createBitmap(bmp, x, y, w, h)
                                         }
-                                        val file = File(att.filePath)
-                                        val isPng = file.extension.equals("png", ignoreCase = true)
-                                        try {
+                                        val oldFile = File(att.filePath)
+                                        val isPng = oldFile.extension.equals("png", ignoreCase = true)
+                                        val ext = if (isPng) "png" else "jpg"
+                                        val targetDir = oldFile.parentFile ?: oldFile.absoluteFile.parentFile
+                                        val croppedFile = File(
+                                            targetDir,
+                                            "crop-${System.currentTimeMillis()}-${att.id}.$ext"
+                                        )
+                                        val compressedOk = try {
                                             if (cropped === bmp) {
                                                 synchronized(bitmapLock) {
                                                     if (bmp.isRecycled) return@runCatching false
-                                                    FileOutputStream(file).use { fos ->
+                                                    FileOutputStream(croppedFile).use { fos ->
                                                         if (isPng) bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
                                                         else bmp.compress(Bitmap.CompressFormat.JPEG, 85, fos)
                                                     }
                                                 }
                                             } else {
-                                                FileOutputStream(file).use { fos ->
+                                                FileOutputStream(croppedFile).use { fos ->
                                                     if (isPng) cropped.compress(Bitmap.CompressFormat.PNG, 100, fos)
                                                     else cropped.compress(Bitmap.CompressFormat.JPEG, 85, fos)
                                                 }
@@ -129,7 +139,24 @@ fun ImageCropScreen(
                                                 cropped.recycle()
                                             }
                                         }
-                                        vm.repo.updateAttachment(att.copy(sizeBytes = file.length()))
+                                        if (!compressedOk || !croppedFile.exists() || croppedFile.length() <= 0L) {
+                                            runCatching { croppedFile.delete() }
+                                            return@runCatching false
+                                        }
+                                        try {
+                                            vm.repo.updateAttachment(
+                                                att.copy(
+                                                    filePath = croppedFile.absolutePath,
+                                                    sizeBytes = croppedFile.length()
+                                                )
+                                            )
+                                        } catch (t: Throwable) {
+                                            runCatching { croppedFile.delete() }
+                                            throw t
+                                        }
+                                        if (oldFile.absolutePath != croppedFile.absolutePath) {
+                                            runCatching { oldFile.delete() }
+                                        }
                                         true
                                     }.getOrDefault(false)
                                 }
@@ -157,11 +184,16 @@ fun ImageCropScreen(
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             val bmp = bitmap
-            if (bmp == null) {
+            if (isLoading) {
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = Color.White)
+                }
+            } else if (bmp == null) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Text("无法加载图片", color = Color.White)
                 }
             } else {
+                val imageBitmap = remember(bmp) { bmp.asImageBitmap() }
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -272,7 +304,7 @@ fun ImageCropScreen(
                             }
                     ) {
                         Image(
-                            bitmap = bmp.asImageBitmap(),
+                            bitmap = imageBitmap,
                             contentDescription = "待裁剪图片",
                             contentScale = ContentScale.FillBounds,
                             modifier = Modifier.fillMaxSize()
@@ -317,4 +349,20 @@ fun ImageCropScreen(
             }
         }
     }
+}
+
+private fun decodeSampledBitmap(filePath: String, maxDimensionPx: Int): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(filePath, bounds)
+    val srcW = bounds.outWidth
+    val srcH = bounds.outHeight
+    if (srcW <= 0 || srcH <= 0) return null
+    var sampleSize = 1
+    while ((srcW / sampleSize) > maxDimensionPx || (srcH / sampleSize) > maxDimensionPx) {
+        sampleSize *= 2
+    }
+    val decodeOpts = BitmapFactory.Options().apply {
+        inSampleSize = sampleSize
+    }
+    return runCatching { BitmapFactory.decodeFile(filePath, decodeOpts) }.getOrNull()
 }

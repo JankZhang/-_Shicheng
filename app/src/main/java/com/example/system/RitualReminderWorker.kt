@@ -191,30 +191,34 @@ class RitualReminderWorker(
             }
 
             RitualReminderScheduler.KIND_EVENING -> {
-                val tasks = db.taskDao().getAllTasksOnce()
-                val completedRecords = db.taskDao().getAllCompletedTaskRecordsOnce()
-                val sessions = db.utilityDao().getFocusSessionsOnce()
-                val habits = db.habitDao().getAllHabitsOnce()
-                val habitLogs = db.habitDao().getAllLogsOnce()
-                val streak = MotivationEngine.computeDisciplineStreak(
-                    tasks = tasks,
-                    focusSessions = sessions,
-                    habitLogs = habitLogs,
-                    shieldDatesCsv = prefs.streakShieldDatesCsv,
-                    today = today,
-                    habits = habits,
-                    completedRecords = completedRecords
-                )
-
-                if (prefs.streakRescueReminderEnabled && !streak.todayLit && streak.currentStreakDays > 0) {
-                    postNotification(
-                        notifId = RitualReminderScheduler.notificationIdFor(kind),
-                        title = "🔥 连胜急救：${streak.currentStreakDays} 天自律火苗待点亮！",
-                        body = "今天再完成 1 件小事、15 分钟专注或 1 次习惯打卡，就能稳稳守住连胜！",
-                        route = DeepLinkRouter.ROUTE_EVENING_WINDDOWN,
-                        hideContent = prefs.lockScreenHideContent
+                var rescuePosted = false
+                if (prefs.streakRescueReminderEnabled) {
+                    val tasks = db.taskDao().getAllTasksOnce()
+                    val completedRecords = db.taskDao().getAllCompletedTaskRecordsOnce()
+                    val sessions = db.utilityDao().getFocusSessionsOnce()
+                    val habits = db.habitDao().getAllHabitsOnce()
+                    val habitLogs = db.habitDao().getAllLogsOnce()
+                    val streak = MotivationEngine.computeDisciplineStreak(
+                        tasks = tasks,
+                        focusSessions = sessions,
+                        habitLogs = habitLogs,
+                        shieldDatesCsv = prefs.streakShieldDatesCsv,
+                        today = today,
+                        habits = habits,
+                        completedRecords = completedRecords
                     )
-                } else if (prefs.eveningReminderEnabled) {
+                    if (!streak.todayLit && streak.currentStreakDays > 0) {
+                        postNotification(
+                            notifId = RitualReminderScheduler.notificationIdFor(kind),
+                            title = "🔥 连胜急救：${streak.currentStreakDays} 天自律火苗待点亮！",
+                            body = "今天再完成 1 件小事、15 分钟专注或 1 次习惯打卡，就能稳稳守住连胜！",
+                            route = DeepLinkRouter.ROUTE_EVENING_WINDDOWN,
+                            hideContent = prefs.lockScreenHideContent
+                        )
+                        rescuePosted = true
+                    }
+                }
+                if (!rescuePosted && prefs.eveningReminderEnabled) {
                     postNotification(
                         notifId = RitualReminderScheduler.notificationIdFor(kind),
                         title = "🌙 今日 30 秒收尾仪式",

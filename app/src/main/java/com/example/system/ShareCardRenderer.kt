@@ -22,6 +22,59 @@ object ShareCardRenderer {
     private const val WIDTH = 1080
     private const val PADDING = 72f
     private const val MAX_LIST_ROWS = 48
+    private const val MAX_CACHED_SHARE_FILES = 8
+    private const val SHARE_FILE_TTL_MS = 24L * 60L * 60L * 1000L
+
+    private val typefaceLock = Any()
+    @Volatile
+    private var typefacesLoaded = false
+    @Volatile
+    private var cachedKaitiBase: Typeface? = null
+    @Volatile
+    private var cachedKaitiBold: Typeface = Typeface.DEFAULT_BOLD
+
+    private fun resolveKaitiTypefaces(context: Context): Pair<Typeface?, Typeface> {
+        if (!typefacesLoaded) {
+            synchronized(typefaceLock) {
+                if (!typefacesLoaded) {
+                    val base = runCatching {
+                        androidx.core.content.res.ResourcesCompat.getFont(
+                            context.applicationContext,
+                            com.example.R.font.lxgw_wenkai
+                        )
+                    }.getOrNull()
+                    cachedKaitiBase = base
+                    cachedKaitiBold = if (base != null) {
+                        Typeface.create(base, Typeface.BOLD)
+                    } else {
+                        Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                    }
+                    typefacesLoaded = true
+                }
+            }
+        }
+        return cachedKaitiBase to cachedKaitiBold
+    }
+
+    private fun pruneOldShareFiles(shareDir: File, nowMs: Long) {
+        val files = shareDir.listFiles { f -> f.isFile && f.name.endsWith(".png", ignoreCase = true) } ?: return
+        if (files.isEmpty()) return
+        val cutoff = nowMs - SHARE_FILE_TTL_MS
+        val survivors = ArrayList<File>(files.size)
+        for (f in files) {
+            if (f.lastModified() < cutoff) {
+                runCatching { f.delete() }
+            } else {
+                survivors.add(f)
+            }
+        }
+        if (survivors.size >= MAX_CACHED_SHARE_FILES) {
+            survivors.sortByDescending { it.lastModified() }
+            for (i in (MAX_CACHED_SHARE_FILES - 1) until survivors.size) {
+                runCatching { survivors[i].delete() }
+            }
+        }
+    }
 
     fun shareTaskCard(
         context: Context,
@@ -274,77 +327,82 @@ object ShareCardRenderer {
         return try {
             val rowHeight = 62f
             val totalHeight = (360f + rows.size * rowHeight + 140f).toInt().coerceIn(520, 4200)
-            val bmp = Bitmap.createBitmap(WIDTH, totalHeight, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bmp)
-
-            // Warm editorial paper canvas
-            canvas.drawColor(Color.parseColor("#F7F8FA"))
-            val cardRect = RectF(40f, 40f, WIDTH - 40f, totalHeight - 40f)
-            val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-            canvas.drawRoundRect(cardRect, 36f, 36f, cardPaint)
-
-            // Top Indigo accent stripe
-            val stripePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1B6EF3") }
-            canvas.drawRoundRect(RectF(72f, 84f, 168f, 94f), 5f, 5f, stripePaint)
-
-            val kaitiBase = androidx.core.content.res.ResourcesCompat.getFont(context, com.example.R.font.lxgw_wenkai)
-            val kaitiBold = if (kaitiBase != null) Typeface.create(kaitiBase, Typeface.BOLD) else Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-
-            val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#141820")
-                textSize = 52f
-                typeface = kaitiBold
-            }
-            val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#566070")
-                textSize = 32f
-                if (kaitiBase != null) typeface = kaitiBase
-            }
-            val rowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#1E293B")
-                textSize = 34f
-                if (kaitiBase != null) typeface = kaitiBase
-            }
-            val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#E3E8EF")
-                strokeWidth = 2f
-            }
-            val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#8A94A6")
-                textSize = 28f
-                if (kaitiBase != null) typeface = kaitiBase
-            }
-
-            canvas.drawText(header.take(24), PADDING, 176f, titlePaint)
-            canvas.drawText(subtitle.take(40), PADDING, 232f, subPaint)
-            canvas.drawLine(PADDING, 272f, WIDTH - PADDING, 272f, dividerPaint)
-
-            var y = 340f
-            rows.forEach { row ->
-                if (y < totalHeight - 130f) {
-                    canvas.drawText(row.take(36), PADDING, y, rowPaint)
-                    y += rowHeight
-                }
-            }
-
-            canvas.drawLine(PADDING, totalHeight - 120f, WIDTH - PADDING, totalHeight - 120f, dividerPaint)
-            canvas.drawText("拾程 · 日程与任务", PADDING, totalHeight - 74f, footerPaint)
-
-            if (seal != null) {
-                drawCommemorativeSealOnCanvas(
-                    canvas = canvas,
-                    seal = seal,
-                    centerX = WIDTH - PADDING - 74f,
-                    centerY = totalHeight - 178f,
-                    size = 128f,
-                    typeface = kaitiBold
-                )
-            }
-
+            val nowMs = System.currentTimeMillis()
             val shareDir = File(context.cacheDir, "shares").apply { mkdirs() }
-            val outFile = File(shareDir, "$filePrefix-${System.currentTimeMillis()}.png")
-            FileOutputStream(outFile).use { bmp.compress(Bitmap.CompressFormat.PNG, 95, it) }
-            bmp.recycle()
+            pruneOldShareFiles(shareDir, nowMs)
+            val outFile = File(shareDir, "$filePrefix-$nowMs.png")
+
+            val bmp = Bitmap.createBitmap(WIDTH, totalHeight, Bitmap.Config.ARGB_8888)
+            try {
+                val canvas = Canvas(bmp)
+
+                // Warm editorial paper canvas
+                canvas.drawColor(Color.parseColor("#F7F8FA"))
+                val cardRect = RectF(40f, 40f, WIDTH - 40f, totalHeight - 40f)
+                val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+                canvas.drawRoundRect(cardRect, 36f, 36f, cardPaint)
+
+                // Top Indigo accent stripe
+                val stripePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1B6EF3") }
+                canvas.drawRoundRect(RectF(72f, 84f, 168f, 94f), 5f, 5f, stripePaint)
+
+                val (kaitiBase, kaitiBold) = resolveKaitiTypefaces(context)
+
+                val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#141820")
+                    textSize = 52f
+                    typeface = kaitiBold
+                }
+                val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#566070")
+                    textSize = 32f
+                    if (kaitiBase != null) typeface = kaitiBase
+                }
+                val rowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#1E293B")
+                    textSize = 34f
+                    if (kaitiBase != null) typeface = kaitiBase
+                }
+                val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#E3E8EF")
+                    strokeWidth = 2f
+                }
+                val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#8A94A6")
+                    textSize = 28f
+                    if (kaitiBase != null) typeface = kaitiBase
+                }
+
+                canvas.drawText(header.take(24), PADDING, 176f, titlePaint)
+                canvas.drawText(subtitle.take(40), PADDING, 232f, subPaint)
+                canvas.drawLine(PADDING, 272f, WIDTH - PADDING, 272f, dividerPaint)
+
+                var y = 340f
+                rows.forEach { row ->
+                    if (y < totalHeight - 130f) {
+                        canvas.drawText(row.take(36), PADDING, y, rowPaint)
+                        y += rowHeight
+                    }
+                }
+
+                canvas.drawLine(PADDING, totalHeight - 120f, WIDTH - PADDING, totalHeight - 120f, dividerPaint)
+                canvas.drawText("拾程 · 日程与任务", PADDING, totalHeight - 74f, footerPaint)
+
+                if (seal != null) {
+                    drawCommemorativeSealOnCanvas(
+                        canvas = canvas,
+                        seal = seal,
+                        centerX = WIDTH - PADDING - 74f,
+                        centerY = totalHeight - 178f,
+                        size = 128f,
+                        typeface = kaitiBold
+                    )
+                }
+
+                FileOutputStream(outFile).use { bmp.compress(Bitmap.CompressFormat.PNG, 95, it) }
+            } finally {
+                if (!bmp.isRecycled) bmp.recycle()
+            }
 
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
             val intent = Intent(Intent.ACTION_SEND).apply {

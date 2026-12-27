@@ -9,7 +9,6 @@ import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.pow
 import kotlin.math.sin
-import kotlin.math.tanh
 import kotlin.random.Random
 
 /**
@@ -78,6 +77,9 @@ class FocusSoundscapeEngine {
     @Volatile
     private var targetVolume: Float = 0.72f
 
+    @Volatile
+    private var duckFactor: Float = 1f
+
     private var thread: Thread? = null
 
     @Volatile
@@ -89,6 +91,10 @@ class FocusSoundscapeEngine {
 
     fun setVolume(volume: Float) {
         targetVolume = volume.coerceIn(0f, 1f)
+    }
+
+    fun setDuckFactor(factor: Float) {
+        duckFactor = factor.coerceIn(0f, 1f)
     }
 
     fun start(track: FocusSoundTrack): Boolean = synchronized(lifecycleLock) {
@@ -184,7 +190,7 @@ class FocusSoundscapeEngine {
                     fadingOutForSwitch = true
                     pendingTrack = desired
                 }
-                val desiredVol = targetVolume
+                val desiredVol = targetVolume * duckFactor
 
                 var idx = 0
                 for (frame in 0 until FRAMES_PER_BUFFER) {
@@ -210,8 +216,8 @@ class FocusSoundscapeEngine {
 
                     reverb.process(dryL, dryR, generator.reverbWet)
                     val totalGain = gain * MASTER_GAIN * smoothVol
-                    val mixedL = tanh((reverb.outL * totalGain).toDouble()).toFloat()
-                    val mixedR = tanh((reverb.outR * totalGain).toDouble()).toFloat()
+                    val mixedL = fastTanh(reverb.outL * totalGain)
+                    val mixedR = fastTanh(reverb.outR * totalGain)
 
                     pcm[idx++] = (mixedL * 30500f).toInt().coerceIn(-32767, 32767).toShort()
                     pcm[idx++] = (mixedR * 30500f).toInt().coerceIn(-32767, 32767).toShort()
@@ -244,6 +250,13 @@ class FocusSoundscapeEngine {
         private const val TWO_PI = 2.0 * PI
 
         private fun midiToFreq(midi: Int): Double = 440.0 * 2.0.pow((midi - 69) / 12.0)
+
+        private fun fastTanh(x: Float): Float {
+            if (x <= -3f) return -1f
+            if (x >= 3f) return 1f
+            val x2 = x * x
+            return x * (27f + x2) / (27f + 9f * x2)
+        }
     }
 
     private interface TrackSynthesizer {
@@ -310,8 +323,11 @@ class FocusSoundscapeEngine {
      */
     private class ToneVoice {
         var active = false
-        var phase = 0.0
-        var phaseInc = 0.0
+        var oscSin = 0.0
+        var oscCos = 1.0
+        var sinInc = 0.0
+        var cosInc = 1.0
+        var renormCounter = 0
         var ageSamples = 0
         var decayRate = 0.00004
         var attackSamples = 400
@@ -338,8 +354,12 @@ class FocusSoundscapeEngine {
             h2Boost: Double = 2.4
         ) {
             active = true
-            phase = 0.0
-            phaseInc = TWO_PI * midiToFreq(midi) / SAMPLE_RATE
+            val phaseInc = TWO_PI * midiToFreq(midi) / SAMPLE_RATE
+            oscSin = 0.0
+            oscCos = 1.0
+            sinInc = sin(phaseInc)
+            cosInc = cos(phaseInc)
+            renormCounter = 0
             ageSamples = 0
             decayRate = 4.6 / (decaySeconds * SAMPLE_RATE)
             attackSamples = ((attackMs / 1000.0) * SAMPLE_RATE).toInt().coerceAtLeast(16)
@@ -372,15 +392,23 @@ class FocusSoundscapeEngine {
             }
             val curBright = brightEnv
             brightEnv *= brightMult
-            val s1 = sin(phase)
-            val c1 = cos(phase)
+            val s1 = oscSin
+            val c1 = oscCos
             val s2 = 2.0 * s1 * c1
             val s3 = s1 * (3.0 - 4.0 * s1 * s1)
             val s = s1 +
                 h2Weight * curBright * s2 +
                 h3Weight * curBright * curBright * s3
-            phase += phaseInc
-            if (phase >= TWO_PI) phase -= TWO_PI
+            val nextSin = s1 * cosInc + c1 * sinInc
+            val nextCos = c1 * cosInc - s1 * sinInc
+            oscSin = nextSin
+            oscCos = nextCos
+            if (++renormCounter >= 256) {
+                renormCounter = 0
+                val inv = 1.5 - 0.5 * (oscSin * oscSin + oscCos * oscCos)
+                oscSin *= inv
+                oscCos *= inv
+            }
             ageSamples++
             return (s * env * velocity).toFloat()
         }

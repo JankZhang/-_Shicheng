@@ -13,6 +13,8 @@ import com.example.core.DateTimeUtil
 import com.example.core.TimeHm
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
@@ -23,6 +25,9 @@ import kotlinx.coroutines.launch
 object WidgetMidnightScheduler {
     private const val MIDNIGHT_REQ_CODE = 9801
     private const val COURSE_BOUNDARY_REQ_CODE = 9802
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scheduleLock = Any()
+    private var courseScheduleJob: Job? = null
 
     private val ALL_WIDGET_PROVIDERS = arrayOf(
         TodayTasksWidgetProvider::class.java,
@@ -69,8 +74,11 @@ object WidgetMidnightScheduler {
 
     fun scheduleNextCourseBoundaryRefreshAsync(context: Context) {
         val appCtx = context.applicationContext
-        CoroutineScope(Dispatchers.IO).launch {
-            scheduleNextCourseBoundaryRefresh(appCtx)
+        synchronized(scheduleLock) {
+            courseScheduleJob?.cancel()
+            courseScheduleJob = scope.launch {
+                scheduleNextCourseBoundaryRefresh(appCtx)
+            }
         }
     }
 
@@ -89,12 +97,18 @@ object WidgetMidnightScheduler {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        if (!hasAnyWidgetOf(appCtx, COURSE_BOUNDARY_PROVIDERS)) {
+        val hasCoursesWidget = hasAnyWidgetOf(appCtx, arrayOf(TodayCoursesWidgetProvider::class.java))
+        val hasAgendaWidget = hasAnyWidgetOf(appCtx, arrayOf(TodayAgendaWidgetProvider::class.java))
+        if (!hasCoursesWidget && !hasAgendaWidget) {
             runCatching { alarmManager.cancel(pi) }
             return
         }
 
         val pref = app.container.prefs.getSnapshot()
+        if (!hasCoursesWidget && !pref.calendarShowCourses) {
+            runCatching { alarmManager.cancel(pi) }
+            return
+        }
         val today = DateTimeUtil.today()
         val courses = app.container.db.utilityDao().getAllCoursesOnce().filter { !it.isTrashed }
         val periodMap = CourseScheduleEngine.resolvePeriodMap(app.container.db.utilityDao().getPeriodTimesOnce())

@@ -15,6 +15,7 @@ import kotlinx.coroutines.launch
 
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext
+    private val containerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val db: ShichengDatabase = ShichengDatabase.getInstance(appContext)
     val prefs: PreferencesRepository = PreferencesRepository(appContext)
     val widgetUpdateBus: WidgetUpdateBus = WidgetUpdateBus(appContext)
@@ -31,7 +32,7 @@ class AppContainer(context: Context) {
         onRestored = {
             focusEngine.reloadSoundPreferences()
             reminderScheduler.scheduleDebouncedRebuild()
-            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            containerScope.launch {
                 RitualReminderScheduler.syncAll(appContext, prefs.getSnapshot())
                 com.example.widgets.WidgetMidnightScheduler.scheduleNextMidnightRefresh(appContext)
                 com.example.widgets.WidgetMidnightScheduler.scheduleNextCourseBoundaryRefresh(appContext)

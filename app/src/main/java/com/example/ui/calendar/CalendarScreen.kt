@@ -46,7 +46,10 @@ import com.example.ui.components.WheelDateTimePickerDialog
 import com.example.ui.components.WheelYearMonthPickerDialog
 import com.example.ui.components.pressScale
 import com.example.ui.tasks.RecurringDeleteScopeDialog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class CalendarViewMode(val label: String) {
     MONTH("月"),
@@ -54,6 +57,35 @@ enum class CalendarViewMode(val label: String) {
     DAY("日"),
     AGENDA("日程")
 }
+
+private data class CalendarExpansionInput(
+    val activeEvents: List<CalendarEventEntity>,
+    val tasks: List<TaskEntity>,
+    val courses: List<CourseEntity>,
+    val periodMap: Map<Int, PeriodSlot>,
+    val calendarShowCourses: Boolean,
+    val semesterStartDateIso: String,
+    val expansionRange: Pair<DateYmd, DateYmd>,
+    val today: DateYmd
+)
+
+private data class CalendarExpansionOutput(
+    val expandedEvents: List<EventOccurrence> = emptyList(),
+    val eventsByDate: Map<DateYmd, List<EventOccurrence>> = emptyMap(),
+    val overviewEventsByDate: Map<DateYmd, List<EventOccurrence>> = emptyMap(),
+    val tasksByDate: Map<DateYmd, List<TaskEntity>> = emptyMap(),
+    val coursesByDate: Map<DateYmd, List<CalendarCourseOccurrence>> = emptyMap()
+)
+
+private data class CalendarSearchInput(
+    val query: String,
+    val events: List<CalendarEventEntity>,
+    val tasks: List<TaskEntity>,
+    val scope: CalendarSearchScope,
+    val dateFilter: CalendarDateFilter,
+    val selectedDate: DateYmd,
+    val today: DateYmd
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -181,41 +213,79 @@ fun CalendarScreen(
         selectedDate to selectedDate.plusDays((prefs.agendaRangeDays - 1).coerceAtLeast(0))
     }
 
-    val expandedEvents = remember(activeEvents, expansionRange) {
-        expandEventsInRange(activeEvents, expansionRange.first, expansionRange.second)
-    }
-
-    val tasksByDate = remember(tasks, expansionRange, today) {
-        TaskScheduleEngine.groupTasksForCalendarRange(
+    val expansionInput = remember(
+        activeEvents,
+        tasks,
+        courses,
+        periodMap,
+        prefs.calendarShowCourses,
+        prefs.semesterStartDateIso,
+        expansionRange,
+        today
+    ) {
+        CalendarExpansionInput(
+            activeEvents = activeEvents,
             tasks = tasks,
-            windowStart = expansionRange.first,
-            windowEnd = expansionRange.second,
+            courses = courses,
+            periodMap = periodMap,
+            calendarShowCourses = prefs.calendarShowCourses,
+            semesterStartDateIso = prefs.semesterStartDateIso,
+            expansionRange = expansionRange,
             today = today
         )
     }
 
-    val tasksById = remember(tasks) { tasks.associateBy { it.id } }
-    val (eventsByDate, overviewEventsByDate) = remember(expandedEvents) {
-        val all = HashMap<DateYmd, MutableList<EventOccurrence>>()
-        val overview = HashMap<DateYmd, MutableList<EventOccurrence>>()
-        expandedEvents.forEach { item ->
-            all.getOrPut(item.date) { mutableListOf() }.add(item)
-            if (!TimeboxEventUtil.isTaskTimeboxEvent(item.event)) {
-                overview.getOrPut(item.date) { mutableListOf() }.add(item)
+    val expansionOutput by produceState(
+        initialValue = CalendarExpansionOutput(),
+        key1 = expansionInput
+    ) {
+        value = withContext(Dispatchers.Default) {
+            val expanded = expandEventsInRange(
+                expansionInput.activeEvents,
+                expansionInput.expansionRange.first,
+                expansionInput.expansionRange.second
+            )
+            val allEventsMap = HashMap<DateYmd, MutableList<EventOccurrence>>()
+            val overviewEventsMap = HashMap<DateYmd, MutableList<EventOccurrence>>()
+            expanded.forEach { item ->
+                allEventsMap.getOrPut(item.date) { mutableListOf() }.add(item)
+                if (!TimeboxEventUtil.isTaskTimeboxEvent(item.event)) {
+                    overviewEventsMap.getOrPut(item.date) { mutableListOf() }.add(item)
+                }
             }
+            val groupedTasks = TaskScheduleEngine.groupTasksForCalendarRange(
+                tasks = expansionInput.tasks,
+                windowStart = expansionInput.expansionRange.first,
+                windowEnd = expansionInput.expansionRange.second,
+                today = expansionInput.today
+            )
+            val groupedCourses = if (!expansionInput.calendarShowCourses) {
+                emptyMap()
+            } else {
+                expandCoursesInRange(
+                    courses = expansionInput.courses,
+                    periodMap = expansionInput.periodMap,
+                    semesterStartIso = expansionInput.semesterStartDateIso,
+                    start = expansionInput.expansionRange.first,
+                    end = expansionInput.expansionRange.second
+                )
+            }
+            CalendarExpansionOutput(
+                expandedEvents = expanded,
+                eventsByDate = allEventsMap,
+                overviewEventsByDate = overviewEventsMap,
+                tasksByDate = groupedTasks,
+                coursesByDate = groupedCourses
+            )
         }
-        all to overview
     }
-    val coursesByDate = remember(prefs.calendarShowCourses, courses, periodMap, prefs.semesterStartDateIso, expansionRange) {
-        if (!prefs.calendarShowCourses) emptyMap()
-        else expandCoursesInRange(
-            courses = courses,
-            periodMap = periodMap,
-            semesterStartIso = prefs.semesterStartDateIso,
-            start = expansionRange.first,
-            end = expansionRange.second
-        )
-    }
+
+    val expandedEvents = expansionOutput.expandedEvents
+    val eventsByDate = expansionOutput.eventsByDate
+    val overviewEventsByDate = expansionOutput.overviewEventsByDate
+    val tasksByDate = expansionOutput.tasksByDate
+    val coursesByDate = expansionOutput.coursesByDate
+    val tasksById = remember(tasks) { tasks.associateBy { it.id } }
     val calendarSnapshot = remember(overviewEventsByDate, tasksByDate, coursesByDate) {
         CalendarEventsSnapshot(overviewEventsByDate, tasksByDate, coursesByDate)
     }
@@ -394,7 +464,7 @@ fun CalendarScreen(
                         }
 
                         if (searchExpanded && searchQuery.isNotBlank()) {
-                            val searchGroups = remember(
+                            val searchInput = remember(
                                 searchQuery,
                                 activeEvents,
                                 tasks,
@@ -403,7 +473,7 @@ fun CalendarScreen(
                                 selectedDate,
                                 today
                             ) {
-                                CalendarSearchEngine.search(
+                                CalendarSearchInput(
                                     query = searchQuery,
                                     events = activeEvents,
                                     tasks = tasks,
@@ -412,6 +482,23 @@ fun CalendarScreen(
                                     selectedDate = selectedDate,
                                     today = today
                                 )
+                            }
+                            val searchGroups by produceState<List<CalendarSearchDateGroup>>(
+                                initialValue = emptyList(),
+                                key1 = searchInput
+                            ) {
+                                delay(180L)
+                                value = withContext(Dispatchers.Default) {
+                                    CalendarSearchEngine.search(
+                                        query = searchInput.query,
+                                        events = searchInput.events,
+                                        tasks = searchInput.tasks,
+                                        scope = searchInput.scope,
+                                        dateFilter = searchInput.dateFilter,
+                                        selectedDate = searchInput.selectedDate,
+                                        today = searchInput.today
+                                    )
+                                }
                             }
                             CalendarSearchResultsPane(
                                 query = searchQuery,

@@ -139,10 +139,35 @@ fun CoursesScreen(
     }
     LaunchedEffect(Unit) {
         while (true) {
-            delay(60_000L)
-            val hm = DateTimeUtil.timeFromMillis(System.currentTimeMillis())
-            nowMinuteOfDay = hm.hour * 60 + hm.minute
+            val nowMs = System.currentTimeMillis()
+            val hm = DateTimeUtil.timeFromMillis(nowMs)
+            val minuteOfDay = hm.hour * 60 + hm.minute
+            if (nowMinuteOfDay != minuteOfDay) {
+                nowMinuteOfDay = minuteOfDay
+            }
+            val delayMs = (60_000L - (nowMs % 60_000L)).coerceAtLeast(1_000L)
+            delay(delayMs)
         }
+    }
+    val periodMinuteRanges = remember(periodMap) {
+        IntArray(24) { idx ->
+            val p = (idx / 2) + 1
+            val slot = periodMap[p]
+            val raw = if (idx % 2 == 0) slot?.startHm else slot?.endHm
+            raw?.let { parseHmMinutes(it) } ?: -1
+        }
+    }
+    val currentOngoingPeriod = remember(periodMinuteRanges, nowMinuteOfDay) {
+        var found: Int? = null
+        for (p in 1..12) {
+            val sMin = periodMinuteRanges[(p - 1) * 2]
+            val eMin = periodMinuteRanges[(p - 1) * 2 + 1]
+            if (sMin >= 0 && eMin >= 0 && nowMinuteOfDay in sMin..eMin) {
+                found = p
+                break
+            }
+        }
+        found
     }
 
     Scaffold(
@@ -384,14 +409,6 @@ fun CoursesScreen(
                         val visibleDays = remember(hideWeekend) { if (hideWeekend) (1..5).toList() else (1..7).toList() }
                         val visibleWeekDates = remember(stepWeekDates, hideWeekend) {
                             if (hideWeekend) stepWeekDates.take(5) else stepWeekDates
-                        }
-                        val currentOngoingPeriod = remember(periodMap, nowMinuteOfDay) {
-                            (1..12).firstOrNull { p ->
-                                val slot = periodMap[p] ?: return@firstOrNull false
-                                val sMin = parseHmMinutes(slot.startHm) ?: return@firstOrNull false
-                                val eMin = parseHmMinutes(slot.endHm) ?: return@firstOrNull false
-                                nowMinuteOfDay in sMin..eMin
-                            }
                         }
 
                         Column(modifier = Modifier.fillMaxSize()) {

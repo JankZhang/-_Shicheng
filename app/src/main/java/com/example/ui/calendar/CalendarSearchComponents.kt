@@ -43,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -167,8 +168,22 @@ object CalendarSearchEngine {
         if (trimmed.isEmpty()) return emptyList()
 
         val rawTokens = trimmed.split(WHITESPACE_REGEX).filter { it.isNotBlank() }
-        val parsedDates = rawTokens.mapNotNull { parseDateToken(it, today) }.distinct()
-        val textTokens = rawTokens.filter { parseDateToken(it, today) == null }.map { it.lowercase() }
+        val parsedDatesSet = LinkedHashSet<DateYmd>()
+        val textTokens = ArrayList<String>(rawTokens.size)
+        val nonDateTextTokens = ArrayList<String>(rawTokens.size)
+        for (tok in rawTokens) {
+            val parsed = parseDateToken(tok, today)
+            if (parsed != null) {
+                parsedDatesSet.add(parsed)
+            } else {
+                val lower = tok.lowercase()
+                textTokens.add(lower)
+                if (!canMatchDateIndex(lower)) {
+                    nonDateTextTokens.add(lower)
+                }
+            }
+        }
+        val parsedDates = parsedDatesSet.toList()
 
         val results = mutableListOf<CalendarSearchResultItem>()
 
@@ -182,61 +197,92 @@ object CalendarSearchEngine {
             events.asSequence()
                 .filter { !it.isTrashed }
                 .forEach { ev ->
-                val anchorDate = DateTimeUtil.fromMillis(ev.startTime)
-                val effectiveEndMs = if (!ev.isAllDay && ev.endTime > ev.startTime) ev.endTime - 1L else ev.endTime
-                val endDate = DateTimeUtil.fromMillis(effectiveEndMs).let { if (it < anchorDate) anchorDate else it }
-
-                val matchedPair: Pair<DateYmd, Pair<Long, Long>>? = if (targetDateConstraint != null) {
-                    resolveEventOccurrence(ev, targetDateConstraint)?.let { targetDateConstraint to it }
-                } else if (parsedDates.isNotEmpty()) {
-                    // Must match all parsed date tokens (usually 1)
-                    val firstDate = parsedDates.first()
-                    val firstRange = resolveEventOccurrence(ev, firstDate)
-                    if (firstRange != null && parsedDates.drop(1).all { resolveEventOccurrence(ev, it) != null }) {
-                        firstDate to firstRange
-                    } else null
-                } else {
-                    val repDate = resolveRepresentativeEventDate(ev, anchorDate, endDate, today)
-                    val repRange = resolveEventOccurrence(ev, repDate)
-                        ?: (ev.startTime to ev.endTime.coerceAtLeast(ev.startTime))
-                    repDate to repRange
-                }
-
-                if (matchedPair != null) {
-                    val (matchedOccurrenceDate, occRange) = matchedPair
-                    if (dateFilter == CalendarDateFilter.SELECTED_DATE && matchedOccurrenceDate != selectedDate) {
-                        return@forEach
+                    if (nonDateTextTokens.isNotEmpty()) {
+                        var allNonDateMatched = true
+                        for (tok in nonDateTextTokens) {
+                            if (!ev.title.contains(tok, ignoreCase = true) &&
+                                !ev.notes.contains(tok, ignoreCase = true) &&
+                                !ev.location.contains(tok, ignoreCase = true)
+                            ) {
+                                allNonDateMatched = false
+                                break
+                            }
+                        }
+                        if (!allNonDateMatched) return@forEach
                     }
-                    val dateStrings = buildDateSearchIndex(matchedOccurrenceDate)
-                    val haystack = buildString {
-                        append(ev.title.lowercase()).append(' ')
-                        append(ev.notes.lowercase()).append(' ')
-                        append(ev.location.lowercase()).append(' ')
-                        append(dateStrings)
+
+                    val anchorDate = DateTimeUtil.fromMillis(ev.startTime)
+                    val effectiveEndMs = if (!ev.isAllDay && ev.endTime > ev.startTime) ev.endTime - 1L else ev.endTime
+                    val endDate = DateTimeUtil.fromMillis(effectiveEndMs).let { if (it < anchorDate) anchorDate else it }
+
+                    val matchedPair: Pair<DateYmd, Pair<Long, Long>>? = if (targetDateConstraint != null) {
+                        resolveEventOccurrence(ev, targetDateConstraint)?.let { targetDateConstraint to it }
+                    } else if (parsedDates.isNotEmpty()) {
+                        // Must match all parsed date tokens (usually 1)
+                        val firstDate = parsedDates.first()
+                        val firstRange = resolveEventOccurrence(ev, firstDate)
+                        if (firstRange != null && parsedDates.drop(1).all { resolveEventOccurrence(ev, it) != null }) {
+                            firstDate to firstRange
+                        } else null
+                    } else {
+                        val repDate = resolveRepresentativeEventDate(ev, anchorDate, endDate, today)
+                        val repRange = resolveEventOccurrence(ev, repDate)
+                            ?: (ev.startTime to ev.endTime.coerceAtLeast(ev.startTime))
+                        repDate to repRange
                     }
-                    val allTextMatched = textTokens.all { haystack.contains(it) }
-                    if (allTextMatched) {
-                        val sMs = occRange.first
-                        val eMs = occRange.second
-                        val hint = buildEventMatchHint(ev, textTokens)
-                        results.add(
-                            CalendarSearchResultItem.EventItem(
-                                event = ev,
-                                displayDate = matchedOccurrenceDate,
-                                startMillis = sMs,
-                                endMillis = eMs,
-                                matchHint = hint
+
+                    if (matchedPair != null) {
+                        val (matchedOccurrenceDate, occRange) = matchedPair
+                        if (dateFilter == CalendarDateFilter.SELECTED_DATE && matchedOccurrenceDate != selectedDate) {
+                            return@forEach
+                        }
+                        val allTextMatched = if (textTokens.size == nonDateTextTokens.size) {
+                            true
+                        } else {
+                            val dateStrings = buildDateSearchIndex(matchedOccurrenceDate)
+                            textTokens.all { tok ->
+                                ev.title.contains(tok, ignoreCase = true) ||
+                                    ev.notes.contains(tok, ignoreCase = true) ||
+                                    ev.location.contains(tok, ignoreCase = true) ||
+                                    dateStrings.contains(tok)
+                            }
+                        }
+                        if (allTextMatched) {
+                            val sMs = occRange.first
+                            val eMs = occRange.second
+                            val hint = buildEventMatchHint(ev, textTokens)
+                            results.add(
+                                CalendarSearchResultItem.EventItem(
+                                    event = ev,
+                                    displayDate = matchedOccurrenceDate,
+                                    startMillis = sMs,
+                                    endMillis = eMs,
+                                    matchHint = hint
+                                )
                             )
-                        )
+                        }
                     }
                 }
-            }
         }
 
         if (scope == CalendarSearchScope.ALL || scope == CalendarSearchScope.TASKS) {
             tasks.asSequence()
                 .filter { it.status != TaskStatus.TRASHED && it.status != TaskStatus.ARCHIVED && !it.isNote }
                 .forEach { task ->
+                    if (nonDateTextTokens.isNotEmpty()) {
+                        var allNonDateMatched = true
+                        for (tok in nonDateTextTokens) {
+                            if (!task.title.contains(tok, ignoreCase = true) &&
+                                !task.content.contains(tok, ignoreCase = true) &&
+                                !task.tagsCsv.contains(tok, ignoreCase = true)
+                            ) {
+                                allNonDateMatched = false
+                                break
+                            }
+                        }
+                        if (!allNonDateMatched) return@forEach
+                    }
+
                     val dueDate = task.dueAt?.let { DateTimeUtil.fromMillis(it) }
                     if (dateFilter == CalendarDateFilter.SELECTED_DATE && dueDate != selectedDate) {
                         return@forEach
@@ -244,14 +290,18 @@ object CalendarSearchEngine {
                     if (parsedDates.isNotEmpty() && (dueDate == null || parsedDates.any { it != dueDate })) {
                         return@forEach
                     }
-                    val dateStrings = dueDate?.let { buildDateSearchIndex(it) }.orEmpty()
-                    val haystack = buildString {
-                        append(task.title.lowercase()).append(' ')
-                        append(task.content.lowercase()).append(' ')
-                        append(task.tagsCsv.lowercase()).append(' ')
-                        append(dateStrings)
+                    val allTextMatched = if (textTokens.size == nonDateTextTokens.size) {
+                        true
+                    } else {
+                        val dateStrings = dueDate?.let { buildDateSearchIndex(it) }.orEmpty()
+                        textTokens.all { tok ->
+                            task.title.contains(tok, ignoreCase = true) ||
+                                task.content.contains(tok, ignoreCase = true) ||
+                                task.tagsCsv.contains(tok, ignoreCase = true) ||
+                                dateStrings.contains(tok)
+                        }
                     }
-                    if (textTokens.all { haystack.contains(it) }) {
+                    if (allTextMatched) {
                         val hint = buildTaskMatchHint(task, textTokens)
                         results.add(
                             CalendarSearchResultItem.TaskItem(
@@ -278,8 +328,8 @@ object CalendarSearchEngine {
                 { d ->
                     when {
                         d == null -> Long.MAX_VALUE
-                        d >= today -> d.toStartOfDayMillis()
-                        else -> -d.toStartOfDayMillis()
+                        d >= today -> d.toEpochDay()
+                        else -> -d.toEpochDay()
                     }
                 }
             )
@@ -318,10 +368,21 @@ object CalendarSearchEngine {
         }
         if (resolveEventOccurrence(ev, today) != null) return today
         val exceptions = RecurrenceEngine.parseExceptions(ev.exceptionDatesCsv).toSet()
-        val upcoming = RecurrenceEngine.expand(anchorDate, ev.recurrenceRule, exceptions, today, today.plusDays(180))
+        val upcoming = RecurrenceEngine.expand(anchorDate, ev.recurrenceRule, exceptions, today, today.plusDays(180), maxResults = 1)
         if (upcoming.isNotEmpty()) return upcoming.first()
         val recent = RecurrenceEngine.expand(anchorDate, ev.recurrenceRule, exceptions, today.plusDays(-180), today)
         return recent.lastOrNull() ?: anchorDate
+    }
+
+    private fun canMatchDateIndex(token: String): Boolean {
+        if (token.isEmpty()) return false
+        for (i in token.indices) {
+            val ch = token[i]
+            if (ch !in '0'..'9' && ch != '-' && ch != '/' && ch != '年' && ch != '月' && ch != '日') {
+                return false
+            }
+        }
+        return true
     }
 
     private fun buildDateSearchIndex(date: DateYmd): String {
@@ -496,7 +557,7 @@ fun CalendarSearchResultsPane(
     onClearSearch: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val totalCount = groups.sumOf { it.items.size }
+    val totalCount = remember(groups) { groups.sumOf { it.items.size } }
     val highlightColor = MaterialTheme.colorScheme.primary
     val highlightBg = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
 
@@ -590,18 +651,28 @@ fun CalendarSearchResultsPane(
                         when (item) {
                             is CalendarSearchResultItem.EventItem -> {
                                 val accent = item.event.colorArgb?.let { Color(it) } ?: MaterialTheme.colorScheme.primary
-                                val timeText = if (item.event.isAllDay) {
-                                    "全天"
-                                } else {
-                                    val sDate = DateTimeUtil.fromMillis(item.startMillis)
-                                    val eDate = DateTimeUtil.fromMillis(if (item.endMillis > item.startMillis) item.endMillis - 1L else item.endMillis)
-                                    val sHm = DateTimeUtil.timeFromMillis(item.startMillis).toHmString()
-                                    val eHm = DateTimeUtil.timeFromMillis(item.endMillis).toHmString()
-                                    if (sDate == eDate) {
-                                        "$sHm – $eHm"
+                                val timeText = remember(item.event.isAllDay, item.startMillis, item.endMillis) {
+                                    if (item.event.isAllDay) {
+                                        "全天"
                                     } else {
-                                        val endDay = DateTimeUtil.fromMillis(item.endMillis)
-                                        "${sDate.month}/${sDate.day} $sHm – ${endDay.month}/${endDay.day} $eHm"
+                                        val sDate = DateTimeUtil.fromMillis(item.startMillis)
+                                        val eDate = DateTimeUtil.fromMillis(if (item.endMillis > item.startMillis) item.endMillis - 1L else item.endMillis)
+                                        val sHm = DateTimeUtil.timeFromMillis(item.startMillis).toHmString()
+                                        val eHm = DateTimeUtil.timeFromMillis(item.endMillis).toHmString()
+                                        if (sDate == eDate) {
+                                            "$sHm – $eHm"
+                                        } else {
+                                            val endDay = DateTimeUtil.fromMillis(item.endMillis)
+                                            "${sDate.month}/${sDate.day} $sHm – ${endDay.month}/${endDay.day} $eHm"
+                                        }
+                                    }
+                                }
+                                val highlightedEventTitle = remember(item.event.title, query, highlightColor, highlightBg) {
+                                    CalendarSearchEngine.highlightTerms(item.event.title, query, highlightColor, highlightBg)
+                                }
+                                val highlightedEventHint = remember(item.matchHint, query, highlightColor, highlightBg) {
+                                    item.matchHint?.takeIf { it.isNotBlank() }?.let {
+                                        CalendarSearchEngine.highlightTerms(it, query, highlightColor, highlightBg)
                                     }
                                 }
                                 EditorialSurfaceCard(
@@ -636,12 +707,7 @@ fun CalendarSearchResultsPane(
                                             verticalArrangement = Arrangement.spacedBy(2.dp)
                                         ) {
                                             Text(
-                                                text = CalendarSearchEngine.highlightTerms(
-                                                    item.event.title,
-                                                    query,
-                                                    highlightColor,
-                                                    highlightBg
-                                                ),
+                                                text = highlightedEventTitle,
                                                 style = MaterialTheme.typography.titleSmall,
                                                 fontWeight = FontWeight.SemiBold,
                                                 maxLines = 1,
@@ -665,7 +731,7 @@ fun CalendarSearchResultsPane(
                                                         modifier = Modifier.size(13.dp)
                                                     )
                                                 }
-                                                if (!item.matchHint.isNullOrBlank()) {
+                                                if (highlightedEventHint != null) {
                                                     if (item.event.location.isNotBlank() && item.matchHint == item.event.location) {
                                                         Icon(
                                                             imageVector = Icons.Default.LocationOn,
@@ -675,12 +741,7 @@ fun CalendarSearchResultsPane(
                                                         )
                                                     }
                                                     Text(
-                                                        text = CalendarSearchEngine.highlightTerms(
-                                                            item.matchHint,
-                                                            query,
-                                                            highlightColor,
-                                                            highlightBg
-                                                        ),
+                                                        text = highlightedEventHint,
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                         maxLines = 1,
@@ -711,6 +772,19 @@ fun CalendarSearchResultsPane(
                                     TaskPriority.MEDIUM -> MaterialTheme.colorScheme.tertiary
                                     TaskPriority.LOW -> MaterialTheme.colorScheme.secondary
                                     else -> MaterialTheme.colorScheme.primary
+                                }
+                                val highlightedTaskTitle = remember(item.task.title, query, highlightColor, highlightBg) {
+                                    CalendarSearchEngine.highlightTerms(item.task.title, query, highlightColor, highlightBg)
+                                }
+                                val highlightedTaskHint = remember(item.matchHint, query, highlightColor, highlightBg) {
+                                    item.matchHint?.takeIf { it.isNotBlank() }?.let {
+                                        CalendarSearchEngine.highlightTerms(it, query, highlightColor, highlightBg)
+                                    }
+                                }
+                                val taskDueHmText = remember(item.task.dueAt, item.task.isAllDay) {
+                                    if (item.task.dueAt != null && !item.task.isAllDay) {
+                                        DateTimeUtil.timeFromMillis(item.task.dueAt).toHmString()
+                                    } else null
                                 }
                                 EditorialSurfaceCard(
                                     onClick = { onClickTask(item.task.id) },
@@ -746,12 +820,7 @@ fun CalendarSearchResultsPane(
                                             verticalArrangement = Arrangement.spacedBy(2.dp)
                                         ) {
                                             Text(
-                                                text = CalendarSearchEngine.highlightTerms(
-                                                    item.task.title,
-                                                    query,
-                                                    highlightColor,
-                                                    highlightBg
-                                                ),
+                                                text = highlightedTaskTitle,
                                                 style = MaterialTheme.typography.titleSmall,
                                                 fontWeight = FontWeight.SemiBold,
                                                 textDecoration = if (isDone) TextDecoration.LineThrough else TextDecoration.None,
@@ -769,9 +838,9 @@ fun CalendarSearchResultsPane(
                                                     color = if (isDone) MaterialTheme.colorScheme.secondary else accent,
                                                     fontWeight = FontWeight.Medium
                                                 )
-                                                if (item.task.dueAt != null && !item.task.isAllDay) {
+                                                if (taskDueHmText != null) {
                                                     Text(
-                                                        text = DateTimeUtil.timeFromMillis(item.task.dueAt).toHmString(),
+                                                        text = taskDueHmText,
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                                     )
@@ -784,14 +853,9 @@ fun CalendarSearchResultsPane(
                                                         color = accent
                                                     )
                                                 }
-                                                if (!item.matchHint.isNullOrBlank()) {
+                                                if (highlightedTaskHint != null) {
                                                     Text(
-                                                        text = CalendarSearchEngine.highlightTerms(
-                                                            item.matchHint,
-                                                            query,
-                                                            highlightColor,
-                                                            highlightBg
-                                                        ),
+                                                        text = highlightedTaskHint,
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                         maxLines = 1,

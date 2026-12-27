@@ -7,13 +7,20 @@ import com.example.data.local.CalendarEventEntity
  * by timeboxing a Task onto the Day View timeline.
  */
 object TimeboxEventUtil {
+    private const val MARKER_PREFIX = "时间盒任务"
     private val NOTE_REGEX = Regex("""时间盒任务\s*#(\d+)""")
 
-    fun isTaskTimeboxEvent(event: CalendarEventEntity): Boolean =
-        NOTE_REGEX.containsMatchIn(event.notes)
+    fun isTaskTimeboxEvent(event: CalendarEventEntity): Boolean {
+        val notes = event.notes
+        if (notes.length < MARKER_PREFIX.length || !notes.contains(MARKER_PREFIX)) return false
+        return NOTE_REGEX.containsMatchIn(notes)
+    }
 
-    fun extractLinkedTaskId(event: CalendarEventEntity): Long? =
-        NOTE_REGEX.find(event.notes)?.groupValues?.getOrNull(1)?.toLongOrNull()
+    fun extractLinkedTaskId(event: CalendarEventEntity): Long? {
+        val notes = event.notes
+        if (notes.length < MARKER_PREFIX.length || !notes.contains(MARKER_PREFIX)) return null
+        return NOTE_REGEX.find(notes)?.groupValues?.getOrNull(1)?.toLongOrNull()
+    }
 
     fun formatTitle(taskTitle: String): String =
         "🎯 ${taskTitle.ifBlank { "专注任务" }}"

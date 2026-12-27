@@ -354,14 +354,35 @@ fun StatsScreen(
         }
     }
 
+    val sharedActivityIndex by produceState<AchievementEngine.DailyActivityIndex?>(
+        initialValue = null,
+        key1 = baseStatsKey
+    ) {
+        value = withContext(Dispatchers.Default) {
+            AchievementEngine.buildActivityIndex(
+                tasks = tasks,
+                focusSessions = focusSessions,
+                habits = habits,
+                habitLogs = habitLogs,
+                habitFreezes = habitFreezes,
+                excludedGoalTaskIds = prefs.focusGoalExcludedTaskIds,
+                excludedGoalKeywords = prefs.focusGoalExcludedKeywords,
+                completedRecords = completedTaskRecords,
+                subtasksById = subtasksById
+            )
+        }
+    }
+
     val needPeriodAchievementReport = StatsSectionId.PERIOD_SUMMARY in visibleSections ||
         StatsSectionId.PERIOD_ACHIEVEMENTS in visibleSections
     val periodAchievementReport by produceState<PeriodAchievementReport?>(
         initialValue = null,
         key1 = needPeriodAchievementReport,
-        key2 = periodStatsKey
+        key2 = activeRange,
+        key3 = sharedActivityIndex to prefs.focusDailyGoalMinutes
     ) {
-        if (!needPeriodAchievementReport) return@produceState
+        val idx = sharedActivityIndex
+        if (!needPeriodAchievementReport || idx == null) return@produceState
         value = withContext(Dispatchers.Default) {
             AchievementEngine.computePeriodAchievementReport(
                 range = activeRange,
@@ -375,12 +396,18 @@ fun StatsScreen(
                 excludedGoalKeywords = prefs.focusGoalExcludedKeywords,
                 completedRecords = completedTaskRecords,
                 subtasksById = subtasksById,
-                habitFreezes = habitFreezes
+                habitFreezes = habitFreezes,
+                prebuiltIndex = idx
             )
         }
     }
 
-    val overall by produceState<com.example.core.OverallStatsSnapshot?>(initialValue = null, key1 = baseStatsKey) {
+    val overall by produceState<com.example.core.OverallStatsSnapshot?>(
+        initialValue = null,
+        key1 = baseStatsKey,
+        key2 = sharedActivityIndex
+    ) {
+        val idx = sharedActivityIndex ?: return@produceState
         value = withContext(Dispatchers.Default) {
             StatsAndAchievementEngine.computeOverall(
                 tasks = tasks,
@@ -395,7 +422,8 @@ fun StatsScreen(
                 excludedGoalKeywords = prefs.focusGoalExcludedKeywords,
                 dailyFocusGoalMinutes = prefs.focusDailyGoalMinutes,
                 completedRecords = completedTaskRecords,
-                subtasksById = subtasksById
+                subtasksById = subtasksById,
+                prebuiltIndex = idx
             )
         }
     }

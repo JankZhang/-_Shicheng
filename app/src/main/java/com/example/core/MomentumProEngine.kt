@@ -156,17 +156,18 @@ object MomentumProEngine {
         if (candidates.isEmpty()) return null
 
         val pomoMin = pomodoroMinutes.coerceIn(10, 60)
+        val mitSet = mitIdsToday.toHashSet()
 
         fun score(t: TaskEntity): Pair<Int, String> {
             var pts = 0
             var reason = "贴合当前时段"
             val estPomos = estimatedPomos[t.id] ?: 1
             val estMins = estPomos * pomoMin
-            val isMit = t.id in mitIdsToday
+            val isMit = t.id in mitSet
             val isOverdue = t.dueAt != null && t.dueAt < todayStartMs
             val isDueToday = t.dueAt != null && t.dueAt in todayStartMs..todayEndMs
             val postpones = postponeCounts[t.id] ?: 0
-            val pendingSubs = subtasksByTask[t.id].orEmpty().filter { !it.isDone }
+            val hasPendingSub = subtasksByTask[t.id]?.any { !it.isDone } == true
 
             if (isMit) {
                 pts += 42
@@ -190,7 +191,7 @@ object MomentumProEngine {
             if (t.effectiveQuadrant() == TaskQuadrant.URGENT_IMPORTANT) pts += 12
 
             if (availableMinutes <= 15) {
-                if (estPomos <= 1 || pendingSubs.isNotEmpty()) {
+                if (estPomos <= 1 || hasPendingSub) {
                     pts += 24
                     if (reason == "贴合当前时段") reason = "短空档正好拿下"
                 } else {
@@ -216,7 +217,7 @@ object MomentumProEngine {
                     if (estPomos <= 1 && effPrio != TaskPriority.HIGH) {
                         pts += 26
                         reason = "低耗能轻松推进 🪫"
-                    } else if (pendingSubs.isNotEmpty()) {
+                    } else if (hasPendingSub) {
                         pts += 14
                         reason = "只做 1 条子步骤"
                     } else if (postpones >= 3) {
@@ -236,9 +237,19 @@ object MomentumProEngine {
             return pts to reason
         }
 
-        val best = candidates.maxByOrNull { score(it).first } ?: return null
-        val (_, reasonTag) = score(best)
-        val firstSub = subtasksByTask[best.id].orEmpty().firstOrNull { !it.isDone }?.title
+        var best: TaskEntity? = null
+        var bestScore = Int.MIN_VALUE
+        var reasonTag = "贴合当前时段"
+        for (c in candidates) {
+            val (s, r) = score(c)
+            if (best == null || s > bestScore) {
+                best = c
+                bestScore = s
+                reasonTag = r
+            }
+        }
+        val winner = best ?: return null
+        val firstSub = subtasksByTask[winner.id].orEmpty().firstOrNull { !it.isDone }?.title
         val suggestedMins = when {
             energy == NowEnergyOption.TIRED -> 5
             availableMinutes <= 15 -> availableMinutes.coerceIn(5, 15)
@@ -252,7 +263,7 @@ object MomentumProEngine {
             else -> "当前精力与时长都很匹配，专心打完这一轮就能稳稳拉开进度。"
         }
         return NowPickerRecommendation(
-            task = best,
+            task = winner,
             suggestedMinutes = suggestedMins,
             reasonTag = reasonTag,
             explanation = explanation,
@@ -339,8 +350,9 @@ object MomentumProEngine {
         val effectiveBudgetMins = (dayLoad.freeMinutes * 0.70).roundToInt().coerceAtLeast(90)
         val overloaded = todayTodos.size >= 5 && estimatedTotalMins > effectiveBudgetMins + 45
 
+        val mitSet = mitIdsToday.toHashSet()
         val movable = todayTodos
-            .filter { it.id !in mitIdsToday && it.priority != TaskPriority.HIGH && it.quadrant != TaskQuadrant.URGENT_IMPORTANT }
+            .filter { it.id !in mitSet && it.priority != TaskPriority.HIGH && it.quadrant != TaskQuadrant.URGENT_IMPORTANT }
             .sortedWith(compareBy<TaskEntity> { it.priority }.thenByDescending { estimatedPomos[it.id] ?: 1 })
             .take(((todayTodos.size - 3).coerceAtLeast(1)).coerceAtMost(4))
             .map { it.id }
@@ -510,27 +522,23 @@ object MomentumProEngine {
         return weekIso to items
     }
 
-    fun parseActiveContract(json: String): DisciplineContract? {
-        if (json.isBlank()) return null
-        return runCatching {
-            val o = JSONObject(json)
-            val id = o.optString("id")
-            val title = o.optString("title")
-            if (id.isBlank() || title.isBlank()) return null
-            DisciplineContract(
-                id = id,
-                title = title,
-                pledge = o.optString("pledge", ""),
-                rewardText = o.optString("rewardText", ""),
-                durationDays = o.optInt("durationDays", 7).coerceIn(7, 21),
-                startDateIso = o.optString("startDateIso"),
-                createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                completedAt = o.optLong("completedAt", 0L).takeIf { it > 0L }
-            )
-        }.getOrNull()
+    private fun parseContractObject(o: JSONObject): DisciplineContract? {
+        val id = o.optString("id")
+        val title = o.optString("title")
+        if (id.isBlank() || title.isBlank()) return null
+        return DisciplineContract(
+            id = id,
+            title = title,
+            pledge = o.optString("pledge", ""),
+            rewardText = o.optString("rewardText", ""),
+            durationDays = o.optInt("durationDays", 7).coerceIn(7, 21),
+            startDateIso = o.optString("startDateIso"),
+            createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+            completedAt = o.optLong("completedAt", 0L).takeIf { it > 0L }
+        )
     }
 
-    fun serializeContract(c: DisciplineContract): String = JSONObject().apply {
+    private fun contractToJsonObject(c: DisciplineContract): JSONObject = JSONObject().apply {
         put("id", c.id)
         put("title", c.title)
         put("pledge", c.pledge)
@@ -539,7 +547,14 @@ object MomentumProEngine {
         put("startDateIso", c.startDateIso)
         put("createdAt", c.createdAt)
         c.completedAt?.let { put("completedAt", it) }
-    }.toString()
+    }
+
+    fun parseActiveContract(json: String): DisciplineContract? {
+        if (json.isBlank()) return null
+        return runCatching { parseContractObject(JSONObject(json)) }.getOrNull()
+    }
+
+    fun serializeContract(c: DisciplineContract): String = contractToJsonObject(c).toString()
 
     fun parseCompletedContracts(json: String): List<DisciplineContract> {
         if (json.isBlank() || json == "[]") return emptyList()
@@ -548,7 +563,7 @@ object MomentumProEngine {
             buildList {
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
-                    parseActiveContract(o.toString())?.let { add(it) }
+                    parseContractObject(o)?.let { add(it) }
                 }
             }.sortedByDescending { it.completedAt ?: it.createdAt }
         }.getOrDefault(emptyList())
@@ -556,7 +571,7 @@ object MomentumProEngine {
 
     fun serializeCompletedContracts(list: List<DisciplineContract>): String {
         val arr = JSONArray()
-        list.take(30).forEach { c -> arr.put(JSONObject(serializeContract(c))) }
+        list.take(30).forEach { c -> arr.put(contractToJsonObject(c)) }
         return arr.toString()
     }
 
@@ -571,26 +586,54 @@ object MomentumProEngine {
         completedRecords: List<CompletedTaskRecordEntity> = emptyList()
     ): DisciplineContractProgress {
         val start = DateYmd.parse(contract.startDateIso) ?: today
-        val litSet = mutableSetOf<String>()
-        shieldDatesCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { litSet.add(it) }
-        CompletedTaskLedger.mergeCompletedTasks(tasks, completedRecords)
-            .filter { it.completedAt != null }
-            .forEach { litSet.add(DateTimeUtil.fromMillis(it.completedAt!!).toIsoString()) }
-        focusSessions.filter { it.completed && it.effectiveSeconds >= 300 }
-            .forEach { litSet.add(DateTimeUtil.fromMillis(it.finishedAt).toIsoString()) }
-        HabitStatsEngine.completedLogs(habitLogs, habits)
-            .forEach { litSet.add(it.dateIso) }
+        val duration = contract.durationDays.coerceAtLeast(1)
+        val endDate = start.plusDays(duration - 1)
+        val startEpoch = start.toEpochDay()
+        val windowStartMs = start.toStartOfDayMillis()
+        val windowEndMs = endDate.toEndOfDayMillis()
+        val litDays = BooleanArray(duration)
 
-        val statuses = (0 until contract.durationDays).map { offset ->
-            val d = start.plusDays(offset)
-            d to (d.toIsoString() in litSet)
+        fun markDate(d: DateYmd) {
+            val idx = (d.toEpochDay() - startEpoch).toInt()
+            if (idx in 0 until duration) litDays[idx] = true
         }
-        val elapsed = (DateTimeUtil.daysBetween(start, today) + 1).coerceIn(1, contract.durationDays)
-        val litCount = statuses.count { (d, lit) -> d <= today && lit }
-        val endDate = start.plusDays(contract.durationDays - 1)
-        val required = ((contract.durationDays * 0.80).roundToInt()).coerceAtLeast(1)
-        val finished = today > endDate || litCount >= contract.durationDays
-        val success = litCount >= required && (today >= endDate || litCount >= contract.durationDays)
+
+        if (shieldDatesCsv.isNotBlank()) {
+            shieldDatesCsv.split(",").forEach { raw ->
+                DateYmd.parse(raw.trim())?.let { markDate(it) }
+            }
+        }
+        CompletedTaskLedger.mergeCompletedTasks(tasks, completedRecords).forEach { t ->
+            val ms = t.completedAt ?: return@forEach
+            if (ms in windowStartMs..windowEndMs) {
+                markDate(DateTimeUtil.fromMillis(ms))
+            }
+        }
+        focusSessions.forEach { s ->
+            if (s.completed && s.effectiveSeconds >= 300 && s.finishedAt in windowStartMs..windowEndMs) {
+                markDate(DateTimeUtil.fromMillis(s.finishedAt))
+            }
+        }
+        val startIso = start.toIsoString()
+        val endIso = endDate.toIsoString()
+        HabitStatsEngine.completedLogs(habitLogs, habits).forEach { log ->
+            if (log.dateIso in startIso..endIso) {
+                DateYmd.parse(log.dateIso)?.let { markDate(it) }
+            }
+        }
+
+        val todayEpoch = today.toEpochDay()
+        var litCount = 0
+        val statuses = List(duration) { offset ->
+            val d = start.plusDays(offset)
+            val lit = litDays[offset]
+            if (lit && startEpoch + offset <= todayEpoch) litCount++
+            d to lit
+        }
+        val elapsed = ((todayEpoch - startEpoch).toInt() + 1).coerceIn(1, duration)
+        val required = ((duration * 0.80).roundToInt()).coerceAtLeast(1)
+        val finished = today > endDate || litCount >= duration
+        val success = litCount >= required && (today >= endDate || litCount >= duration)
         return DisciplineContractProgress(
             contract = contract,
             elapsedDays = elapsed,
@@ -619,18 +662,68 @@ object MomentumProEngine {
         val endMs = lastDay.toEndOfDayMillis()
         val monthPrefix = String.format("%04d-%02d-", year, month)
 
-        val monthSessions = focusSessions.filter { it.completed && it.effectiveSeconds >= 60 && it.finishedAt in startMs..endMs }
-        val totalFocusMins = monthSessions.sumOf { it.effectiveSeconds } / 60
+        val activeDayFlags = BooleanArray(daysInMonth + 1)
+        val tagCounts = HashMap<String, Int>()
+        var monthTasksCount = 0
+        CompletedTaskLedger.mergeCompletedTasks(tasks, completedRecords).forEach { t ->
+            val ms = t.completedAt ?: return@forEach
+            if (ms !in startMs..endMs) return@forEach
+            monthTasksCount++
+            val d = DateTimeUtil.fromMillis(ms)
+            if (d.day in 1..daysInMonth) activeDayFlags[d.day] = true
+            if (t.tagsCsv.isNotBlank()) {
+                t.tagsCsv.split(",").forEach { raw ->
+                    val tag = raw.trim()
+                    if (tag.isNotEmpty()) tagCounts[tag] = (tagCounts[tag] ?: 0) + 1
+                }
+            }
+        }
 
-        val monthTasks = CompletedTaskLedger.mergeCompletedTasks(tasks, completedRecords)
-            .filter { it.completedAt != null && it.completedAt in startMs..endMs }
-        val monthHabitLogs = HabitStatsEngine.completedLogs(habitLogs, habits)
-            .filter { it.dateIso.startsWith(monthPrefix) }
+        val needSessionTitles = tagCounts.isEmpty()
+        val sessionTitleCounts = if (needSessionTitles) HashMap<String, Int>() else null
+        val secsByDay = IntArray(daysInMonth + 1)
+        var totalFocusSecs = 0
+        var earliestMin: Int? = null
+        var latestMin: Int? = null
+        focusSessions.forEach { s ->
+            if (!s.completed || s.effectiveSeconds < 60 || s.finishedAt !in startMs..endMs) return@forEach
+            totalFocusSecs += s.effectiveSeconds
+            val d = DateTimeUtil.fromMillis(s.finishedAt)
+            if (d.day in 1..daysInMonth) {
+                activeDayFlags[d.day] = true
+                secsByDay[d.day] += s.effectiveSeconds
+            }
+            val st = DateTimeUtil.timeFromMillis(s.startedAt).totalMinutes()
+            val ft = DateTimeUtil.timeFromMillis(s.finishedAt).totalMinutes()
+            if (st in 4 * 60..11 * 60 && (earliestMin == null || st < earliestMin!!)) earliestMin = st
+            if (ft >= 20 * 60 && (latestMin == null || ft > latestMin!!)) latestMin = ft
+            if (sessionTitleCounts != null) {
+                val snap = s.taskTitleSnapshot
+                if (!snap.isNullOrBlank()) {
+                    sessionTitleCounts[snap] = (sessionTitleCounts[snap] ?: 0) + 1
+                }
+            }
+        }
+        val totalFocusMins = totalFocusSecs / 60
 
-        val activeDates = mutableSetOf<String>()
-        monthTasks.forEach { activeDates.add(DateTimeUtil.fromMillis(it.completedAt!!).toIsoString()) }
-        monthSessions.forEach { activeDates.add(DateTimeUtil.fromMillis(it.finishedAt).toIsoString()) }
-        monthHabitLogs.forEach { activeDates.add(it.dateIso) }
+        var monthHabitsCount = 0
+        HabitStatsEngine.completedLogs(habitLogs, habits).forEach { log ->
+            if (!log.dateIso.startsWith(monthPrefix)) return@forEach
+            monthHabitsCount++
+            val dayNum = DateYmd.parse(log.dateIso)?.day ?: 0
+            if (dayNum in 1..daysInMonth) activeDayFlags[dayNum] = true
+        }
+
+        var activeDaysCount = 0
+        var bestDayNum = 0
+        var bestDaySecs = 0
+        for (day in 1..daysInMonth) {
+            if (activeDayFlags[day]) activeDaysCount++
+            if (secsByDay[day] > bestDaySecs) {
+                bestDaySecs = secsByDay[day]
+                bestDayNum = day
+            }
+        }
 
         val equivalent = when {
             totalFocusMins >= 3600 -> "相当于完整深修完 ${totalFocusMins / 900} 门精品课程"
@@ -640,30 +733,11 @@ object MomentumProEngine {
             else -> "本月故事刚刚翻开，从今天第一个 5 分钟专注写下第一笔吧"
         }
 
-        val tagCounts = HashMap<String, Int>()
-        monthTasks.forEach { t ->
-            t.tagsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { tag ->
-                tagCounts[tag] = (tagCounts[tag] ?: 0) + 1
-            }
-        }
         val topTheme = tagCounts.maxByOrNull { it.value }?.let { "#${it.key}" }
-            ?: monthSessions.mapNotNull { it.taskTitleSnapshot?.takeIf { s -> s.isNotBlank() } }
-                .groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
+            ?: sessionTitleCounts?.maxByOrNull { it.value }?.key
             ?: "稳步日常"
 
-        var earliestMin: Int? = null
-        var latestMin: Int? = null
-        monthSessions.forEach { s ->
-            val st = DateTimeUtil.timeFromMillis(s.startedAt).totalMinutes()
-            val ft = DateTimeUtil.timeFromMillis(s.finishedAt).totalMinutes()
-            if (st in 4 * 60..11 * 60 && (earliestMin == null || st < earliestMin!!)) earliestMin = st
-            if (ft >= 20 * 60 && (latestMin == null || ft > latestMin!!)) latestMin = ft
-        }
         fun fmtMin(m: Int?): String? = m?.let { String.format("%02d:%02d", it / 60, it % 60) }
-
-        val minsByDay = monthSessions.groupBy { DateTimeUtil.fromMillis(it.finishedAt).toIsoString() }
-            .mapValues { (_, list) -> list.sumOf { it.effectiveSeconds } / 60 }
-        val bestDay = minsByDay.maxByOrNull { it.value }
 
         val reflectionHighlight = runCatching {
             val obj = JSONObject(reflectionsJson.ifBlank { "{}" })
@@ -683,16 +757,16 @@ object MomentumProEngine {
             year = year,
             month = month,
             totalFocusMinutes = totalFocusMins,
-            totalCompletedTasks = monthTasks.size,
-            totalHabitCheckIns = monthHabitLogs.size,
-            activeDaysCount = activeDates.size,
+            totalCompletedTasks = monthTasksCount,
+            totalHabitCheckIns = monthHabitsCount,
+            activeDaysCount = activeDaysCount,
             totalDaysInMonth = daysInMonth,
             equivalentMilestoneText = equivalent,
             topTagOrTheme = topTheme,
             earliestStartHm = fmtMin(earliestMin),
             latestFinishHm = fmtMin(latestMin),
-            bestDayIso = bestDay?.key,
-            bestDayFocusMins = bestDay?.value ?: 0,
+            bestDayIso = if (bestDayNum > 0) DateYmd(year, month, bestDayNum).toIsoString() else null,
+            bestDayFocusMins = bestDaySecs / 60,
             reflectionHighlight = reflectionHighlight
         )
     }

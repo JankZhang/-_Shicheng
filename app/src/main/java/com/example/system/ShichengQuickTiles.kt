@@ -16,6 +16,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Quick Settings Tile 1: 「快速专注」
@@ -26,9 +27,16 @@ class FocusQuickTileService : TileService() {
 
     private var tileScope: CoroutineScope? = null
     private var collectJob: Job? = null
+    private var lastRenderedState: Int = -1
+    private var lastRenderedSubtitle: String? = null
+
+    private val cachedIcon: Icon by lazy { Icon.createWithResource(this, R.drawable.ic_notif_focus) }
+    private val cachedLabel: String by lazy { getString(R.string.qs_tile_focus) }
 
     override fun onStartListening() {
         super.onStartListening()
+        lastRenderedState = -1
+        lastRenderedSubtitle = null
         val app = applicationContext as? ShichengApp ?: run {
             renderTile(FocusUiState())
             return
@@ -64,16 +72,19 @@ class FocusQuickTileService : TileService() {
             st.phase == FocusPhase.IDLE -> {
                 val boundId = st.boundTaskId
                 if (boundId != null) {
-                    CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                        val lockMsg = app.container.repository.getBlockingPrerequisitesMessage(boundId)
-                        CoroutineScope(Dispatchers.Main.immediate).launch {
-                            if (lockMsg != null) {
-                                android.widget.Toast.makeText(applicationContext, lockMsg, android.widget.Toast.LENGTH_SHORT).show()
-                            } else {
-                                engine.startPomodoro()
-                            }
-                            renderTile(engine.state.value)
+                    val activeScope = tileScope ?: CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).also {
+                        tileScope = it
+                    }
+                    activeScope.launch {
+                        val lockMsg = withContext(Dispatchers.IO) {
+                            app.container.repository.getBlockingPrerequisitesMessage(boundId)
                         }
+                        if (lockMsg != null) {
+                            android.widget.Toast.makeText(applicationContext, lockMsg, android.widget.Toast.LENGTH_SHORT).show()
+                        } else {
+                            engine.startPomodoro()
+                        }
+                        renderTile(engine.state.value)
                     }
                     return
                 }
@@ -88,36 +99,38 @@ class FocusQuickTileService : TileService() {
 
     private fun renderTile(st: FocusUiState) {
         val tile = qsTile ?: return
-        tile.icon = Icon.createWithResource(this, R.drawable.ic_notif_focus)
-        tile.label = getString(R.string.qs_tile_focus)
-
         val pending = st.pendingCompletion
+        val nextState: Int
+        val nextSubtitle: String
         when {
             st.phase == FocusPhase.IDLE -> {
-                tile.state = Tile.STATE_INACTIVE
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = "点击开始番茄"
-                }
+                nextState = Tile.STATE_INACTIVE
+                nextSubtitle = "点击开始番茄"
             }
             pending != null -> {
-                tile.state = Tile.STATE_ACTIVE
+                nextState = Tile.STATE_ACTIVE
                 val nextLabel = pending.suggestedNextPhase?.label
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = if (nextLabel != null) "点按开始$nextLabel" else "专注已完成"
-                }
+                nextSubtitle = if (nextLabel != null) "点按开始$nextLabel" else "专注已完成"
             }
             st.isPaused -> {
-                tile.state = Tile.STATE_INACTIVE
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = "已暂停 · ${st.formattedTime()}"
-                }
+                nextState = Tile.STATE_INACTIVE
+                nextSubtitle = "已暂停 · ${st.formattedTime()}"
             }
             else -> {
-                tile.state = Tile.STATE_ACTIVE
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = "${st.phase.label} · ${st.formattedTime()}"
-                }
+                nextState = Tile.STATE_ACTIVE
+                nextSubtitle = "${st.phase.label} · ${st.formattedTime()}"
             }
+        }
+
+        if (nextState == lastRenderedState && nextSubtitle == lastRenderedSubtitle) return
+        lastRenderedState = nextState
+        lastRenderedSubtitle = nextSubtitle
+
+        tile.icon = cachedIcon
+        tile.label = cachedLabel
+        tile.state = nextState
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            tile.subtitle = nextSubtitle
         }
         runCatching { tile.updateTile() }
     }

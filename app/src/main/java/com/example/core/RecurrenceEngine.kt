@@ -157,13 +157,16 @@ object RecurrenceEngine {
     }
 
     private fun parseCompactDate(v: String): DateYmd? {
-        if (v.length >= 8 && v.take(8).all { it.isDigit() }) {
-            val y = v.substring(0, 4).toIntOrNull() ?: return null
-            val m = v.substring(4, 6).toIntOrNull() ?: return null
-            val d = v.substring(6, 8).toIntOrNull() ?: return null
-            return DateYmd.parse(String.format("%04d-%02d-%02d", y, m, d))
+        if (v.length < 8) return null
+        for (i in 0 until 8) {
+            if (v[i] !in '0'..'9') return null
         }
-        return null
+        val y = (v[0] - '0') * 1000 + (v[1] - '0') * 100 + (v[2] - '0') * 10 + (v[3] - '0')
+        val m = (v[4] - '0') * 10 + (v[5] - '0')
+        val d = (v[6] - '0') * 10 + (v[7] - '0')
+        if (y !in 1900..2100 || m !in 1..12) return null
+        if (d !in 1..DateTimeUtil.daysInMonth(y, m)) return null
+        return DateYmd(y, m, d)
     }
 
     private fun tokenToDow(tok: String): Int? = when (tok) {
@@ -367,8 +370,10 @@ object RecurrenceEngine {
         rawRule: String?,
         exceptionDates: Set<DateYmd> = emptySet(),
         windowStart: DateYmd,
-        windowEnd: DateYmd
+        windowEnd: DateYmd,
+        maxResults: Int = MAX_EXPAND_INSTANCES
     ): List<DateYmd> {
+        val effectiveMax = maxResults.coerceIn(1, MAX_EXPAND_INSTANCES)
         val parsed = parse(rawRule) ?: return if (anchorDate in windowStart..windowEnd && anchorDate !in exceptionDates) listOf(anchorDate) else emptyList()
         if (parsed is ParsedRule.None) {
             return if (anchorDate in windowStart..windowEnd && anchorDate !in exceptionDates) listOf(anchorDate) else emptyList()
@@ -393,7 +398,7 @@ object RecurrenceEngine {
             if (countLimit != null && emittedValidCount > countLimit) return false
             if (d >= windowStart && d <= windowEnd) {
                 result.add(d)
-                if (result.size >= MAX_EXPAND_INSTANCES) return false
+                if (result.size >= effectiveMax) return false
             }
             return true
         }
@@ -559,8 +564,9 @@ object RecurrenceEngine {
             } else null
         }
         val duration = (endTime - startTime).coerceAtLeast(0L)
+        val allDaySpanDays = DateTimeUtil.daysBetween(anchor, rawEndDate).coerceAtLeast(0)
         val spanDays = if (isAllDay) {
-            DateTimeUtil.daysBetween(anchor, rawEndDate).coerceIn(0, 14)
+            allDaySpanDays.coerceAtMost(14)
         } else {
             ((duration / 86_400_000L).toInt() + 1).coerceIn(1, 14)
         }
@@ -572,12 +578,16 @@ object RecurrenceEngine {
             windowStart = targetDate.plusDays(-spanDays),
             windowEnd = targetDate
         )
-        val startHm = DateTimeUtil.timeFromMillis(startTime)
+        val startHm = if (isAllDay) null else DateTimeUtil.timeFromMillis(startTime)
         for (occStart in occStarts.asReversed()) {
-            val sMs = if (isAllDay) occStart.toStartOfDayMillis() else occStart.toMillisAt(startHm.hour, startHm.minute)
-            val eMs = if (isAllDay) occStart.plusDays(DateTimeUtil.daysBetween(anchor, rawEndDate).coerceAtLeast(0)).toEndOfDayMillis() else sMs + duration
-            val occEffectiveEndMs = if (!isAllDay && eMs > sMs) eMs - 1L else eMs
-            val occEndDate = DateTimeUtil.fromMillis(occEffectiveEndMs).let { if (it < occStart) occStart else it }
+            val sMs = if (isAllDay) occStart.toStartOfDayMillis() else occStart.toMillisAt(startHm!!.hour, startHm.minute)
+            val eMs = if (isAllDay) occStart.plusDays(allDaySpanDays).toEndOfDayMillis() else sMs + duration
+            val occEndDate = if (isAllDay) {
+                occStart.plusDays(allDaySpanDays)
+            } else {
+                val occEffectiveEndMs = if (eMs > sMs) eMs - 1L else eMs
+                DateTimeUtil.fromMillis(occEffectiveEndMs).let { if (it < occStart) occStart else it }
+            }
             if (targetDate in occStart..occEndDate) {
                 return sMs to eMs
             }
@@ -593,7 +603,7 @@ object RecurrenceEngine {
     ): DateYmd? {
         val searchStart = afterDate.plusDays(1)
         val searchEnd = searchStart.plusYears(MAX_LOOKAHEAD_YEARS)
-        return expand(anchorDate, rawRule, exceptionDates, searchStart, searchEnd).firstOrNull()
+        return expand(anchorDate, rawRule, exceptionDates, searchStart, searchEnd, maxResults = 1).firstOrNull()
     }
 
     fun previewNextOccurrences(
@@ -602,18 +612,23 @@ object RecurrenceEngine {
         exceptionDates: Set<DateYmd> = emptySet(),
         limit: Int = 3
     ): List<DateYmd> {
-        if (rawRule.isNullOrBlank()) return emptyList()
+        if (rawRule.isNullOrBlank() || limit <= 0) return emptyList()
         val end = anchorDate.plusYears(MAX_LOOKAHEAD_YEARS)
-        return expand(anchorDate, rawRule, exceptionDates, anchorDate, end).take(limit)
+        return expand(anchorDate, rawRule, exceptionDates, anchorDate, end, maxResults = limit)
     }
 
     private fun nthWeekdayOfMonth(year: Int, month: Int, nth: Int, isoDow: Int): DateYmd? {
+        if (nth == 0) return null
         val daysInM = DateTimeUtil.daysInMonth(year, month)
-        val matches = (1..daysInM).map { DateYmd(year, month, it) }.filter { it.dayOfWeekIso() == isoDow }
-        return if (nth > 0) {
-            matches.getOrNull(nth - 1)
+        val day = if (nth > 0) {
+            val firstDow = DateYmd(year, month, 1).dayOfWeekIso()
+            val offset = (isoDow - firstDow + 7) % 7
+            1 + offset + (nth - 1) * 7
         } else {
-            matches.getOrNull(matches.size + nth)
+            val lastDow = DateYmd(year, month, daysInM).dayOfWeekIso()
+            val offset = (lastDow - isoDow + 7) % 7
+            daysInM - offset + (nth + 1) * 7
         }
+        return if (day in 1..daysInM) DateYmd(year, month, day) else null
     }
 }

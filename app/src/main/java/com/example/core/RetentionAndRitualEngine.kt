@@ -350,28 +350,36 @@ object RetentionAndRitualEngine {
         val wins = parseUnplannedWins(unplannedWinsJson)
 
         val focusMinutes = completedFocus.sumOf { it.effectiveSeconds } / 60
-        val reflectionDates = runCatching {
-            val obj = JSONObject(reflectionsJson.ifBlank { "{}" })
-            buildList {
-                val it = obj.keys()
-                while (it.hasNext()) add(it.next())
-            }.sorted()
-        }.getOrDefault(emptyList())
+        val reflectionCount = runCatching {
+            JSONObject(reflectionsJson.ifBlank { "{}" }).length()
+        }.getOrDefault(0)
 
-        // Collect all active discipline dates chronologically
-        val activeDatesSet = HashSet<String>()
+        // Collect all active discipline dates using primitive epochDays
+        val activeEpochSet = HashSet<Long>()
         doneTasks.forEach { t ->
             val ms = t.completedAt ?: t.updatedAt
-            if (ms > 0L) activeDatesSet.add(DateTimeUtil.fromMillis(ms).toIsoString())
+            if (ms > 0L) activeEpochSet.add(DateTimeUtil.fromMillis(ms).toEpochDay())
         }
-        completedFocus.groupBy { DateTimeUtil.fromMillis(it.finishedAt).toIsoString() }
-            .filterValues { list -> list.sumOf { it.effectiveSeconds } >= 15 * 60 }
-            .keys.forEach { activeDatesSet.add(it) }
-        checkIns.forEach { activeDatesSet.add(it.dateIso) }
-        MotivationEngine.parseShieldDates(shieldDatesCsv).forEach { activeDatesSet.add(it) }
-        val sortedActiveDates = activeDatesSet.sorted()
+        val focusSecsByEpoch = HashMap<Long, Int>()
+        completedFocus.forEach { s ->
+            val ep = DateTimeUtil.fromMillis(s.finishedAt).toEpochDay()
+            focusSecsByEpoch[ep] = (focusSecsByEpoch[ep] ?: 0) + s.effectiveSeconds
+        }
+        focusSecsByEpoch.forEach { (ep, secs) ->
+            if (secs >= 15 * 60) activeEpochSet.add(ep)
+        }
+        checkIns.forEach { log ->
+            DateYmd.parse(log.dateIso)?.let { activeEpochSet.add(it.toEpochDay()) }
+        }
+        MotivationEngine.parseShieldDates(shieldDatesCsv).forEach { iso ->
+            DateYmd.parse(iso)?.let { activeEpochSet.add(it.toEpochDay()) }
+        }
+        val sortedActiveEpochs = LongArray(activeEpochSet.size)
+        var epIdx = 0
+        for (ep in activeEpochSet) sortedActiveEpochs[epIdx++] = ep
+        sortedActiveEpochs.sort()
 
-        val totalReflections = reflectionDates.size + archivedReflectionCount.coerceAtLeast(0)
+        val totalReflections = reflectionCount + archivedReflectionCount.coerceAtLeast(0)
         val totalWins = wins.size + archivedUnplannedWinsCount.coerceAtLeast(0)
         val xp = doneTasks.size * 15 +
             (focusMinutes / 5) * 3 +
@@ -379,7 +387,7 @@ object RetentionAndRitualEngine {
             checkIns.size * 10 +
             totalReflections * 15 +
             totalWins * 8 +
-            sortedActiveDates.size * 12
+            sortedActiveEpochs.size * 12
 
         val currentTier = GROWTH_TIERS.lastOrNull { xp >= it.minXp } ?: GROWTH_TIERS.first()
         val nextTier = GROWTH_TIERS.firstOrNull { it.level == currentTier.level + 1 }
@@ -392,27 +400,35 @@ object RetentionAndRitualEngine {
         val remaining = if (nextTier == null) 0 else (nextTier.minXp - xp).coerceAtLeast(0)
 
         // Compute best consecutive run + date when streak hit 7 / 21 days
-        var streak7Date: String? = null
-        var streak21Date: String? = null
+        var streak7Epoch: Long? = null
+        var streak21Epoch: Long? = null
         var runLen = 0
-        var prevDate: DateYmd? = null
-        sortedActiveDates.forEach { iso ->
-            val d = DateYmd.parse(iso) ?: return@forEach
-            runLen = if (prevDate != null && DateTimeUtil.daysBetween(prevDate!!, d) == 1) runLen + 1 else 1
-            if (runLen >= 7 && streak7Date == null) streak7Date = iso
-            if (runLen >= 21 && streak21Date == null) streak21Date = iso
-            prevDate = d
+        var prevEpoch = Long.MIN_VALUE
+        for (ep in sortedActiveEpochs) {
+            runLen = if (prevEpoch != Long.MIN_VALUE && ep - prevEpoch == 1L) runLen + 1 else 1
+            if (runLen >= 7 && streak7Epoch == null) streak7Epoch = ep
+            if (runLen >= 21 && streak21Epoch == null) {
+                streak21Epoch = ep
+                break
+            }
+            prevEpoch = ep
         }
+        val streak7Date = streak7Epoch?.let { DateTimeUtil.fromEpochDay(it).toIsoString() }
+        val streak21Date = streak21Epoch?.let { DateTimeUtil.fromEpochDay(it).toIsoString() }
 
-        // Date when cumulative focus reached 10h (600m) and 100h (6000m)
+        // Date when cumulative focus reached 10h (600m) and 100h (6000m) — format only on crossing
         var accSec = 0L
         var focus10hDate: String? = null
         var focus100hDate: String? = null
-        completedFocus.forEach { s ->
+        for (s in completedFocus) {
             accSec += s.effectiveSeconds
-            val iso = DateTimeUtil.fromMillis(s.finishedAt).toIsoString()
-            if (accSec >= 600 * 60 && focus10hDate == null) focus10hDate = iso
-            if (accSec >= 6000 * 60 && focus100hDate == null) focus100hDate = iso
+            if (focus10hDate == null && accSec >= 600L * 60L) {
+                focus10hDate = DateTimeUtil.fromMillis(s.finishedAt).toIsoString()
+            }
+            if (focus100hDate == null && accSec >= 6000L * 60L) {
+                focus100hDate = DateTimeUtil.fromMillis(s.finishedAt).toIsoString()
+                break
+            }
         }
 
         val firstTaskDate = doneTasks.firstOrNull()?.let { DateTimeUtil.fromMillis(it.completedAt ?: it.updatedAt).toIsoString() }
@@ -442,7 +458,7 @@ object RetentionAndRitualEngine {
             totalFocusHours = focusMinutes / 60f,
             totalCompletedTasks = doneTasks.size,
             totalHabitCheckIns = checkIns.size,
-            totalDisciplineDays = sortedActiveDates.size,
+            totalDisciplineDays = sortedActiveEpochs.size,
             milestones = milestones
         )
     }

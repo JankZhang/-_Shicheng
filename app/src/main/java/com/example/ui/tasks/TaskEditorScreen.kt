@@ -93,6 +93,7 @@ fun TaskEditorScreen(
 
     var loaded by remember(taskId) { mutableStateOf(taskId == null) }
     var existingTask by remember(taskId) { mutableStateOf<TaskEntity?>(null) }
+    var isSaving by remember { mutableStateOf(false) }
 
     var title by remember { mutableStateOf("") }
     var content by remember { mutableStateOf("") }
@@ -141,34 +142,47 @@ fun TaskEditorScreen(
     var estimatedPomodoros by remember { mutableIntStateOf(0) }
     var woopPlan by remember { mutableStateOf("") }
     var prerequisiteIds by remember(taskId) { mutableStateOf<List<Long>>(emptyList()) }
+    var initialEstimatedPomodoros by remember(taskId) { mutableIntStateOf(0) }
+    var initialWoopPlan by remember(taskId) { mutableStateOf("") }
+    var initialPrerequisiteIds by remember(taskId) { mutableStateOf<List<Long>>(emptyList()) }
     var draftExcludeFromFocusGoal by remember(taskId) { mutableStateOf(false) }
 
     LaunchedEffect(taskId) {
         if (taskId != null) {
             val t = vm.repo.getTaskById(taskId)
+            if (t == null) {
+                vm.showMessage("该任务已不存在")
+                onBack()
+                return@LaunchedEffect
+            }
             val rems = vm.repo.db.taskDao().getRemindersForTaskOnce(taskId)
             val estMap = com.example.core.MotivationAdvancedEngine.parseTaskEstimatedPomodoros(prefs.taskEstimatedPomodorosJson)
-            estimatedPomodoros = estMap[taskId] ?: 0
+            val loadedEst = estMap[taskId] ?: 0
+            estimatedPomodoros = loadedEst
+            initialEstimatedPomodoros = loadedEst
             val woopMap = com.example.core.DisciplinePlusEngine.parseTaskWoopPlans(prefs.taskWoopPlansJson)
-            woopPlan = woopMap[taskId].orEmpty()
-            val prereqMap = com.example.core.TaskDependencyEngine.parsePrerequisites(prefs.taskPrerequisitesJson)
-            prerequisiteIds = prereqMap[taskId].orEmpty()
-            if (t != null) {
-                existingTask = t
-                title = t.title
-                content = t.content
-                isNote = t.isNote
-                listId = t.listId
-                sectionId = t.sectionId
-                dueAt = t.dueAt
-                isAllDay = t.isAllDay
-                quadrant = t.effectiveQuadrant()
-                priority = TaskQuadrant.toPriority(quadrant)
-                progress = t.progress
-                recurrenceRule = t.recurrenceRule
-                selectedTags = ShichengRepository.parseTagNames(t.tagsCsv).toSet()
-                draftReminders = rems
-            }
+            val loadedWoop = woopMap[taskId].orEmpty()
+            woopPlan = loadedWoop
+            initialWoopPlan = loadedWoop
+            val prereqMapLoaded = com.example.core.TaskDependencyEngine.parsePrerequisites(prefs.taskPrerequisitesJson)
+            val loadedPrereqs = prereqMapLoaded[taskId].orEmpty()
+            prerequisiteIds = loadedPrereqs
+            initialPrerequisiteIds = loadedPrereqs
+
+            existingTask = t
+            title = t.title
+            content = t.content
+            isNote = t.isNote
+            listId = t.listId
+            sectionId = t.sectionId
+            dueAt = t.dueAt
+            isAllDay = t.isAllDay
+            quadrant = t.effectiveQuadrant()
+            priority = TaskQuadrant.toPriority(quadrant)
+            progress = t.progress
+            recurrenceRule = t.recurrenceRule
+            selectedTags = ShichengRepository.parseTagNames(t.tagsCsv).toSet()
+            draftReminders = rems
             loaded = true
         }
     }
@@ -278,6 +292,7 @@ fun TaskEditorScreen(
     }
 
     fun saveAndExit() {
+        if (isSaving) return
         val finalTitle = title.trim()
         val finalDue = dueAt
         val finalAllDay = isAllDay
@@ -287,43 +302,57 @@ fun TaskEditorScreen(
             vm.showMessage("请输入标题")
             return
         }
+        isSaving = true
         scope.launch {
-            val base = existingTask ?: TaskEntity(title = finalTitle)
-            val updated = base.copy(
-                title = finalTitle,
-                content = content,
-                isNote = isNote,
-                listId = listId,
-                sectionId = sectionId,
-                dueAt = finalDue,
-                isAllDay = finalAllDay,
-                priority = TaskQuadrant.toPriority(quadrant),
-                progress = progress,
-                quadrant = quadrant,
-                recurrenceRule = finalRule,
-                tagsCsv = selectedTags.joinToString(",")
-            )
-            val savedId = vm.repo.saveTask(updated, draftReminders)
-            if (!isNote) {
-                vm.prefs.setTaskEstimatedPomodoros(savedId, estimatedPomodoros)
-                vm.prefs.setTaskWoopPlan(savedId, woopPlan)
-                vm.prefs.setTaskPrerequisites(savedId, prerequisiteIds, allSubtasksById)
-                if (taskId == null) {
-                    if (draftExcludeFromFocusGoal) {
-                        vm.prefs.toggleTaskExcludedFromFocusGoal(savedId, true)
+            try {
+                val base = existingTask ?: TaskEntity(title = finalTitle)
+                val updated = base.copy(
+                    title = finalTitle,
+                    content = content,
+                    isNote = isNote,
+                    listId = listId,
+                    sectionId = sectionId,
+                    dueAt = finalDue,
+                    isAllDay = finalAllDay,
+                    priority = TaskQuadrant.toPriority(quadrant),
+                    progress = progress,
+                    quadrant = quadrant,
+                    recurrenceRule = finalRule,
+                    tagsCsv = selectedTags.joinToString(",")
+                )
+                val savedId = vm.repo.saveTask(updated, draftReminders)
+                if (!isNote) {
+                    val shouldWriteEst = if (taskId == null) estimatedPomodoros > 0 else estimatedPomodoros != initialEstimatedPomodoros
+                    if (shouldWriteEst) {
+                        vm.prefs.setTaskEstimatedPomodoros(savedId, estimatedPomodoros)
                     }
-                    val pendingSubs = buildList {
-                        addAll(draftSubtaskTitles)
-                        val pendingText = newSubtaskTitle.trim()
-                        if (pendingText.isNotEmpty()) add(pendingText)
+                    val shouldWriteWoop = if (taskId == null) woopPlan.isNotBlank() else woopPlan.trim() != initialWoopPlan.trim()
+                    if (shouldWriteWoop) {
+                        vm.prefs.setTaskWoopPlan(savedId, woopPlan)
                     }
-                    if (pendingSubs.isNotEmpty()) {
-                        vm.repo.addSubtasksBatch(savedId, pendingSubs)
+                    val shouldWritePrereqs = if (taskId == null) prerequisiteIds.isNotEmpty() else prerequisiteIds != initialPrerequisiteIds
+                    if (shouldWritePrereqs) {
+                        vm.prefs.setTaskPrerequisites(savedId, prerequisiteIds, allSubtasksById)
+                    }
+                    if (taskId == null) {
+                        if (draftExcludeFromFocusGoal) {
+                            vm.prefs.toggleTaskExcludedFromFocusGoal(savedId, true)
+                        }
+                        val pendingSubs = buildList {
+                            addAll(draftSubtaskTitles)
+                            val pendingText = newSubtaskTitle.trim()
+                            if (pendingText.isNotEmpty()) add(pendingText)
+                        }
+                        if (pendingSubs.isNotEmpty()) {
+                            vm.repo.addSubtasksBatch(savedId, pendingSubs)
+                        }
                     }
                 }
+                vm.showMessage(if (taskId == null) "已创建" else "已保存")
+                onBack()
+            } finally {
+                isSaving = false
             }
-            vm.showMessage(if (taskId == null) "已创建" else "已保存")
-            onBack()
         }
     }
 
@@ -359,9 +388,10 @@ fun TaskEditorScreen(
                         }
                     }
                     Button(
+                        enabled = loaded && !isSaving,
                         onClick = { saveAndExit() },
                         modifier = Modifier.testTag("task_save_button")
-                    ) { Text("保存") }
+                    ) { Text(if (isSaving) "保存中…" else "保存") }
                     if (taskId != null && existingTask != null) {
                         Box {
                             IconButton(onClick = { showMoreMenu = true }, modifier = Modifier.testTag("task_editor_more")) {

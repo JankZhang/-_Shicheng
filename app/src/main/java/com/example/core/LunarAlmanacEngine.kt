@@ -121,10 +121,23 @@ object LunarAlmanacEngine {
         "熬夜", "口舌", "急躁", "借贷", "探病", "词讼", "争执", "远行", "破财", "虚耗"
     )
 
-    private val cache = ConcurrentHashMap<DateYmd, LunarAlmanac>()
+    private const val MAX_ALMANAC_CACHE_SIZE = 256
+    private val cacheLock = Any()
+    private val cache = object : LinkedHashMap<DateYmd, LunarAlmanac>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<DateYmd, LunarAlmanac>?): Boolean =
+            size > MAX_ALMANAC_CACHE_SIZE
+    }
+    private val jieTermsYearCache = ConcurrentHashMap<Int, List<Pair<DateYmd, Int>>>()
 
     fun of(date: DateYmd, decoration: DayCalendarDecoration? = null): LunarAlmanac {
-        return cache.getOrPut(date) { compute(date, decoration ?: LunarCalendar.decorate(date)) }
+        synchronized(cacheLock) {
+            cache[date]?.let { return it }
+        }
+        val computed = compute(date, decoration ?: LunarCalendar.decorate(date))
+        synchronized(cacheLock) {
+            cache.putIfAbsent(date, computed)?.let { return it }
+        }
+        return computed
     }
 
     private fun compute(date: DateYmd, deco: DayCalendarDecoration): LunarAlmanac {
@@ -239,10 +252,11 @@ object LunarAlmanacEngine {
     }
 
     private fun resolveSolarTermMonth(date: DateYmd): Pair<Int, Int> {
-        val terms = LunarCalendar.solarTermsForYear(date.year)
-        val jieList = terms.entries
-            .mapNotNull { (d, name) -> JIE_TO_BRANCH[name]?.let { branch -> d to branch } }
-            .sortedBy { it.first }
+        val jieList = jieTermsYearCache.getOrPut(date.year) {
+            LunarCalendar.solarTermsForYear(date.year).entries
+                .mapNotNull { (d, name) -> JIE_TO_BRANCH[name]?.let { branch -> d to branch } }
+                .sortedBy { it.first }
+        }
 
         // Find the latest Jie term <= date
         val activeJie = jieList.lastOrNull { it.first <= date }

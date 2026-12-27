@@ -58,13 +58,16 @@ class ReminderScheduler(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val rebuildMutex = Mutex()
     private val scheduledSignatures = ConcurrentHashMap<Int, AlarmSignature>()
+    private val rescheduleLock = Any()
     private var rescheduleJob: kotlinx.coroutines.Job? = null
 
     fun scheduleDebouncedRebuild() {
-        rescheduleJob?.cancel()
-        rescheduleJob = scope.launch {
-            delay(400)
-            rebuildAllAlarms(logIfRebuilt = false)
+        synchronized(rescheduleLock) {
+            rescheduleJob?.cancel()
+            rescheduleJob = scope.launch {
+                delay(400)
+                rebuildAllAlarms(logIfRebuilt = false)
+            }
         }
     }
 
@@ -111,6 +114,10 @@ class ReminderScheduler(
                 pi.cancel()
             }
             nm?.cancel(rec.notificationId)
+            scheduledSignatures.remove(rec.requestCode)
+        }
+        scheduledSignatures.entries.removeIf {
+            it.value.sourceType == sourceType && it.value.sourceId == sourceId
         }
         // Also cancel deterministic notification id just in case
         nm?.cancel(stableNotificationId(sourceType, sourceId))
@@ -423,32 +430,101 @@ class ReminderScheduler(
         val courses = db.utilityDao().getAllCoursesOnce().filter { !it.isTrashed && it.reminderMinutes >= 0 }
         if (courses.isNotEmpty()) {
             val periodMap = CourseScheduleEngine.resolvePeriodMap(db.utilityDao().getPeriodTimesOnce())
-            for (dOff in 0..14) {
-                val d = today.plusDays(dOff)
-                val (_, dayCourses) = CourseScheduleEngine.coursesForDate(courses, pref.semesterStartDateIso, d)
-                dayCourses.forEach { c ->
-                    val startSlot = periodMap[c.startPeriod] ?: return@forEach
-                    val endSlot = periodMap[c.endPeriod] ?: startSlot
-                    val hm = TimeHm.parse(startSlot.startHm) ?: return@forEach
-                    val trig = d.toMillisAt(hm.hour, hm.minute) - c.reminderMinutes * 60_000L
-                    if (trig in minTrigger..windowEnd) {
-                        val loc = if (c.location.isNotBlank()) " · ${c.location}" else ""
-                        val periodLabel = if (c.startPeriod == c.endPeriod) {
-                            "第${c.startPeriod}节"
-                        } else {
-                            "第${c.startPeriod}-${c.endPeriod}节"
+            val periodStartHmByPeriod = HashMap<Int, TimeHm>(periodMap.size * 2)
+            periodMap.forEach { (p, slot) ->
+                TimeHm.parse(slot.startHm)?.let { periodStartHmByPeriod[p] = it }
+            }
+            val semesterMondayEpoch = DateYmd.parse(pref.semesterStartDateIso)
+                ?.let { DateTimeUtil.startOfWeek(it, 1).toEpochDay() }
+
+            data class PreparedCourseAlarm(
+                val course: CourseEntity,
+                val weekMask: Int,
+                val startHm: TimeHm,
+                val startSlot: PeriodSlot,
+                val endSlot: PeriodSlot,
+                val title: String,
+                val body: String
+            )
+
+            val preparedByDow = HashMap<Int, MutableList<PreparedCourseAlarm>>(8)
+            courses.forEach { c ->
+                val startSlot = periodMap[c.startPeriod] ?: return@forEach
+                val startHm = periodStartHmByPeriod[c.startPeriod] ?: return@forEach
+                val endSlot = periodMap[c.endPeriod] ?: startSlot
+                val customWeeks = CourseScheduleEngine.parseCustomWeeks(c.customWeeksCsv)
+                var weekMask = 0
+                if (customWeeks.isNotEmpty()) {
+                    customWeeks.forEach { w ->
+                        if (w in 1..CourseScheduleEngine.MAX_WEEKS) {
+                            weekMask = weekMask or (1 shl w)
                         }
-                        candidates.add(
-                            Candidate(
-                                sourceType = "course",
-                                sourceId = c.id,
-                                triggerAt = trig,
-                                channelId = NotificationChannels.COURSE,
-                                title = c.name.ifBlank { "课程提醒" },
-                                body = "$periodLabel ${startSlot.startHm}-${endSlot.endHm}$loc",
-                                route = DeepLinkRouter.ROUTE_COURSES
+                    }
+                } else {
+                    val s = c.startWeek.coerceIn(1, CourseScheduleEngine.MAX_WEEKS)
+                    val e = c.endWeek.coerceIn(s, CourseScheduleEngine.MAX_WEEKS)
+                    for (w in s..e) {
+                        val active = when (c.weekType) {
+                            1 -> w % 2 == 1
+                            2 -> w % 2 == 0
+                            else -> true
+                        }
+                        if (active) weekMask = weekMask or (1 shl w)
+                    }
+                }
+                if (weekMask == 0) return@forEach
+                val loc = if (c.location.isNotBlank()) " · ${c.location}" else ""
+                val periodLabel = if (c.startPeriod == c.endPeriod) {
+                    "第${c.startPeriod}节"
+                } else {
+                    "第${c.startPeriod}-${c.endPeriod}节"
+                }
+                preparedByDow.getOrPut(c.dayOfWeek) { mutableListOf() }.add(
+                    PreparedCourseAlarm(
+                        course = c,
+                        weekMask = weekMask,
+                        startHm = startHm,
+                        startSlot = startSlot,
+                        endSlot = endSlot,
+                        title = c.name.ifBlank { "课程提醒" },
+                        body = "$periodLabel ${startSlot.startHm}-${endSlot.endHm}$loc"
+                    )
+                )
+            }
+            preparedByDow.values.forEach { list -> list.sortBy { it.course.startPeriod } }
+
+            if (preparedByDow.isNotEmpty()) {
+                val todayEpoch = today.toEpochDay()
+                for (dOff in 0..14) {
+                    val curEpoch = todayEpoch + dOff
+                    val currentWeek = if (semesterMondayEpoch == null) {
+                        1
+                    } else {
+                        val diffDays = curEpoch - semesterMondayEpoch
+                        if (diffDays < 0L) continue
+                        ((diffDays / 7L).toInt() + 1).coerceAtLeast(1)
+                    }
+                    if (currentWeek !in 1..CourseScheduleEngine.MAX_WEEKS) continue
+                    val dow = (((curEpoch + 3L) % 7L + 7L) % 7L).toInt() + 1
+                    val dayPrepared = preparedByDow[dow] ?: continue
+                    val d = today.plusDays(dOff)
+                    val weekBit = 1 shl currentWeek
+                    dayPrepared.forEach { p ->
+                        if ((p.weekMask and weekBit) == 0) return@forEach
+                        val trig = d.toMillisAt(p.startHm.hour, p.startHm.minute) - p.course.reminderMinutes * 60_000L
+                        if (trig in minTrigger..windowEnd) {
+                            candidates.add(
+                                Candidate(
+                                    sourceType = "course",
+                                    sourceId = p.course.id,
+                                    triggerAt = trig,
+                                    channelId = NotificationChannels.COURSE,
+                                    title = p.title,
+                                    body = p.body,
+                                    route = DeepLinkRouter.ROUTE_COURSES
+                                )
                             )
-                        )
+                        }
                     }
                 }
             }
@@ -792,33 +868,34 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                when (intent.action) {
-                    ACTION_SNOOZE -> {
-                        val sourceType = intent.getStringExtra(EXTRA_SOURCE_TYPE) ?: return@launch
-                        val sourceId = intent.getLongExtra(EXTRA_SOURCE_ID, -1L)
-                        val channelId = intent.getStringExtra(EXTRA_CHANNEL_ID) ?: NotificationChannels.TASK
-                        val title = intent.getStringExtra(EXTRA_TITLE) ?: "提醒"
-                        val body = intent.getStringExtra(EXTRA_BODY) ?: ""
-                        val route = intent.getStringExtra(EXTRA_ROUTE) ?: DeepLinkRouter.ROUTE_TASKS
-                        // Cancel any pending persistent retry alarm first so snooze never causes duplicate rings
-                        app.container.reminderScheduler.cancelRetryAlarmsForSource(
-                            sourceType = sourceType,
-                            sourceId = sourceId,
-                            cancelNotification = true
-                        )
-                        app.container.reminderScheduler.scheduleSnoozeOrRetrySuspend(
-                            sourceType, sourceId, channelId, title, body, route, retryCount = 1
-                        )
-                    }
-                    ACTION_DISMISS -> {
-                        val sourceType = intent.getStringExtra(EXTRA_SOURCE_TYPE) ?: return@launch
-                        val sourceId = intent.getLongExtra(EXTRA_SOURCE_ID, -1L)
-                        app.container.reminderScheduler.cancelRetryAlarmsForSource(
-                            sourceType = sourceType,
-                            sourceId = sourceId,
-                            cancelNotification = true
-                        )
-                    }
+                kotlinx.coroutines.withTimeoutOrNull(8_500L) {
+                    when (intent.action) {
+                        ACTION_SNOOZE -> {
+                            val sourceType = intent.getStringExtra(EXTRA_SOURCE_TYPE) ?: return@withTimeoutOrNull
+                            val sourceId = intent.getLongExtra(EXTRA_SOURCE_ID, -1L)
+                            val channelId = intent.getStringExtra(EXTRA_CHANNEL_ID) ?: NotificationChannels.TASK
+                            val title = intent.getStringExtra(EXTRA_TITLE) ?: "提醒"
+                            val body = intent.getStringExtra(EXTRA_BODY) ?: ""
+                            val route = intent.getStringExtra(EXTRA_ROUTE) ?: DeepLinkRouter.ROUTE_TASKS
+                            // Cancel any pending persistent retry alarm first so snooze never causes duplicate rings
+                            app.container.reminderScheduler.cancelRetryAlarmsForSource(
+                                sourceType = sourceType,
+                                sourceId = sourceId,
+                                cancelNotification = true
+                            )
+                            app.container.reminderScheduler.scheduleSnoozeOrRetrySuspend(
+                                sourceType, sourceId, channelId, title, body, route, retryCount = 1
+                            )
+                        }
+                        ACTION_DISMISS -> {
+                            val sourceType = intent.getStringExtra(EXTRA_SOURCE_TYPE) ?: return@withTimeoutOrNull
+                            val sourceId = intent.getLongExtra(EXTRA_SOURCE_ID, -1L)
+                            app.container.reminderScheduler.cancelRetryAlarmsForSource(
+                                sourceType = sourceType,
+                                sourceId = sourceId,
+                                cancelNotification = true
+                            )
+                        }
                     ACTION_TASK_COMPLETE -> {
                         val taskId = intent.getLongExtra(EXTRA_SOURCE_ID, -1L)
                         if (taskId > 0L) {
@@ -899,6 +976,7 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
                         }
                     }
                     ACTION_FIRE -> handleFire(context, app, intent)
+                    }
                 }
             } finally {
                 pendingResult.finish()
@@ -961,13 +1039,21 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
                 }
 
             val allHabits = db.habitDao().getAllHabitsOnce().filter { !it.isArchived && !it.isTrashed }
-            val logsByHabit = db.habitDao().getAllLogsOnce().groupBy { it.habitId }
+            val todayIso = today.toIsoString()
+            val todayLogByHabit = db.habitDao().getAllLogsOnce()
+                .asSequence()
+                .filter { it.dateIso == todayIso }
+                .associateBy { it.habitId }
             val freezesByHabit = db.habitDao().getAllFreezesOnce().groupBy { it.habitId }
             val pendingHabitsToday = allHabits.count { h ->
-                val scheduledToday = HabitStatsEngine.isScheduledDay(h, today)
-                if (!scheduledToday) false else {
-                    val st = HabitStatsEngine.computeStats(h, logsByHabit[h.id].orEmpty(), freezesByHabit[h.id].orEmpty(), today)
-                    !st.isTodayChecked && !st.isTodaySkipped && !st.isTodayFrozen
+                if (!HabitStatsEngine.isScheduledDay(h, today)) {
+                    false
+                } else {
+                    val todayLog = todayLogByHabit[h.id]
+                    val isChecked = HabitStatsEngine.isLogCompleted(h, todayLog)
+                    val isSkipped = todayLog?.isSkipped == true
+                    val isFrozen = HabitStatsEngine.isFrozenOn(freezesByHabit[h.id].orEmpty(), today) != null
+                    !isChecked && !isSkipped && !isFrozen
                 }
             }
 
@@ -1124,7 +1210,6 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
             nm?.notify(notifId, builder.build())
             if (sourceType != "digest" && pref.silentModeForceVibrate) {
                 com.example.ui.habits.HabitHaptics.triggerHabitReminder(context.applicationContext)
-                kotlinx.coroutines.delay(500L)
             }
         }
 
@@ -1135,7 +1220,7 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
             )
         }
 
-        // Roll forward next reminders (excluding the exact trigger that just fired)
+        // Roll forward next reminders (excluding the exact trigger that just fired) BEFORE any non-critical haptic tail wait
         app.container.reminderScheduler.rebuildAllAlarms(
             logIfRebuilt = false,
             justFiredSourceType = if (retryCount == 0) sourceType else null,
@@ -1171,11 +1256,13 @@ class BootAndTimeReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                app.container.reminderScheduler.rebuildAllAlarms(logIfRebuilt = false)
-                RitualReminderScheduler.syncAll(app, app.container.prefs.getSnapshot())
-                com.example.widgets.WidgetMidnightScheduler.scheduleNextMidnightRefresh(app)
-                com.example.widgets.WidgetMidnightScheduler.scheduleNextCourseBoundaryRefresh(app)
-                app.container.widgetUpdateBus.requestRefresh(immediate = true)
+                kotlinx.coroutines.withTimeoutOrNull(8_500L) {
+                    app.container.reminderScheduler.rebuildAllAlarms(logIfRebuilt = false)
+                    RitualReminderScheduler.syncAll(app, app.container.prefs.getSnapshot())
+                    com.example.widgets.WidgetMidnightScheduler.scheduleNextMidnightRefresh(app)
+                    com.example.widgets.WidgetMidnightScheduler.scheduleNextCourseBoundaryRefresh(app)
+                    app.container.widgetUpdateBus.requestRefresh(immediate = true)
+                }
             } finally {
                 pendingResult.finish()
             }

@@ -21,6 +21,20 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.5.3",
+            versionCode = 207,
+            releaseTime = "2026-12-27 01:30",
+            headline = "第八轮全链路逻辑优化：核心引擎零分配与缓存、专注低耗原生计时通知、主线程 I/O 全面异步化及列表/搜索精准减负",
+            items = listOf(
+                ChangelogItem("优化", "DateYmd/TimeHm 解析改为纯字符零分配解析并复用单次 Calendar 格式化；重复日程引擎支持 maxResults 提前终止与 O(1) 第 N 周几定位；农历与老黄历引入 LRU 缓存、节气年度缓存及前缀和 O(1) 换算"),
+                ChangelogItem("优化", "统计与成就页在后台共享单次 DailyActivityIndex，消除周期切换重复构建与全量历史扫描；习惯、任务排期、前置依赖、成长体系与复盘引擎改用 epochDay 整数数组、单遍窗口过滤与静态排序比较器"),
+                ChangelogItem("优化", "专注前台通知改用系统原生 Chronometer 计时并缓存 PendingIntent/通道状态，彻底消除每秒通知 IPC 刷新；白噪音合成器改用 2D 旋转振荡器与 Padé 快速双曲正切进一步降低音频线程耗电；分享卡片与屏蔽罩缓存楷体字体并自动回收清理旧图"),
+                ChangelogItem("优化", "闹钟调度取消时同步清理签名缓存并预解析课程周次位掩码；每日日报与晚间仪式按开关门控查库，跳过习惯全史重算；习惯通知操作改用无碰撞分区请求码并预解析冻结区间；快捷磁贴缓存图标并按状态差分刷新"),
+                ChangelogItem("优化", "本地备份列表、崩溃报告读写、权限快照查询及语音附件录制/播放全部移出主线程至 Dispatchers.IO，增加防重入守卫与离页未保存孤立录音自动清理"),
+                ChangelogItem("优化", "日历搜索先用非日期关键词预筛跳过无效重复展开并缓存高亮与时间文本；全局搜索改为仅在提交/点选历史或结果时记录搜索历史，避免输入中间态污染；首页、习惯、课表、看板、倒计时与专注近 7 日图表均改为按可见性门控、预分组与单遍桶统计")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.5.2",
             versionCode = 206,
             releaseTime = "2026-12-26 23:50",

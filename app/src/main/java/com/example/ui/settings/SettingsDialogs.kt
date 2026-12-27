@@ -43,7 +43,9 @@ import com.example.ui.ShichengViewModel
 import com.example.ui.components.ConfirmDialog
 import com.example.ui.theme.LocalShichengAtmosphere
 import com.example.ui.theme.TonalPillChip
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.ceil
 
 /**
@@ -54,14 +56,29 @@ fun LocalBackupRestoreDialog(
     vm: ShichengViewModel,
     onDismiss: () -> Unit
 ) {
-    val backups = remember { vm.backupManager.listRestorableBackups() }
+    var backups by remember { mutableStateOf<List<LocalBackupFileInfo>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(true) }
     var confirmTarget by remember { mutableStateOf<LocalBackupFileInfo?>(null) }
+
+    LaunchedEffect(Unit) {
+        backups = withContext(Dispatchers.IO) { vm.backupManager.listRestorableBackups() }
+        isLoading = false
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("本地备份与快照恢复") },
         text = {
-            if (backups.isEmpty()) {
+            if (isLoading) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Text("正在扫描本地备份…", style = MaterialTheme.typography.bodyMedium)
+                }
+            } else if (backups.isEmpty()) {
                 Text("暂无本地自动备份或快照")
             } else {
                 LazyColumn(
@@ -120,15 +137,31 @@ fun CrashReportsDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    var reports by remember { mutableStateOf(CrashLogger.listReports(context)) }
+    val scope = rememberCoroutineScope()
+    var reports by remember { mutableStateOf<List<CrashReportSummary>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(true) }
     var viewingReport by remember { mutableStateOf<CrashReportSummary?>(null) }
     var showClearConfirm by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        reports = withContext(Dispatchers.IO) { CrashLogger.listReports(context) }
+        isLoading = false
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("崩溃报告（${reports.size}）") },
         text = {
-            if (reports.isEmpty()) {
+            if (isLoading) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Text("正在加载崩溃记录…", style = MaterialTheme.typography.bodyMedium)
+                }
+            } else if (reports.isEmpty()) {
                 Text("暂无崩溃记录，运行平稳。")
             } else {
                 LazyColumn(
@@ -154,8 +187,12 @@ fun CrashReportsDialog(
                                     }.onFailure { vm.showMessage("分享失败") }
                                 }) { Icon(Icons.Default.Share, contentDescription = "分享报告", modifier = Modifier.size(18.dp)) }
                                 IconButton(onClick = {
-                                    CrashLogger.deleteReport(rep.file)
-                                    reports = CrashLogger.listReports(context)
+                                    scope.launch {
+                                        reports = withContext(Dispatchers.IO) {
+                                            CrashLogger.deleteReport(rep.file)
+                                            CrashLogger.listReports(context)
+                                        }
+                                    }
                                 }) { Icon(Icons.Default.DeleteOutline, contentDescription = "删除报告", modifier = Modifier.size(18.dp)) }
                             }
                         }
@@ -172,16 +209,31 @@ fun CrashReportsDialog(
     )
 
     viewingReport?.let { rep ->
-        val content = remember(rep) { CrashLogger.readReport(rep.file) }
+        var content by remember(rep) { mutableStateOf<String?>(null) }
+        LaunchedEffect(rep) {
+            content = withContext(Dispatchers.IO) { CrashLogger.readReport(rep.file) }
+        }
         AlertDialog(
             onDismissRequest = { viewingReport = null },
             title = { Text(rep.displayName) },
             text = {
-                Text(
-                    content,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())
-                )
+                val loaded = content
+                if (loaded == null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text("正在读取崩溃日志…", style = MaterialTheme.typography.bodySmall)
+                    }
+                } else {
+                    Text(
+                        loaded,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())
+                    )
+                }
             },
             confirmButton = { TextButton(onClick = { viewingReport = null }) { Text("关闭") } }
         )
@@ -196,9 +248,11 @@ fun CrashReportsDialog(
             onDismiss = { showClearConfirm = false },
             onConfirm = {
                 showClearConfirm = false
-                CrashLogger.clearAll(context)
-                reports = emptyList()
-                vm.showMessage("已清空崩溃报告")
+                scope.launch {
+                    withContext(Dispatchers.IO) { CrashLogger.clearAll(context) }
+                    reports = emptyList()
+                    vm.showMessage("已清空崩溃报告")
+                }
             }
         )
     }

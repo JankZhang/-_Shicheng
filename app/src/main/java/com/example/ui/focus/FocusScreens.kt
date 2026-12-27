@@ -305,11 +305,20 @@ fun FocusScreen(
     }
     val todayMinutes = todayGoalBreakdown.goalMinutes
     val last7DaysData = remember(sessions, today) {
-        (6 downTo 0).map { off ->
-            val d = today.plusDays(-off)
-            val s = d.toStartOfDayMillis(); val e = d.toEndOfDayMillis()
-            val mins = sessions.filter { it.completed && it.finishedAt in s..e }.sumOf { it.effectiveSeconds } / 60
-            d.toMmDd() to mins
+        val startDate = today.plusDays(-6)
+        val startEpoch = startDate.toEpochDay()
+        val startMs = startDate.toStartOfDayMillis()
+        val endMs = today.toEndOfDayMillis()
+        val secBuckets = IntArray(7)
+        sessions.forEach { s ->
+            if (!s.completed || s.finishedAt !in startMs..endMs) return@forEach
+            val idx = (DateTimeUtil.fromMillis(s.finishedAt).toEpochDay() - startEpoch).toInt()
+            if (idx in 0..6) {
+                secBuckets[idx] += s.effectiveSeconds
+            }
+        }
+        List(7) { idx ->
+            startDate.plusDays(idx).toMmDd() to (secBuckets[idx] / 60)
         }
     }
     val todayMitIdSet = remember(prefs.dailyMitDateIso, prefs.dailyMitTaskIds, today) {

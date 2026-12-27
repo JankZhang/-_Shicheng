@@ -39,11 +39,13 @@ import coil.compose.AsyncImage
 import com.example.data.local.AttachmentType
 import com.example.data.local.TaskAttachmentEntity
 import com.example.ui.ShichengViewModel
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Play-Policy compliant Attachment Manager (F-12):
@@ -63,17 +65,35 @@ fun TaskAttachmentsSection(
 
     var previewImageAttachment by remember { mutableStateOf<TaskAttachmentEntity?>(null) }
     var isRecording by remember { mutableStateOf(false) }
+    var isAudioBusy by remember { mutableStateOf(false) }
     var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var recordingFile by remember { mutableStateOf<File?>(null) }
     var playingAttachmentId by remember { mutableStateOf<Long?>(null) }
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
+    val disposedFlag = remember { AtomicBoolean(false) }
 
     DisposableEffect(Unit) {
         onDispose {
-            runCatching { recorder?.stop() }
-            runCatching { recorder?.release() }
-            runCatching { player?.stop() }
-            runCatching { player?.release() }
+            disposedFlag.set(true)
+            val mr = recorder
+            val orphan = recordingFile
+            val mp = player
+            recorder = null
+            recordingFile = null
+            isRecording = false
+            player = null
+            playingAttachmentId = null
+            if (mr != null || orphan != null || mp != null) {
+                CoroutineScope(Dispatchers.IO).launch {
+                    runCatching { mr?.stop() }
+                    runCatching { mr?.release() }
+                    if (orphan != null) {
+                        runCatching { orphan.delete() }
+                    }
+                    runCatching { mp?.stop() }
+                    runCatching { mp?.release() }
+                }
+            }
         }
     }
 
@@ -116,69 +136,108 @@ fun TaskAttachmentsSection(
     }
 
     fun stopAudioPlayback() {
-        runCatching { player?.stop() }
-        runCatching { player?.release() }
+        val current = player
         player = null
         playingAttachmentId = null
+        if (current != null) {
+            CoroutineScope(Dispatchers.IO).launch {
+                runCatching { current.stop() }
+                runCatching { current.release() }
+            }
+        }
     }
 
     fun startRecording() {
-        val dir = File(context.filesDir, "attachments").apply { mkdirs() }
-        val outFile = File(dir, "audio_${System.currentTimeMillis()}.m4a")
-        var mr: MediaRecorder? = null
-        try {
-            stopAudioPlayback()
-            mr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(context) else @Suppress("DEPRECATION") MediaRecorder()
-            mr.setAudioSource(MediaRecorder.AudioSource.MIC)
-            mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-            mr.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-            mr.setOutputFile(outFile.absolutePath)
-            mr.prepare()
-            mr.start()
-            recorder = mr
-            recordingFile = outFile
-            isRecording = true
-        } catch (t: Throwable) {
-            runCatching { mr?.release() }
-            recorder = null
-            recordingFile = null
-            isRecording = false
-            vm.showMessage("录音启动失败：${t.message}")
-            runCatching { outFile.delete() }
+        if (isAudioBusy || isRecording) return
+        isAudioBusy = true
+        stopAudioPlayback()
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val dir = File(context.filesDir, "attachments").apply { mkdirs() }
+                val outFile = File(dir, "audio_${System.currentTimeMillis()}.m4a")
+                var mr: MediaRecorder? = null
+                try {
+                    mr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(context) else @Suppress("DEPRECATION") MediaRecorder()
+                    mr.setAudioSource(MediaRecorder.AudioSource.MIC)
+                    mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                    mr.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                    mr.setOutputFile(outFile.absolutePath)
+                    mr.prepare()
+                    mr.start()
+                    Result.success(mr to outFile)
+                } catch (t: Throwable) {
+                    runCatching { mr?.release() }
+                    runCatching { outFile.delete() }
+                    Result.failure(t)
+                }
+            }
+            result.onSuccess { (mr, outFile) ->
+                if (disposedFlag.get()) {
+                    CoroutineScope(Dispatchers.IO).launch {
+                        runCatching { mr.stop() }
+                        runCatching { mr.release() }
+                        runCatching { outFile.delete() }
+                    }
+                } else {
+                    recorder = mr
+                    recordingFile = outFile
+                    isRecording = true
+                }
+            }.onFailure { t ->
+                recorder = null
+                recordingFile = null
+                isRecording = false
+                vm.showMessage("录音启动失败：${t.message}")
+            }
+            isAudioBusy = false
         }
     }
 
     fun stopRecordingAndSave() {
+        if (isAudioBusy) return
         val mr = recorder
         val file = recordingFile
         recorder = null
         recordingFile = null
         isRecording = false
-        var stoppedCleanly = false
-        try {
-            mr?.stop()
-            stoppedCleanly = true
-        } catch (t: Throwable) {
-            vm.showMessage("录音过短或保存失败")
-            runCatching { file?.delete() }
-        } finally {
-            runCatching { mr?.release() }
-        }
-        if (stoppedCleanly && file != null && file.exists() && file.length() > 0L) {
-            scope.launch {
-                vm.repo.addAttachment(
-                    TaskAttachmentEntity(
-                        taskId = taskId,
-                        type = AttachmentType.AUDIO,
-                        displayName = "语音_${file.nameWithoutExtension.takeLast(6)}.m4a",
-                        filePath = file.absolutePath,
-                        sizeBytes = file.length()
+        if (mr == null && file == null) return
+        isAudioBusy = true
+        scope.launch {
+            try {
+                val savedBytes = withContext(Dispatchers.IO) {
+                    var stoppedCleanly = false
+                    try {
+                        mr?.stop()
+                        stoppedCleanly = true
+                    } catch (_: Throwable) {
+                        runCatching { file?.delete() }
+                    } finally {
+                        runCatching { mr?.release() }
+                    }
+                    if (stoppedCleanly && file != null && file.exists() && file.length() > 0L) {
+                        file.length()
+                    } else {
+                        if (stoppedCleanly) runCatching { file?.delete() }
+                        if (!stoppedCleanly) -1L else 0L
+                    }
+                }
+                if (savedBytes > 0L && file != null) {
+                    vm.repo.addAttachment(
+                        TaskAttachmentEntity(
+                            taskId = taskId,
+                            type = AttachmentType.AUDIO,
+                            displayName = "语音_${file.nameWithoutExtension.takeLast(6)}.m4a",
+                            filePath = file.absolutePath,
+                            sizeBytes = savedBytes
+                        )
                     )
-                )
-                vm.showMessage("已保存语音附件")
+                    vm.showMessage("已保存语音附件")
+                } else if (savedBytes < 0L) {
+                    vm.showMessage("录音过短或保存失败")
+                }
+            } finally {
+                isAudioBusy = false
             }
-        } else if (stoppedCleanly) {
-            runCatching { file?.delete() }
         }
     }
 
@@ -252,42 +311,72 @@ fun TaskAttachmentsSection(
                                     AttachmentType.AUDIO -> {
                                         if (playingAttachmentId == att.id) {
                                             stopAudioPlayback()
-                                        } else {
+                                        } else if (!isAudioBusy && !isRecording) {
+                                            isAudioBusy = true
                                             stopAudioPlayback()
-                                            val audioFile = File(att.filePath)
-                                            if (!audioFile.exists() || audioFile.length() <= 0L) {
-                                                vm.showMessage("语音文件不存在或已损坏")
-                                            } else {
-                                                var mp: MediaPlayer? = null
+                                            scope.launch {
                                                 try {
-                                                    mp = MediaPlayer().apply {
-                                                        setDataSource(audioFile.absolutePath)
-                                                        prepare()
-                                                        setOnCompletionListener { completed ->
-                                                            if (player === completed) {
-                                                                player = null
-                                                                playingAttachmentId = null
+                                                    val preparedResult = withContext(Dispatchers.IO) {
+                                                        val audioFile = File(att.filePath)
+                                                        if (!audioFile.exists() || audioFile.length() <= 0L) {
+                                                            Result.failure<MediaPlayer>(IllegalStateException("语音文件不存在或已损坏"))
+                                                        } else {
+                                                            var mp: MediaPlayer? = null
+                                                            try {
+                                                                mp = MediaPlayer().apply {
+                                                                    setDataSource(audioFile.absolutePath)
+                                                                    prepare()
+                                                                }
+                                                                Result.success(mp)
+                                                            } catch (t: Throwable) {
+                                                                runCatching { mp?.release() }
+                                                                Result.failure(t)
                                                             }
-                                                            runCatching { completed.release() }
                                                         }
-                                                        setOnErrorListener { failed, _, _ ->
-                                                            if (player === failed) {
-                                                                player = null
-                                                                playingAttachmentId = null
-                                                            }
-                                                            runCatching { failed.release() }
-                                                            vm.showMessage("语音播放失败")
-                                                            true
-                                                        }
-                                                        start()
                                                     }
-                                                    player = mp
-                                                    playingAttachmentId = att.id
-                                                } catch (_: Throwable) {
-                                                    runCatching { mp?.release() }
-                                                    player = null
-                                                    playingAttachmentId = null
-                                                    vm.showMessage("无法播放该语音附件")
+                                                    preparedResult.onSuccess { mp ->
+                                                        if (disposedFlag.get()) {
+                                                            CoroutineScope(Dispatchers.IO).launch { runCatching { mp.release() } }
+                                                        } else {
+                                                            mp.setOnCompletionListener { completed ->
+                                                                if (player === completed) {
+                                                                    player = null
+                                                                    playingAttachmentId = null
+                                                                }
+                                                                CoroutineScope(Dispatchers.IO).launch { runCatching { completed.release() } }
+                                                            }
+                                                            mp.setOnErrorListener { failed, _, _ ->
+                                                                if (player === failed) {
+                                                                    player = null
+                                                                    playingAttachmentId = null
+                                                                }
+                                                                CoroutineScope(Dispatchers.IO).launch { runCatching { failed.release() } }
+                                                                vm.showMessage("语音播放失败")
+                                                                true
+                                                            }
+                                                            try {
+                                                                mp.start()
+                                                                player = mp
+                                                                playingAttachmentId = att.id
+                                                            } catch (_: Throwable) {
+                                                                CoroutineScope(Dispatchers.IO).launch { runCatching { mp.release() } }
+                                                                player = null
+                                                                playingAttachmentId = null
+                                                                vm.showMessage("无法播放该语音附件")
+                                                            }
+                                                        }
+                                                    }.onFailure { err ->
+                                                        player = null
+                                                        playingAttachmentId = null
+                                                        val msg = if (err is IllegalStateException && err.message != null) {
+                                                            err.message!!
+                                                        } else {
+                                                            "无法播放该语音附件"
+                                                        }
+                                                        vm.showMessage(msg)
+                                                    }
+                                                } finally {
+                                                    isAudioBusy = false
                                                 }
                                             }
                                         }

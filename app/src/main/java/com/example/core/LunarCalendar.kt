@@ -162,8 +162,13 @@ object LunarCalendar {
         prefix[LUNAR_INFO.size] = acc
     }
 
+    private const val MAX_DECORATION_CACHE_SIZE = 512
     private val solarTermsYearCache = ConcurrentHashMap<Int, Map<DateYmd, String>>()
-    private val decorationCache = ConcurrentHashMap<DateYmd, DayCalendarDecoration>()
+    private val decorationCacheLock = Any()
+    private val decorationCache = object : LinkedHashMap<DateYmd, DayCalendarDecoration>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<DateYmd, DayCalendarDecoration>?): Boolean =
+            size > MAX_DECORATION_CACHE_SIZE
+    }
 
     private fun computeYearDaysRaw(idx: Int): Int {
         var sum = 348
@@ -255,10 +260,7 @@ object LunarCalendar {
         }
         if (lunarDay > maxDay) return null
 
-        var offset = 0
-        for (y in 1900 until lunarYear) {
-            offset += yearDays(y)
-        }
+        var offset = YEAR_DAYS_PREFIX[lunarYear - 1900]
         val leap = leapMonth(lunarYear)
         for (m in 1 until lunarMonth) {
             offset += monthDays(lunarYear, m)
@@ -395,8 +397,8 @@ object LunarCalendar {
         }
     }
 
-    // Statutory holidays & makeup workdays for 2025–2027 (China Mainland)
-    private val REST_DAYS = setOf(
+    // Statutory holidays & makeup workdays for 2025–2027 (China Mainland), pre-parsed to DateYmd for zero-alloc lookup
+    private val REST_DAYS: Set<DateYmd> = listOf(
         // 2025
         "2025-01-01",
         "2025-01-28", "2025-01-29", "2025-01-30", "2025-01-31", "2025-02-01", "2025-02-02", "2025-02-03", "2025-02-04",
@@ -420,22 +422,28 @@ object LunarCalendar {
         "2027-06-09", "2027-06-10", "2027-06-11",
         "2027-09-15", "2027-09-16", "2027-09-17",
         "2027-10-01", "2027-10-02", "2027-10-03", "2027-10-04", "2027-10-05", "2027-10-06", "2027-10-07"
-    )
+    ).mapNotNullTo(HashSet()) { DateYmd.parse(it) }
 
-    private val WORK_DAYS = setOf(
+    private val WORK_DAYS: Set<DateYmd> = listOf(
         "2025-01-26", "2025-02-08", "2025-04-27", "2025-09-28", "2025-10-11",
         "2026-01-04", "2026-02-14", "2026-02-28", "2026-05-09", "2026-09-20", "2026-10-10",
         "2027-02-14", "2027-09-26", "2027-10-09"
-    )
+    ).mapNotNullTo(HashSet()) { DateYmd.parse(it) }
 
     fun decorate(date: DateYmd): DayCalendarDecoration {
-        return decorationCache.getOrPut(date) { computeDecoration(date) }
+        synchronized(decorationCacheLock) {
+            decorationCache[date]?.let { return it }
+        }
+        val computed = computeDecoration(date)
+        synchronized(decorationCacheLock) {
+            decorationCache.putIfAbsent(date, computed)?.let { return it }
+        }
+        return computed
     }
 
     private fun computeDecoration(date: DateYmd): DayCalendarDecoration {
         val lunar = solarToLunar(date)
         val solarTerm = solarTermOf(date)
-        val iso = date.toIsoString()
 
         val statutory = when {
             date.month == 1 && date.day == 1 -> "元旦"
@@ -482,8 +490,8 @@ object LunarCalendar {
         } else solarObservance
 
         val badge = when {
-            REST_DAYS.contains(iso) -> HolidayBadge.REST
-            WORK_DAYS.contains(iso) -> HolidayBadge.WORK
+            date in REST_DAYS -> HolidayBadge.REST
+            date in WORK_DAYS -> HolidayBadge.WORK
             else -> HolidayBadge.NONE
         }
 

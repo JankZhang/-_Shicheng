@@ -77,27 +77,26 @@ fun CountdownScreen(
     var blueprintTarget by remember { mutableStateOf<CountdownEntity?>(null) }
 
     val displayedActive = remember(activeSorted, filterMode, sortMode) {
-        val filtered = activeSorted.filter { (item, _) ->
-            when (filterMode) {
-                "ANNIVERSARY" -> CountdownEngine.resolvedMilestoneMode(item) == CountdownMilestoneMode.ANNIVERSARY
-                "AGE" -> CountdownEngine.resolvedMilestoneMode(item) == CountdownMilestoneMode.AGE
-                else -> true
+        val filtered = if (filterMode == "ALL") {
+            activeSorted
+        } else {
+            activeSorted.filter { (item, _) ->
+                when (filterMode) {
+                    "ANNIVERSARY" -> CountdownEngine.resolvedMilestoneMode(item) == CountdownMilestoneMode.ANNIVERSARY
+                    "AGE" -> CountdownEngine.resolvedMilestoneMode(item) == CountdownMilestoneMode.AGE
+                    else -> true
+                }
             }
         }
-        when (sortMode) {
-            "NAME" -> filtered.sortedWith(
+        if (sortMode == "NAME") {
+            filtered.sortedWith(
                 compareBy<Pair<CountdownEntity, CountdownDisplayInfo>>(
                     { !it.first.isPinned },
                     { it.first.name.lowercase() }
                 )
             )
-            else -> filtered.sortedWith(
-                compareBy<Pair<CountdownEntity, CountdownDisplayInfo>>(
-                    { !it.first.isPinned },
-                    { it.second.daysRemaining < 0 },
-                    { kotlin.math.abs(it.second.daysRemaining) }
-                )
-            )
+        } else {
+            filtered
         }
     }
 

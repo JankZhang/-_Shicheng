@@ -181,7 +181,7 @@ object StatsAndAchievementEngine {
         val focusWeekPomos = weekSessions.count { it.mode == 0 }
 
         val todaySessions = completedFocus.filter { it.finishedAt in todayStartMs..todayEndMs }
-        val tasksById = tasks.associateBy { it.id }
+        val tasksById = if (excludedGoalKeywords.isNotEmpty()) tasks.associateBy { it.id } else emptyMap()
         val todayGoalBreakdown = FocusGoalFilter.computeDayGoalBreakdown(
             sessions = todaySessions,
             date = today,
@@ -196,12 +196,12 @@ object StatsAndAchievementEngine {
 
         // Habit stats: exclude trashed habits; active count excludes archived; cumulative check-ins INCLUDE archived habits (confirmed rule)
         val nonTrashedHabits = habits.filter { !it.isTrashed }
-        val nonTrashedHabitIds = nonTrashedHabits.map { it.id }.toSet()
         val activeHabits = nonTrashedHabits.filter { !it.isArchived }
         val logsByHabit = habitLogs.groupBy { it.habitId }
         val freezesByHabit = habitFreezes.groupBy { it.habitId }
         var todayChecked = 0
         var maxLongestStreak = 0
+        var cumulativeHabitCheckIns = 0
         nonTrashedHabits.forEach { h ->
             val st = HabitStatsEngine.computeStats(
                 habit = h,
@@ -211,8 +211,8 @@ object StatsAndAchievementEngine {
             )
             if (!h.isArchived && st.isTodayChecked) todayChecked++
             if (st.longestStreak > maxLongestStreak) maxLongestStreak = st.longestStreak
+            cumulativeHabitCheckIns += st.totalCheckIns
         }
-        val cumulativeHabitCheckIns = HabitStatsEngine.completedLogs(habitLogs, nonTrashedHabits).size
 
         val badges = AchievementEngine.computeAllBadges(
             tasks = tasks,
@@ -496,7 +496,7 @@ object StatsAndAchievementEngine {
             ((completedTasks * 100) / createdTasks).coerceIn(0, 100)
         }
 
-        val tasksById = tasks.associateBy { it.id }
+        val tasksById = if (excludedGoalKeywords.isNotEmpty()) tasks.associateBy { it.id } else emptyMap()
         val periodFocus = focusSessions.filter { it.completed && it.finishedAt in startMs..endMs }
         var goalSecs = 0
         var excludedSecs = 0

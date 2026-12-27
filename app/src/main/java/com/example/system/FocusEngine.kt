@@ -5,11 +5,15 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -181,6 +185,143 @@ class FocusEngine(
     private val soundscape = FocusSoundscapeEngine()
     private val secondarySoundscape = FocusSoundscapeEngine()
 
+    private val audioManager: AudioManager? by lazy {
+        context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var hasAudioFocus: Boolean = false
+    private var pausedByTransientAudioFocus: Boolean = false
+    private var noisyReceiverRegistered: Boolean = false
+
+    private val becomingNoisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                scope.launch {
+                    if (_state.value.isWhiteNoisePlaying || pausedByTransientAudioFocus) {
+                        stopWhiteNoiseInternal()
+                    }
+                }
+            }
+        }
+    }
+
+    private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        scope.launch {
+            when (focusChange) {
+                AudioManager.AUDIOFOCUS_LOSS -> {
+                    pausedByTransientAudioFocus = false
+                    stopWhiteNoiseInternal()
+                }
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                    if (_state.value.isWhiteNoisePlaying) {
+                        pausedByTransientAudioFocus = true
+                        soundscape.stop()
+                        secondarySoundscape.stop()
+                    }
+                }
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                    soundscape.setDuckFactor(0.25f)
+                    secondarySoundscape.setDuckFactor(0.25f)
+                }
+                AudioManager.AUDIOFOCUS_GAIN -> {
+                    soundscape.setDuckFactor(1f)
+                    secondarySoundscape.setDuckFactor(1f)
+                    if (pausedByTransientAudioFocus && _state.value.isWhiteNoisePlaying) {
+                        pausedByTransientAudioFocus = false
+                        val cur = _state.value
+                        val restarted = soundscape.start(cur.soundTrack)
+                        if (restarted) {
+                            cur.secondarySoundTrack?.takeIf { it != cur.soundTrack }?.let { sec ->
+                                secondarySoundscape.setVolume(cur.secondarySoundVolume)
+                                secondarySoundscape.start(sec)
+                            }
+                        } else {
+                            stopWhiteNoiseInternal()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun acquireSoundAudioFocusAndNoisyReceiver(): Boolean {
+        val am = audioManager
+        if (am != null && !hasAudioFocus) {
+            val granted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(attrs)
+                    .setAcceptsDelayedFocusGain(false)
+                    .setOnAudioFocusChangeListener(audioFocusChangeListener)
+                    .build()
+                audioFocusRequest = req
+                am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(
+                    audioFocusChangeListener,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN
+                ) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            }
+            hasAudioFocus = granted
+            if (!granted) return false
+        }
+        soundscape.setDuckFactor(1f)
+        secondarySoundscape.setDuckFactor(1f)
+        pausedByTransientAudioFocus = false
+        if (!noisyReceiverRegistered) {
+            val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            runCatching {
+                ContextCompat.registerReceiver(
+                    context,
+                    becomingNoisyReceiver,
+                    filter,
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+                noisyReceiverRegistered = true
+            }
+        }
+        return true
+    }
+
+    private fun releaseSoundAudioFocusAndNoisyReceiver() {
+        pausedByTransientAudioFocus = false
+        soundscape.setDuckFactor(1f)
+        secondarySoundscape.setDuckFactor(1f)
+        if (noisyReceiverRegistered) {
+            runCatching { context.unregisterReceiver(becomingNoisyReceiver) }
+            noisyReceiverRegistered = false
+        }
+        if (hasAudioFocus) {
+            val am = audioManager
+            if (am != null) {
+                runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+                    } else {
+                        @Suppress("DEPRECATION")
+                        am.abandonAudioFocus(audioFocusChangeListener)
+                    }
+                }
+            }
+            hasAudioFocus = false
+            audioFocusRequest = null
+        }
+    }
+
+    private fun stopWhiteNoiseInternal() {
+        soundscape.stop()
+        secondarySoundscape.stop()
+        releaseSoundAudioFocusAndNoisyReceiver()
+        if (_state.value.isWhiteNoisePlaying) {
+            _state.value = _state.value.copy(isWhiteNoisePlaying = false)
+        }
+    }
+
     private data class FocusEnginePrefSlice(
         val appBlockerEnabled: Boolean,
         val focusAutoDndEnabled: Boolean,
@@ -267,6 +408,7 @@ class FocusEngine(
         )
         if (_state.value.phase != FocusPhase.IDLE) {
             persistRuntimeSnapshot()
+            updateServiceNotification()
         }
         onWidgetTick()
     }
@@ -897,7 +1039,13 @@ class FocusEngine(
         val cur = _state.value
         val currentTrack = cur.soundTrack
         if (enable) {
-            val started = soundscape.start(currentTrack)
+            val focusOk = acquireSoundAudioFocusAndNoisyReceiver()
+            val started = focusOk && soundscape.start(currentTrack)
+            if (!started) {
+                releaseSoundAudioFocusAndNoisyReceiver()
+                _state.value = _state.value.copy(isWhiteNoisePlaying = false)
+                return
+            }
             val effectiveSec = cur.secondarySoundTrack?.takeIf { it != currentTrack }
             if (effectiveSec != null) {
                 secondarySoundscape.setVolume(cur.secondarySoundVolume)
@@ -906,13 +1054,11 @@ class FocusEngine(
                 secondarySoundscape.stop()
             }
             _state.value = _state.value.copy(
-                isWhiteNoisePlaying = started,
+                isWhiteNoisePlaying = true,
                 secondarySoundTrack = effectiveSec
             )
         } else {
-            soundscape.stop()
-            secondarySoundscape.stop()
-            _state.value = _state.value.copy(isWhiteNoisePlaying = false)
+            stopWhiteNoiseInternal()
         }
     }
 
@@ -927,12 +1073,18 @@ class FocusEngine(
             scope.launch { prefs.setFocusSecondarySound("NONE") }
         }
         val shouldPlay = autoPlay || cur.isWhiteNoisePlaying
-        val playing = if (shouldPlay) soundscape.start(track) else false
+        val playing = if (shouldPlay) {
+            acquireSoundAudioFocusAndNoisyReceiver() && soundscape.start(track)
+        } else {
+            false
+        }
         if (playing) {
             effectiveSecondary?.let { sec ->
                 secondarySoundscape.setVolume(cur.secondarySoundVolume)
                 secondarySoundscape.start(sec)
             }
+        } else if (shouldPlay) {
+            releaseSoundAudioFocusAndNoisyReceiver()
         }
         _state.value = _state.value.copy(
             soundTrack = track,
@@ -956,7 +1108,7 @@ class FocusEngine(
         } else {
             secondarySoundscape.setTrack(effectiveTrack)
             secondarySoundscape.setVolume(cur.secondarySoundVolume)
-            if (cur.isWhiteNoisePlaying) {
+            if (cur.isWhiteNoisePlaying && !pausedByTransientAudioFocus) {
                 secondarySoundscape.start(effectiveTrack)
             }
         }
@@ -983,10 +1135,8 @@ class FocusEngine(
 
     fun stopWhiteNoiseOnLeave(force: Boolean = false) {
         if (!force && _state.value.continueSoundOutsideFullscreen) return
-        if (_state.value.isWhiteNoisePlaying) {
-            soundscape.stop()
-            secondarySoundscape.stop()
-            _state.value = _state.value.copy(isWhiteNoisePlaying = false)
+        if (_state.value.isWhiteNoisePlaying || pausedByTransientAudioFocus) {
+            stopWhiteNoiseInternal()
         }
     }
 
@@ -1014,6 +1164,7 @@ class FocusEngine(
         clearRuntimeSnapshot()
         soundscape.stop()
         secondarySoundscape.stop()
+        releaseSoundAudioFocusAndNoisyReceiver()
 
         val cur = _state.value
         val fallbackDuration = cur.totalPhaseSeconds.takeIf { it > 0 } ?: (25 * 60)
@@ -1103,8 +1254,7 @@ class FocusEngine(
                     val secs = (elapsedMs / 1000L).toInt()
                     if (secs != cur.displaySeconds) {
                         _state.value = cur.copy(displaySeconds = secs)
-                        updateServiceNotification()
-                        // Native Chronometer drives stopwatch ticking on desktop; sync only on minute boundary
+                        // Native Chronometer drives both notification and desktop widget; sync widget on minute boundary
                         if (secs % 60 == 0) onWidgetTick()
                     }
                     nextDelayMs = (1000L - (elapsedMs % 1000L)).coerceIn(20L, 1000L)
@@ -1112,8 +1262,15 @@ class FocusEngine(
                     val remMs = (targetDurationMs - elapsedMs).coerceAtLeast(0L)
                     val remSecs = ((remMs + 999L) / 1000L).toInt()
                     if (remSecs != cur.displaySeconds) {
+                        val prevElapsed = (cur.totalPhaseSeconds - cur.displaySeconds).coerceAtLeast(0)
+                        val newElapsed = (cur.totalPhaseSeconds - remSecs).coerceAtLeast(0)
                         _state.value = cur.copy(displaySeconds = remSecs)
-                        updateServiceNotification()
+                        // Notification uses native Chronometer; refresh once when crossing 60s so early-complete action unlocks
+                        if (prevElapsed < 60 && newElapsed >= 60 &&
+                            (cur.phase == FocusPhase.FOCUSING || cur.phase == FocusPhase.COUNTDOWN)
+                        ) {
+                            updateServiceNotification()
+                        }
                         // Native Chronometer drives per-second desktop countdown; push progress bar every 15s
                         if (remSecs % 15 == 0) onWidgetTick()
                     }
@@ -1439,13 +1596,21 @@ class FocusEngine(
             val amplitudes = if (isBreak) intArrayOf(0, 190, 0, 230) else intArrayOf(0, 210, 0, 230, 0, 255)
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                val effect = VibrationEffect.createWaveform(timings, amplitudes, -1)
+                val effect = if (vibrator.hasAmplitudeControl()) {
+                    VibrationEffect.createWaveform(timings, amplitudes, -1)
+                } else {
+                    VibrationEffect.createWaveform(timings, -1)
+                }
                 val attrs = VibrationAttributes.Builder()
                     .setUsage(VibrationAttributes.USAGE_ALARM)
                     .build()
                 vibrator.vibrate(effect, attrs)
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val effect = VibrationEffect.createWaveform(timings, amplitudes, -1)
+                val effect = if (vibrator.hasAmplitudeControl()) {
+                    VibrationEffect.createWaveform(timings, amplitudes, -1)
+                } else {
+                    VibrationEffect.createWaveform(timings, -1)
+                }
                 @Suppress("DEPRECATION")
                 val attrs = AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_ALARM)
@@ -1810,13 +1975,18 @@ class FocusEngine(
         }.getOrDefault(emptyList())
     }
 
+    private val cachedNotificationManager: NotificationManager? by lazy {
+        context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+    }
+
     private fun updateServiceNotification() {
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        if (_state.value.phase == FocusPhase.IDLE) {
+        val nm = cachedNotificationManager ?: return
+        val st = _state.value
+        if (st.phase == FocusPhase.IDLE) {
             nm.cancel(FocusForegroundService.NOTIFICATION_ID)
             return
         }
-        nm.notify(FocusForegroundService.NOTIFICATION_ID, buildFocusNotification(context, _state.value))
+        nm.notify(FocusForegroundService.NOTIFICATION_ID, buildFocusNotification(context, st))
     }
 
     companion object {
@@ -1844,39 +2014,70 @@ class FocusEngine(
         private const val KEY_FLOW_BASE_SECONDS = "flow_base_seconds"
         private const val KEY_ACTIVE_STAKE_BEANS = "active_stake_beans"
 
+        @Volatile
+        private var channelsEnsured = false
+        private val actionPendingIntentCache = java.util.concurrent.ConcurrentHashMap<Int, PendingIntent>()
+        @Volatile
+        private var cachedContentPendingIntent: PendingIntent? = null
+
+        private fun getFocusContentPendingIntent(context: Context): PendingIntent {
+            cachedContentPendingIntent?.let { return it }
+            val appCtx = context.applicationContext
+            val pi = PendingIntent.getActivity(
+                appCtx,
+                9001,
+                DeepLinkRouter.createLaunchIntent(appCtx, DeepLinkRouter.ROUTE_FOCUS),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            cachedContentPendingIntent = pi
+            return pi
+        }
+
         fun buildFocusActionPendingIntent(
             context: Context,
             action: String,
             requestCode: Int
         ): PendingIntent {
-            val intent = Intent(context, FocusNotificationActionReceiver::class.java).apply {
+            actionPendingIntentCache[requestCode]?.let { return it }
+            val appCtx = context.applicationContext
+            val intent = Intent(appCtx, FocusNotificationActionReceiver::class.java).apply {
                 this.action = action
             }
-            return PendingIntent.getBroadcast(
-                context,
+            val pi = PendingIntent.getBroadcast(
+                appCtx,
                 requestCode,
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
+            actionPendingIntentCache[requestCode] = pi
+            return pi
         }
 
         fun buildFocusNotification(context: Context, st: FocusUiState): Notification {
-            NotificationChannels.ensureAll(context)
+            if (!channelsEnsured) {
+                NotificationChannels.ensureAll(context)
+                channelsEnsured = true
+            }
             val contentTitle = st.boundTaskTitle
                 ?.takeIf { it.isNotBlank() }
                 ?.let { "拾程专注 · $it" }
                 ?: "拾程 · 专注"
-            val contentText = when (st.phase) {
-                FocusPhase.STOPWATCH -> "正计时 ${st.formattedTime()}" + if (st.isPaused) "（已暂停）" else ""
-                FocusPhase.FLOW_OVERTIME -> "心流顺延 ${st.formattedTime()}" + if (st.isPaused) "（已暂停）" else ""
-                else -> "${st.phase.label} 剩余 ${st.formattedTime()}" + if (st.isPaused) "（已暂停）" else ""
+            val isRunning = st.phase != FocusPhase.IDLE && !st.isPaused
+            val isCountUp = st.phase == FocusPhase.STOPWATCH || st.phase == FocusPhase.FLOW_OVERTIME
+            val contentText = if (isRunning) {
+                when (st.phase) {
+                    FocusPhase.STOPWATCH -> "正计时进行中"
+                    FocusPhase.FLOW_OVERTIME -> "心流顺延进行中"
+                    else -> "${st.phase.label}进行中"
+                }
+            } else {
+                when (st.phase) {
+                    FocusPhase.STOPWATCH -> "正计时 ${st.formattedTime()}（已暂停）"
+                    FocusPhase.FLOW_OVERTIME -> "心流顺延 ${st.formattedTime()}（已暂停）"
+                    else -> "${st.phase.label} 剩余 ${st.formattedTime()}（已暂停）"
+                }
             }
-            val pi = PendingIntent.getActivity(
-                context,
-                9001,
-                DeepLinkRouter.createLaunchIntent(context, DeepLinkRouter.ROUTE_FOCUS),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
+            val pi = getFocusContentPendingIntent(context)
             val builder = NotificationCompat.Builder(context, NotificationChannels.FOCUS)
                 .setSmallIcon(R.drawable.ic_notif_focus)
                 .setContentTitle(contentTitle)
@@ -1885,6 +2086,22 @@ class FocusEngine(
                 .setOnlyAlertOnce(true)
                 .setSilent(true)
                 .setContentIntent(pi)
+
+            if (isRunning) {
+                val nowWall = System.currentTimeMillis()
+                val chronometerWhen = if (isCountUp) {
+                    nowWall - st.displaySeconds * 1000L
+                } else {
+                    nowWall + st.displaySeconds * 1000L
+                }
+                builder.setShowWhen(true)
+                    .setWhen(chronometerWhen)
+                    .setUsesChronometer(true)
+                    .setChronometerCountDown(!isCountUp)
+            } else {
+                builder.setShowWhen(false)
+                    .setUsesChronometer(false)
+            }
 
             if (st.phase != FocusPhase.IDLE) {
                 val togglePi = buildFocusActionPendingIntent(
@@ -1998,12 +2215,24 @@ class FocusForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val app = applicationContext as? ShichengApp
-        val st = app?.container?.focusEngine?.state?.value ?: FocusUiState(phase = FocusPhase.FOCUSING)
-        val notification = FocusEngine.buildFocusNotification(this, st)
+        val st = app?.container?.focusEngine?.state?.value
+        val notification = FocusEngine.buildFocusNotification(
+            this,
+            st ?: FocusUiState(phase = FocusPhase.FOCUSING)
+        )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
             startForeground(NOTIFICATION_ID, notification)
+        }
+        if (st == null || st.phase == FocusPhase.IDLE) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(true)
+            }
+            stopSelf(startId)
         }
         return START_NOT_STICKY
     }

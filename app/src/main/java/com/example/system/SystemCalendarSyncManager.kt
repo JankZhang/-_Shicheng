@@ -16,6 +16,7 @@ import com.example.data.local.NotificationRecordEntity
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.ShichengDatabase
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import java.util.TimeZone
 
@@ -34,6 +35,8 @@ class SystemCalendarSyncManager(
     private val prefs: PreferencesRepository,
     private val onDataMutated: () -> Unit = {}
 ) {
+    private val syncMutex = Mutex()
+
     fun hasReadPermission(): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
 
@@ -44,6 +47,11 @@ class SystemCalendarSyncManager(
         if (!hasReadPermission()) {
             return@withContext Result.failure(
                 SecurityException("未授予日历权限：请先授权（OriginOS 等机型可能需在系统设置中手动开启）")
+            )
+        }
+        if (!syncMutex.tryLock()) {
+            return@withContext Result.failure(
+                IllegalStateException("系统日历同步正在进行中，请稍候")
             )
         }
         val calDao = db.calendarDao()
@@ -239,6 +247,8 @@ class SystemCalendarSyncManager(
             Result.success(SystemCalendarSyncResult(importedOrUpdated, writtenBack, writeErr))
         } catch (t: Throwable) {
             Result.failure(t)
+        } finally {
+            syncMutex.unlock()
         }
     }
 

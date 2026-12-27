@@ -15,6 +15,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.system.AppLockManager
 import com.example.system.BiometricAvailability
 
@@ -30,8 +33,19 @@ fun AppLockOverlay(
 ) {
     val context = LocalContext.current
     val activity = context as? FragmentActivity
-    val availability = remember { AppLockManager.checkAvailability(context) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var availability by remember { mutableStateOf(AppLockManager.checkAvailability(context)) }
     var lastError by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                availability = AppLockManager.checkAvailability(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     fun triggerAuth() {
         if (activity == null) return
@@ -80,7 +94,7 @@ fun AppLockOverlay(
             Text("拾程已锁定", style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.height(8.dp))
 
-            when (availability) {
+            when (val currentAvailability = availability) {
                 is BiometricAvailability.Available -> {
                     Text(
                         lastError ?: "请使用指纹或系统锁屏密码解锁",
@@ -101,7 +115,7 @@ fun AppLockOverlay(
                 }
                 is BiometricAvailability.Unavailable -> {
                     Text(
-                        "检测到系统已移除生物识别与锁屏密码，无法继续验证。\n${availability.reason}",
+                        "检测到系统已移除生物识别与锁屏密码，无法继续验证。\n${currentAvailability.reason}",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center

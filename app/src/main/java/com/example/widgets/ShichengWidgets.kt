@@ -29,29 +29,36 @@ import kotlinx.coroutines.*
  */
 class WidgetUpdateBus(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val jobLock = Any()
     private var debounceJob: Job? = null
     private var undoDismissJob: Job? = null
 
     fun requestRefresh(immediate: Boolean = false) {
-        debounceJob?.cancel()
-        debounceJob = scope.launch {
-            if (!immediate) delay(1200L)
-            refreshAllNow()
+        synchronized(jobLock) {
+            debounceJob?.cancel()
+            debounceJob = scope.launch {
+                if (!immediate) delay(1200L)
+                refreshAllNow()
+            }
         }
     }
 
     fun scheduleTaskUndoAutoDismiss(delayMs: Long) {
-        undoDismissJob?.cancel()
-        undoDismissJob = scope.launch {
-            delay(delayMs.coerceAtLeast(500L))
-            WidgetInstanceStore.clearTaskUndo()
-            refreshTasksWidgetNow()
+        synchronized(jobLock) {
+            undoDismissJob?.cancel()
+            undoDismissJob = scope.launch {
+                delay(delayMs.coerceAtLeast(500L))
+                WidgetInstanceStore.clearTaskUndo()
+                refreshTasksWidgetNow()
+            }
         }
     }
 
     fun cancelTaskUndoAutoDismiss() {
-        undoDismissJob?.cancel()
-        undoDismissJob = null
+        synchronized(jobLock) {
+            undoDismissJob?.cancel()
+            undoDismissJob = null
+        }
     }
 
     fun refreshFocusWidgetOnly() {
