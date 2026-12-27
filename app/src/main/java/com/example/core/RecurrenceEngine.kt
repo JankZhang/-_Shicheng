@@ -14,6 +14,7 @@ object RecurrenceEngine {
     const val EXCEPTION_MAX_LIMIT = 200
     const val MAX_EXPAND_INSTANCES = 5000
     const val MAX_LOOKAHEAD_YEARS = 5
+    private val BYDAY_TOKEN_REGEX = Regex("^(-?[1-5])?(MO|TU|WE|TH|FR|SA|SU)$")
 
     enum class PresetType(val label: String) {
         NONE("不重复"),
@@ -124,7 +125,7 @@ object RecurrenceEngine {
                     val parsedDays = mutableListOf<Int>()
                     for (token in v.split(",")) {
                         val trimmed = token.trim()
-                        val m = Regex("^(-?[1-5])?(MO|TU|WE|TH|FR|SA|SU)$").matchEntire(trimmed) ?: return null
+                        val m = BYDAY_TOKEN_REGEX.matchEntire(trimmed) ?: return null
                         if (m.groupValues[1].isNotEmpty()) {
                             bySetPos = m.groupValues[1].toIntOrNull()
                         }

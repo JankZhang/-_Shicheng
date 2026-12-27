@@ -13,6 +13,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
@@ -380,7 +381,7 @@ class BackupExportManager(
                         .substringAfterLast('/')
                         .substringAfterLast('\\')
                         .replace("..", "_")
-                        .replace(Regex("""[^\w.\-\u4e00-\u9fa5]"""), "_")
+                        .replace(UNSAFE_ATTACHMENT_NAME_REGEX, "_")
                         .trim('.', '_')
                         .take(40)
                         .ifBlank { "file" }
@@ -1545,6 +1546,21 @@ class BackupExportManager(
     companion object {
         const val CURRENT_SCHEMA_VERSION = 3
 
+        private val icsTzCalendar: ThreadLocal<Calendar> = object : ThreadLocal<Calendar>() {
+            override fun initialValue(): Calendar = Calendar.getInstance()
+        }
+
+        private fun parseDigits(s: String, start: Int, len: Int): Int? {
+            if (start < 0 || start + len > s.length) return null
+            var acc = 0
+            for (i in start until start + len) {
+                val d = s[i] - '0'
+                if (d !in 0..9) return null
+                acc = acc * 10 + d
+            }
+            return acc
+        }
+
         internal fun parseIcsDateTime(
             raw: String,
             tzResolver: (String) -> TimeZone = { TimeZone.getDefault() }
@@ -1555,30 +1571,43 @@ class BackupExportManager(
             val key = raw.substring(0, colon)
             val keyUpper = key.uppercase(Locale.US)
             val value = raw.substring(colon + 1).trim()
-            val keyParams = keyUpper.split(';').drop(1).map { it.trim() }
-            val hasExplicitValueDate = keyParams.any { it == "VALUE=DATE" }
+            if (value.length < 8) return null
+            val hasExplicitValueDate = keyUpper.contains(";VALUE=DATE") &&
+                keyUpper.split(';').drop(1).any { it.trim() == "VALUE=DATE" }
             val isDateOnlyValue = value.length == 8 && value.all { it.isDigit() }
             return try {
+                val y = parseDigits(value, 0, 4) ?: return null
+                val m = parseDigits(value, 4, 2) ?: return null
+                val d = parseDigits(value, 6, 2) ?: return null
+                if (m !in 1..12 || d !in 1..DateTimeUtil.daysInMonth(y, m)) return null
                 when {
                     hasExplicitValueDate || isDateOnlyValue -> {
-                        val fmt = SimpleDateFormat("yyyyMMdd", Locale.US)
-                        val d = fmt.parse(value.take(8)) ?: return null
-                        d.time to true
+                        DateTimeUtil.toMillis(y, m, d, 0, 0, 0, 0) to true
                     }
-                    value.endsWith("Z", ignoreCase = true) -> {
-                        val fmt = SimpleDateFormat("yyyyMMdd'T'HHmmss'Z'", Locale.US).apply {
-                            timeZone = TimeZone.getTimeZone("UTC")
+                    value.length >= 15 && (value[8] == 'T' || value[8] == 't') -> {
+                        val h = parseDigits(value, 9, 2) ?: return null
+                        val min = parseDigits(value, 11, 2) ?: return null
+                        val sec = parseDigits(value, 13, 2) ?: return null
+                        if (h !in 0..23 || min !in 0..59 || sec !in 0..59) return null
+                        if (value.endsWith("Z", ignoreCase = true)) {
+                            val utcMs = DateTimeUtil.toEpochDay(y, m, d) * 86_400_000L +
+                                (h * 3600L + min * 60L + sec) * 1000L
+                            utcMs to false
+                        } else {
+                            val tz = tzResolver(key)
+                            if (tz.id == TimeZone.getDefault().id) {
+                                DateTimeUtil.toMillis(y, m, d, h, min, sec, 0) to false
+                            } else {
+                                val cal = icsTzCalendar.get() ?: Calendar.getInstance(tz)
+                                cal.timeZone = tz
+                                cal.clear()
+                                cal.set(y, m - 1, d, h, min, sec)
+                                cal.set(Calendar.MILLISECOND, 0)
+                                cal.timeInMillis to false
+                            }
                         }
-                        val d = fmt.parse(value.uppercase(Locale.US)) ?: return null
-                        d.time to false
                     }
-                    else -> {
-                        val fmt = SimpleDateFormat("yyyyMMdd'T'HHmmss", Locale.US).apply {
-                            timeZone = tzResolver(key)
-                        }
-                        val d = fmt.parse(value.take(15)) ?: return null
-                        d.time to false
-                    }
+                    else -> null
                 }
             } catch (_: Throwable) {
                 null
@@ -1586,6 +1615,8 @@ class BackupExportManager(
         }
     }
 }
+
+private val UNSAFE_ATTACHMENT_NAME_REGEX = Regex("""[^\w.\-\u4e00-\u9fa5]""")
 
 private inline fun JSONArray.forEachObj(action: (JSONObject) -> Unit) {
     for (i in 0 until length()) {

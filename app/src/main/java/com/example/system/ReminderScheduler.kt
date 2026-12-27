@@ -12,6 +12,7 @@ import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.room.withTransaction
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
@@ -509,6 +510,7 @@ class ReminderScheduler(
         }
 
         // Cancel only obsolete or changed primary alarms
+        val reqCodesToDelete = mutableListOf<Int>()
         oldPrimaryByReqCode.forEach { (reqCode, rec) ->
             val next = targetMap[reqCode]
             val unchanged = next != null &&
@@ -531,7 +533,7 @@ class ReminderScheduler(
                     pi.cancel()
                 }
                 if (next == null) {
-                    utilDao.deleteScheduledAlarm(rec.requestCode)
+                    reqCodesToDelete.add(rec.requestCode)
                     scheduledSignatures.remove(reqCode)
                 }
             }
@@ -539,6 +541,7 @@ class ReminderScheduler(
 
         // Register only new or changed primary alarms
         var scheduledCount = 0
+        val alarmsToInsert = mutableListOf<ScheduledAlarmEntity>()
         targetMap.forEach { (reqCode, pair) ->
             val (cand, sig) = pair
             val existing = oldPrimaryByReqCode[reqCode]
@@ -563,7 +566,7 @@ class ReminderScheduler(
                 triggerAtMillis = cand.triggerAt
             ) ?: return@forEach
             setAlarmCompat(am, cand.triggerAt, pi)
-            utilDao.insertScheduledAlarm(
+            alarmsToInsert.add(
                 ScheduledAlarmEntity(
                     requestCode = reqCode,
                     sourceType = cand.sourceType,
@@ -575,6 +578,15 @@ class ReminderScheduler(
             )
             scheduledSignatures[reqCode] = sig
             scheduledCount++
+        }
+
+        if (reqCodesToDelete.isNotEmpty() || alarmsToInsert.isNotEmpty()) {
+            db.withTransaction {
+                reqCodesToDelete.chunked(500).forEach { utilDao.deleteScheduledAlarmsByRequestCodes(it) }
+                if (alarmsToInsert.isNotEmpty()) {
+                    utilDao.insertScheduledAlarms(alarmsToInsert)
+                }
+            }
         }
 
         val totalScheduled = scheduledCount + habitWorkCount
@@ -741,6 +753,8 @@ class ReminderScheduler(
             return 30_000_000 + slot * 1_000_000 + (mixHash(sourceType, sourceId, slot * 97) % 900_000)
         }
 
+        private val WHITESPACE_REGEX = Regex("""\s+""")
+
         /**
          * Parses comma-separated custom event date-time reminder tokens ("yyyy-MM-dd HH:mm").
          */
@@ -752,10 +766,15 @@ class ReminderScheduler(
                 .sorted()
 
         fun parseCustomDateTimeReminders(csv: String): List<Long> =
-            parseCustomDateTimeTokens(csv).mapNotNull { parseSingleDateTimeMillis(it) }
+            csv.split(",")
+                .asSequence()
+                .mapNotNull { parseSingleDateTimeMillis(it) }
+                .distinct()
+                .sorted()
+                .toList()
 
         fun parseSingleDateTimeMillis(token: String): Long? {
-            val parts = token.trim().split(Regex("""\s+"""))
+            val parts = token.trim().split(WHITESPACE_REGEX)
             if (parts.size != 2) return null
             val d = DateYmd.parse(parts[0]) ?: return null
             val hm = TimeHm.parse(parts[1]) ?: return null

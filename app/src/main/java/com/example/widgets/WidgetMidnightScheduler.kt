@@ -2,6 +2,8 @@ package com.example.widgets
 
 import android.app.AlarmManager
 import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -12,7 +14,6 @@ import com.example.core.TimeHm
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import java.util.Calendar
 
 /**
  * Precision alarm scheduler for date-sensitive and course-bell-sensitive desktop widgets:
@@ -23,17 +24,32 @@ object WidgetMidnightScheduler {
     private const val MIDNIGHT_REQ_CODE = 9801
     private const val COURSE_BOUNDARY_REQ_CODE = 9802
 
+    private val ALL_WIDGET_PROVIDERS = arrayOf(
+        TodayTasksWidgetProvider::class.java,
+        TodayAgendaWidgetProvider::class.java,
+        QuickAddWidgetProvider::class.java,
+        TodayHabitsWidgetProvider::class.java,
+        FocusControlWidgetProvider::class.java,
+        CountdownWidgetProvider::class.java,
+        TodayCoursesWidgetProvider::class.java,
+        QuadHubWidgetProvider::class.java
+    )
+
+    private val COURSE_BOUNDARY_PROVIDERS = arrayOf(
+        TodayCoursesWidgetProvider::class.java,
+        TodayAgendaWidgetProvider::class.java
+    )
+
+    private fun hasAnyWidgetOf(context: Context, providers: Array<Class<out BaseShichengWidgetProvider>>): Boolean {
+        val mgr = runCatching { AppWidgetManager.getInstance(context) }.getOrNull() ?: return false
+        return providers.any { clazz ->
+            runCatching { mgr.getAppWidgetIds(ComponentName(context, clazz)).isNotEmpty() }.getOrDefault(false)
+        }
+    }
+
     fun scheduleNextMidnightRefresh(context: Context) {
         val appCtx = context.applicationContext
         val alarmManager = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-        val nextMidnight = Calendar.getInstance().apply {
-            add(Calendar.DAY_OF_YEAR, 1)
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 5)
-            set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
-
         val intent = Intent(appCtx, WidgetActionReceiver::class.java).apply {
             action = WidgetActionReceiver.ACTION_MIDNIGHT_REFRESH
         }
@@ -43,6 +59,11 @@ object WidgetMidnightScheduler {
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        if (!hasAnyWidgetOf(appCtx, ALL_WIDGET_PROVIDERS)) {
+            runCatching { alarmManager.cancel(pi) }
+            return
+        }
+        val nextMidnight = DateTimeUtil.today().plusDays(1).toStartOfDayMillis() + 5_000L
         scheduleAlarmAt(alarmManager, nextMidnight, pi)
     }
 
@@ -67,6 +88,11 @@ object WidgetMidnightScheduler {
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+
+        if (!hasAnyWidgetOf(appCtx, COURSE_BOUNDARY_PROVIDERS)) {
+            runCatching { alarmManager.cancel(pi) }
+            return
+        }
 
         val pref = app.container.prefs.getSnapshot()
         val today = DateTimeUtil.today()

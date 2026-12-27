@@ -95,26 +95,95 @@ internal fun expandCoursesInRange(
 ): Map<DateYmd, List<CalendarCourseOccurrence>> {
     val activeCourses = courses.filter { !it.isTrashed }
     if (activeCourses.isEmpty()) return emptyMap()
+
+    val semesterMondayEpoch: Long? = DateYmd.parse(semesterStartIso)
+        ?.let { DateTimeUtil.startOfWeek(it, 1).toEpochDay() }
+    val defaultSlot = CourseScheduleEngine.DEFAULT_PERIODS.first()
+    val parsedSlots = HashMap<Int, Triple<PeriodSlot, TimeHm, TimeHm>>(periodMap.size + 1)
+    periodMap.forEach { (period, slot) ->
+        val sHm = TimeHm.parse(slot.startHm) ?: TimeHm(8, 0)
+        val eHm = TimeHm.parse(slot.endHm) ?: TimeHm(8, 45)
+        parsedSlots[period] = Triple(slot, sHm, eHm)
+    }
+    val defaultParsed = Triple(
+        defaultSlot,
+        TimeHm.parse(defaultSlot.startHm) ?: TimeHm(8, 0),
+        TimeHm.parse(defaultSlot.endHm) ?: TimeHm(8, 45)
+    )
+
+    class PreparsedCourse(
+        val course: CourseEntity,
+        val weekMask: Int,
+        val startHm: TimeHm,
+        val endHm: TimeHm,
+        val timeLabel: String
+    )
+
+    val byDow = Array<MutableList<PreparsedCourse>>(8) { mutableListOf() }
+    activeCourses.forEach { c ->
+        val dow = c.dayOfWeek
+        if (dow !in 1..7) return@forEach
+        var mask = 0
+        CourseScheduleEngine.resolvedWeeks(c).forEach { w ->
+            if (w in 1..CourseScheduleEngine.MAX_WEEKS) mask = mask or (1 shl w)
+        }
+        if (mask == 0) return@forEach
+        val startParsed = parsedSlots[c.startPeriod] ?: defaultParsed
+        val endParsed = parsedSlots[c.endPeriod] ?: startParsed
+        val periodText = if (c.startPeriod == c.endPeriod) "第${c.startPeriod}节" else "第${c.startPeriod}-${c.endPeriod}节"
+        byDow[dow].add(
+            PreparsedCourse(
+                course = c,
+                weekMask = mask,
+                startHm = startParsed.second,
+                endHm = endParsed.third,
+                timeLabel = "${startParsed.first.startHm}–${endParsed.first.endHm} · $periodText"
+            )
+        )
+    }
+    for (dow in 1..7) {
+        if (byDow[dow].size > 1) {
+            byDow[dow].sortBy { it.course.startPeriod }
+        }
+    }
+
     val result = linkedMapOf<DateYmd, List<CalendarCourseOccurrence>>()
     var d = start
     while (d <= end) {
-        val (_, dayCourses) = CourseScheduleEngine.coursesForDate(activeCourses, semesterStartIso, d)
-        if (dayCourses.isNotEmpty()) {
-            result[d] = dayCourses.map { c ->
-                val startSlot = periodMap[c.startPeriod] ?: CourseScheduleEngine.DEFAULT_PERIODS.first()
-                val endSlot = periodMap[c.endPeriod] ?: startSlot
-                val startHm = TimeHm.parse(startSlot.startHm) ?: TimeHm(8, 0)
-                val endHm = TimeHm.parse(endSlot.endHm) ?: TimeHm(8, 45)
-                val sMs = d.toMillisAt(startHm.hour, startHm.minute)
-                val eMs = d.toMillisAt(endHm.hour, endHm.minute).coerceAtLeast(sMs + 30 * 60_000L)
-                val periodText = if (c.startPeriod == c.endPeriod) "第${c.startPeriod}节" else "第${c.startPeriod}-${c.endPeriod}节"
-                CalendarCourseOccurrence(
-                    course = c,
-                    date = d,
-                    startMillis = sMs,
-                    endMillis = eMs,
-                    timeLabel = "${startSlot.startHm}–${endSlot.endHm} · $periodText"
-                )
+        val week = if (semesterMondayEpoch == null) {
+            1
+        } else {
+            val diffDays = d.toEpochDay() - semesterMondayEpoch
+            if (diffDays < 0L) {
+                d = d.plusDays(1)
+                continue
+            }
+            ((diffDays / 7L).toInt() + 1).coerceAtLeast(1)
+        }
+        if (week in 1..CourseScheduleEngine.MAX_WEEKS) {
+            val weekBit = 1 shl week
+            val bucket = byDow[d.dayOfWeekIso()]
+            if (bucket.isNotEmpty()) {
+                var dayList: MutableList<CalendarCourseOccurrence>? = null
+                bucket.forEach { pc ->
+                    if ((pc.weekMask and weekBit) != 0) {
+                        val sMs = d.toMillisAt(pc.startHm.hour, pc.startHm.minute)
+                        val eMs = d.toMillisAt(pc.endHm.hour, pc.endHm.minute).coerceAtLeast(sMs + 30 * 60_000L)
+                        val target = dayList ?: ArrayList<CalendarCourseOccurrence>(bucket.size).also { dayList = it }
+                        target.add(
+                            CalendarCourseOccurrence(
+                                course = pc.course,
+                                date = d,
+                                startMillis = sMs,
+                                endMillis = eMs,
+                                timeLabel = pc.timeLabel
+                            )
+                        )
+                    }
+                }
+                if (dayList != null) {
+                    result[d] = dayList!!
+                }
             }
         }
         d = d.plusDays(1)

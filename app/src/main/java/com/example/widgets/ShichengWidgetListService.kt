@@ -11,12 +11,13 @@ import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
 import android.widget.RemoteViewsService
+import android.os.SystemClock
 import com.example.R
 import com.example.ShichengApp
 import com.example.core.*
 import com.example.data.local.*
 import kotlinx.coroutines.runBlocking
-import java.util.Calendar
+import java.util.concurrent.ConcurrentHashMap
 
 internal data class WidgetListRowModel(
     val stableId: Long,
@@ -97,6 +98,45 @@ internal class WidgetDataSnapshot(
 }
 
 internal object WidgetListQueries {
+    private const val ROW_CACHE_TTL_MS = 5_000L
+
+    private data class CachedWidgetRows(
+        val rows: List<WidgetListRowModel>,
+        val cachedAtElapsedMs: Long
+    )
+
+    private val pendingRowsCache = ConcurrentHashMap<Long, CachedWidgetRows>()
+
+    private fun cacheKey(widgetType: Int, appWidgetId: Int): Long =
+        (widgetType.toLong() shl 32) or (appWidgetId.toLong() and 0xFFFF_FFFFL)
+
+    fun cacheRows(widgetType: Int, appWidgetId: Int, rows: List<WidgetListRowModel>) {
+        if (appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) return
+        val now = SystemClock.elapsedRealtime()
+        if (pendingRowsCache.size > 64) {
+            pendingRowsCache.entries.removeIf { now - it.value.cachedAtElapsedMs > ROW_CACHE_TTL_MS }
+        }
+        pendingRowsCache[cacheKey(widgetType, appWidgetId)] = CachedWidgetRows(rows, now)
+    }
+
+    fun consumeCachedRows(widgetType: Int, appWidgetId: Int): List<WidgetListRowModel>? {
+        if (appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) return null
+        val entry = pendingRowsCache.remove(cacheKey(widgetType, appWidgetId)) ?: return null
+        return if (SystemClock.elapsedRealtime() - entry.cachedAtElapsedMs <= ROW_CACHE_TTL_MS) {
+            entry.rows
+        } else {
+            null
+        }
+    }
+
+    fun clearWidgetCache(appWidgetId: Int) {
+        if (appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) return
+        pendingRowsCache.remove(cacheKey(ShichengWidgetListService.TYPE_TASKS, appWidgetId))
+        pendingRowsCache.remove(cacheKey(ShichengWidgetListService.TYPE_AGENDA, appWidgetId))
+        pendingRowsCache.remove(cacheKey(ShichengWidgetListService.TYPE_HABITS, appWidgetId))
+        pendingRowsCache.remove(cacheKey(ShichengWidgetListService.TYPE_COURSES, appWidgetId))
+    }
+
     fun resolveCap(widgetDisplayCount: Int): Int? =
         if (widgetDisplayCount <= 0) null else widgetDisplayCount.coerceIn(3, 20)
 
@@ -232,8 +272,8 @@ internal object WidgetListQueries {
         val today = DateTimeUtil.today()
         val targetDate = today.plusDays(dayOffset)
         val isToday = dayOffset == 0
-        val cal = Calendar.getInstance()
-        val nowMin = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        val nowHm = DateTimeUtil.timeFromMillis(System.currentTimeMillis())
+        val nowMin = nowHm.hour * 60 + nowHm.minute
         val entries = mutableListOf<Pair<Int, WidgetListRowModel>>()
 
         // 1. Calendar Events (exclude Day View task-timebox blocks so tasks aren't duplicated in widget)
@@ -517,8 +557,8 @@ internal object WidgetListQueries {
         val periodMap = CourseScheduleEngine.resolvePeriodMap(snapshot?.getPeriodTimes() ?: app.container.db.utilityDao().getPeriodTimesOnce())
         val (week, todayCourses) = CourseScheduleEngine.coursesForDate(courses, pref.semesterStartDateIso, today)
 
-        val cal = Calendar.getInstance()
-        val nowMin = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        val nowHm = DateTimeUtil.timeFromMillis(System.currentTimeMillis())
+        val nowMin = nowHm.hour * 60 + nowHm.minute
 
         // Identify the first upcoming course for "下节" highlight
         var nextUpcomingId: Long? = null
@@ -647,6 +687,11 @@ private class ShichengWidgetListFactory(
         val app = context.applicationContext as? ShichengApp ?: return
         val mgr = AppWidgetManager.getInstance(context)
         isNarrow = WidgetThemeResolver.resolveSize(mgr, appWidgetId).isNarrow
+        val cached = WidgetListQueries.consumeCachedRows(widgetType, appWidgetId)
+        if (cached != null) {
+            rows = cached
+            return
+        }
         runBlocking {
             val pref = app.container.prefs.getSnapshot()
             val palette = WidgetThemeResolver.resolvePalette(context, pref.widgetThemeMode, pref.themeStyle, pref.widgetBgOpacity)

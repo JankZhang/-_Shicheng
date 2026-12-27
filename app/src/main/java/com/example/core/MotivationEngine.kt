@@ -157,87 +157,93 @@ object MotivationEngine {
         habits: List<HabitEntity>? = null,
         completedRecords: List<CompletedTaskRecordEntity> = emptyList()
     ): DisciplineStreakInfo {
-        val shieldDates = parseShieldDates(shieldDatesCsv)
+        val shieldDays = HashSet<Long>()
+        parseShieldDates(shieldDatesCsv).forEach { iso ->
+            DateYmd.parse(iso)?.let { shieldDays.add(it.toEpochDay()) }
+        }
 
-        val taskCompletedDays = HashSet<String>()
+        val taskCompletedDays = HashSet<Long>()
         CompletedTaskLedger.mergeCompletedTasks(tasks, completedRecords).forEach { t ->
             t.completedAt?.let { ms ->
-                taskCompletedDays.add(DateTimeUtil.fromMillis(ms).toIsoString())
+                taskCompletedDays.add(DateTimeUtil.fromMillis(ms).toEpochDay())
             }
         }
 
-        val focusMinutesByDay = HashMap<String, Int>()
+        val focusSecondsByDay = HashMap<Long, Int>()
         focusSessions.forEach { s ->
             if (s.completed && s.effectiveSeconds > 0) {
-                val iso = DateTimeUtil.fromMillis(s.finishedAt).toIsoString()
-                focusMinutesByDay[iso] = (focusMinutesByDay[iso] ?: 0) + s.effectiveSeconds
+                val ep = DateTimeUtil.fromMillis(s.finishedAt).toEpochDay()
+                focusSecondsByDay[ep] = (focusSecondsByDay[ep] ?: 0) + s.effectiveSeconds
             }
         }
-        val focusQualifiedDays = focusMinutesByDay
-            .filterValues { secs -> secs >= 15 * 60 }
-            .keys
 
-        val habitQualifiedDays = HashSet<String>()
+        val habitQualifiedDays = HashSet<Long>()
         HabitStatsEngine.completedLogs(habitLogs, habits).forEach { log ->
-            habitQualifiedDays.add(log.dateIso)
+            DateYmd.parse(log.dateIso)?.let { habitQualifiedDays.add(it.toEpochDay()) }
         }
 
-        val naturalActiveDays = HashSet<String>().apply {
+        val naturalActiveDays = HashSet<Long>(taskCompletedDays.size + habitQualifiedDays.size + focusSecondsByDay.size).apply {
             addAll(taskCompletedDays)
-            addAll(focusQualifiedDays)
+            focusSecondsByDay.forEach { (ep, secs) ->
+                if (secs >= 15 * 60) add(ep)
+            }
             addAll(habitQualifiedDays)
         }
-        val allQualifiedDays = HashSet<String>(naturalActiveDays).apply {
-            addAll(shieldDates)
+        val allQualifiedDays = HashSet<Long>(naturalActiveDays.size + shieldDays.size).apply {
+            addAll(naturalActiveDays)
+            addAll(shieldDays)
         }
 
-        val todayIso = today.toIsoString()
-        val yesterday = today.plusDays(-1)
-        val yesterdayIso = yesterday.toIsoString()
-        val dayBeforeYesterdayIso = today.plusDays(-2).toIsoString()
+        val todayEpoch = today.toEpochDay()
+        val yesterdayEpoch = todayEpoch - 1L
+        val dayBeforeYesterdayEpoch = todayEpoch - 2L
 
-        val todayTaskLit = todayIso in taskCompletedDays
-        val todayFocusMinutes = (focusMinutesByDay[todayIso] ?: 0) / 60
+        val todayTaskLit = todayEpoch in taskCompletedDays
+        val todayFocusMinutes = (focusSecondsByDay[todayEpoch] ?: 0) / 60
         val todayFocusLit = todayFocusMinutes >= 15
-        val todayHabitLit = todayIso in habitQualifiedDays
-        val todayShielded = todayIso in shieldDates
-        val todayLit = todayIso in allQualifiedDays
+        val todayHabitLit = todayEpoch in habitQualifiedDays
+        val todayShielded = todayEpoch in shieldDays
+        val todayLit = todayEpoch in allQualifiedDays
 
         // Current streak: start from today if lit, else from yesterday if lit (grace period during the day)
         var currentStreak = 0
-        var cursor = if (todayLit) today else yesterday
-        while (cursor.toIsoString() in allQualifiedDays && currentStreak < 3650) {
+        var cursorEpoch = if (todayLit) todayEpoch else yesterdayEpoch
+        while (cursorEpoch in allQualifiedDays && currentStreak < 3650) {
             currentStreak++
-            cursor = cursor.plusDays(-1)
+            cursorEpoch--
         }
 
-        // Longest streak across all qualified days
-        val sortedDates = allQualifiedDays.mapNotNull { DateYmd.parse(it) }.sorted()
+        // Longest streak across all qualified days via primitive LongArray sort (zero string/DateYmd parsing)
+        val sortedEpochs = LongArray(allQualifiedDays.size)
+        var idx = 0
+        allQualifiedDays.forEach { sortedEpochs[idx++] = it }
+        sortedEpochs.sort()
         var longest = 0
         var run = 0
-        var prev: DateYmd? = null
-        sortedDates.forEach { d ->
-            if (prev != null && prev!!.plusDays(1) == d) {
+        for (i in sortedEpochs.indices) {
+            if (i > 0 && sortedEpochs[i] == sortedEpochs[i - 1] + 1L) {
                 run++
             } else {
                 run = 1
             }
             if (run > longest) longest = run
-            prev = d
         }
         if (currentStreak > longest) longest = currentStreak
 
         // Monthly shield quota: 2 base shields/month + 1 bonus shield for each 7 natural active days this month (up to +2)
-        val monthPrefix = String.format("%04d-%02d-", today.year, today.month)
-        val usedThisMonth = shieldDates.count { it.startsWith(monthPrefix) }
-        val naturalDaysThisMonth = naturalActiveDays.count { it.startsWith(monthPrefix) }
+        val monthStartEpoch = DateYmd(today.year, today.month, 1).toEpochDay()
+        val monthEndEpoch = DateYmd(today.year, today.month, DateTimeUtil.daysInMonth(today.year, today.month)).toEpochDay()
+        var usedThisMonth = 0
+        shieldDays.forEach { ep -> if (ep in monthStartEpoch..monthEndEpoch) usedThisMonth++ }
+        var naturalDaysThisMonth = 0
+        naturalActiveDays.forEach { ep -> if (ep in monthStartEpoch..monthEndEpoch) naturalDaysThisMonth++ }
         val bonusThisMonth = (naturalDaysThisMonth / 7).coerceAtMost(2)
         val totalThisMonth = 2 + bonusThisMonth
         val remainingThisMonth = (totalThisMonth - usedThisMonth).coerceAtLeast(0)
 
         val yesterdayMissedAndShieldable =
-            yesterdayIso !in allQualifiedDays &&
-                dayBeforeYesterdayIso in allQualifiedDays &&
+            yesterdayEpoch !in allQualifiedDays &&
+                dayBeforeYesterdayEpoch in allQualifiedDays &&
                 remainingThisMonth > 0
 
         return DisciplineStreakInfo(
@@ -250,7 +256,7 @@ object MotivationEngine {
             todayFocusMinutes = todayFocusMinutes,
             todayShielded = todayShielded,
             yesterdayMissedAndShieldable = yesterdayMissedAndShieldable,
-            yesterdayDateIso = yesterdayIso,
+            yesterdayDateIso = DateTimeUtil.fromEpochDay(yesterdayEpoch).toIsoString(),
             remainingShieldsThisMonth = remainingThisMonth,
             totalShieldsThisMonth = totalThisMonth,
             usedShieldsThisMonth = usedThisMonth,

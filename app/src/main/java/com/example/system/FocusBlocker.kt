@@ -58,6 +58,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 
@@ -569,14 +571,23 @@ class FocusBlockerAccessibilityService : AccessibilityService() {
         val app = applicationContext as? ShichengApp
         if (app != null) {
             scope.launch {
-                app.container.prefs.preferencesFlow.collect { pref ->
-                    cachedBlockerEnabled = pref.appBlockerEnabled
-                    cachedWhitelist = if (pref.blockerWhitelistInitialized) {
-                        pref.blockerWhitelist
-                    } else {
-                        DEFAULT_SYSTEM_WHITELIST
+                app.container.prefs.preferencesFlow
+                    .map { pref ->
+                        Triple(
+                            pref.appBlockerEnabled,
+                            pref.blockerWhitelistInitialized,
+                            pref.blockerWhitelist
+                        )
                     }
-                }
+                    .distinctUntilChanged()
+                    .collect { (enabled, initialized, whitelist) ->
+                        cachedBlockerEnabled = enabled
+                        cachedWhitelist = if (initialized) {
+                            whitelist
+                        } else {
+                            DEFAULT_SYSTEM_WHITELIST
+                        }
+                    }
             }
         }
     }

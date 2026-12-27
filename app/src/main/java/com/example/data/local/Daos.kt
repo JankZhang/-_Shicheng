@@ -514,6 +514,9 @@ interface UtilityDao {
     @Query("DELETE FROM countdowns WHERE id = :id")
     suspend fun deleteCountdownById(id: Long)
 
+    @Query("DELETE FROM countdowns WHERE id IN (:ids)")
+    suspend fun deleteCountdownsByIds(ids: List<Long>)
+
     @Query("SELECT * FROM countdowns WHERE isTrashed = 1 AND purgedAt IS NULL")
     suspend fun getTrashedCountdownsOnce(): List<CountdownEntity>
 
@@ -547,6 +550,9 @@ interface UtilityDao {
 
     @Query("DELETE FROM courses WHERE id = :id")
     suspend fun deleteCourseById(id: Long)
+
+    @Query("DELETE FROM courses WHERE id IN (:ids)")
+    suspend fun deleteCoursesByIds(ids: List<Long>)
 
     @Query("SELECT * FROM courses WHERE isTrashed = 1 AND purgedAt IS NULL")
     suspend fun getTrashedCoursesOnce(): List<CourseEntity>
@@ -634,8 +640,14 @@ interface UtilityDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertScheduledAlarm(alarm: ScheduledAlarmEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertScheduledAlarms(alarms: List<ScheduledAlarmEntity>)
+
     @Query("DELETE FROM scheduled_alarms WHERE requestCode = :requestCode")
     suspend fun deleteScheduledAlarm(requestCode: Int)
+
+    @Query("DELETE FROM scheduled_alarms WHERE requestCode IN (:requestCodes)")
+    suspend fun deleteScheduledAlarmsByRequestCodes(requestCodes: List<Int>)
 
     @Query("DELETE FROM scheduled_alarms WHERE sourceType = :type AND sourceId = :id")
     suspend fun deleteAlarmsForSource(type: String, id: Long)

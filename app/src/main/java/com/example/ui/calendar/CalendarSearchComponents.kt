@@ -124,6 +124,7 @@ data class CalendarSearchDateGroup(
 object CalendarSearchEngine {
     private val YMD_REGEX = Regex("""^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?$""")
     private val MD_REGEX = Regex("""^(\d{1,2})[-/.月](\d{1,2})日?$""")
+    private val WHITESPACE_REGEX = Regex("""\s+""")
 
     fun parseDateToken(token: String, today: DateYmd): DateYmd? {
         val t = token.trim()
@@ -165,7 +166,7 @@ object CalendarSearchEngine {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return emptyList()
 
-        val rawTokens = trimmed.split(Regex("""\s+""")).filter { it.isNotBlank() }
+        val rawTokens = trimmed.split(WHITESPACE_REGEX).filter { it.isNotBlank() }
         val parsedDates = rawTokens.mapNotNull { parseDateToken(it, today) }.distinct()
         val textTokens = rawTokens.filter { parseDateToken(it, today) == null }.map { it.lowercase() }
 
@@ -349,7 +350,7 @@ object CalendarSearchEngine {
     }
 
     fun highlightTerms(text: String, query: String, highlightColor: Color, highlightBg: Color): AnnotatedString {
-        val terms = query.trim().split(Regex("""\s+""")).filter { it.isNotBlank() }
+        val terms = query.trim().split(WHITESPACE_REGEX).filter { it.isNotBlank() }
         if (terms.isEmpty() || text.isEmpty()) return AnnotatedString(text)
         val lower = text.lowercase()
         val ranges = mutableListOf<IntRange>()

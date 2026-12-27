@@ -48,7 +48,7 @@ class FlipToFocusSensorController(context: Context) : SensorEventListener {
         registered = sensorManager?.registerListener(
             this,
             activeSensor,
-            SensorManager.SENSOR_DELAY_GAME
+            SensorManager.SENSOR_DELAY_NORMAL
         ) == true
     }
 
@@ -73,7 +73,7 @@ class FlipToFocusSensorController(context: Context) : SensorEventListener {
                 hasFilteredSample = true
                 filteredZ = rawZ
             } else {
-                filteredZ += 0.25f * (rawZ - filteredZ)
+                filteredZ += 0.45f * (rawZ - filteredZ)
             }
             filteredZ
         }

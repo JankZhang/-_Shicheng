@@ -21,6 +21,38 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.5.2",
+            versionCode = 206,
+            releaseTime = "2026-12-26 23:50",
+            headline = "第七轮全链路逻辑优化：小组件单次查库缓存与闹钟门控、音频DSP降耗、系统日历精准差分及高频计算零分配",
+            items = listOf(
+                ChangelogItem("优化", "桌面可滚动列表小组件（今日任务/议程/习惯/课程）引入短 TTL 一次性消费缓存，消除刷新后 RemoteViewsFactory 二次全表查库与重复构建，并移除内部 Calendar.getInstance() 分配"),
+                ChangelogItem("优化", "专注白噪音合成器预计算和弦频率表、采用递推乘法衰减包络与精确三角恒等式谐波及分支索引回绕，显著降低 44.1kHz 音频线程 CPU 与电量占用"),
+                ChangelogItem("优化", "系统日历同步在更新前比对实际同步字段避免无变更重复写库与虚增计数，仅在导入/更新时触发全量闹钟重建，全天日期 UTC 换算改用零分配 epochDay 计算"),
+                ChangelogItem("优化", "WidgetMidnightScheduler 按实际活跃小组件门控午夜与课程上下课精确闹钟，无对应小组件时跳过查库并自动取消闹钟，并补齐 onDisabled 清理逻辑"),
+                ChangelogItem("优化", "回收站清空、永久删除与批量任务/习惯操作精准区分是否影响提醒，避免无意义全量闹钟重建；批量永久删除改用分块批量清理关联时间块，批量移动跳过冗余分组全表扫描"),
+                ChangelogItem("优化", "月视图 Canvas 绘制将 nativeCanvas 与徽标宽度预缓存提升至循环外；日历课程范围展开预解析节次时间、学期周一与按星期分桶周次位掩码；习惯统计改用 epochDay 整数索引消除逐日字符串分配"),
+                ChangelogItem("优化", "自律连胜计算改用 epochDay 集合与原生 LongArray 排序消除 ISO 字符串往返转换；每日负载评估合并为单遍日程展开消除重复 RRULE/农历计算"),
+                ChangelogItem("优化", "ICS 日历导入时间解析替换为纯数字切片解析，彻底消除批量导入中每条日程的 SimpleDateFormat 实例化开销")
+            )
+        ),
+        AppReleaseNote(
+            versionName = "2.5.1",
+            versionCode = 205,
+            releaseTime = "2026-12-26 23:10",
+            headline = "第六轮全链路逻辑优化：专注节能与通道幂等、热路径正则/时间零分配及仓储/闹钟事务批处理",
+            items = listOf(
+                ChangelogItem("优化", "NotificationChannels.ensureAll 增加进程级原子初始化守卫，消除专注期间每秒重复构建 12 个通知通道及跨进程注册开销"),
+                ChangelogItem("优化", "FocusEngine 与专注屏蔽无障碍服务按相关偏好切片去重订阅，专注计时循环对齐整秒边界减少约 75% 协程唤醒，熄屏及无障碍已连接时自动降频 UsageStats 轮询"),
+                ChangelogItem("优化", "翻转专注重力/加速度传感器采样率由 SENSOR_DELAY_GAME 降至 SENSOR_DELAY_NORMAL（并适配低通滤波系数），大幅降低静置期间传感器功耗"),
+                ChangelogItem("优化", "ShichengViewModel.goalTractionInfo 未置顶目标倒计时时立即短路返回，并对 subtasksById 按列表引用缓存复用"),
+                ChangelogItem("优化", "将重复规则、日历搜索、批量自然语言解析、附件命名及自定义提醒中的热路径 Regex 提升为静态常量，自定义日程提醒改为单次解析；DateTimeUtil 改用线程局部 Calendar 格式化消除 SimpleDateFormat 重复分配"),
+                ChangelogItem("优化", "toggleTaskCompletionInternal 取消完成时跳过前置依赖解析；batchCompleteTasks 无依赖时按目标 ID 分片查询，多轮解锁仅在子任务实际变动时重载子任务表"),
+                ChangelogItem("优化", "课程联动编辑与分组共享更新补齐提醒字段差异比对；purgeExpiredHiddenItems 合并为单事务批量 SQL 删除并改用无闹钟重建回调"),
+                ChangelogItem("优化", "ReminderScheduler.rebuildAllAlarms 将闹钟表的批量删除与写入合并为单次 Room 事务提交，减少逐行落盘次数")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.5.0",
             versionCode = 204,
             releaseTime = "2026-12-20 06:52",

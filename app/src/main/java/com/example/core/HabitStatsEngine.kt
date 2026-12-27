@@ -71,39 +71,72 @@ object HabitStatsEngine {
         freezes: List<HabitFreezeEntity>,
         today: DateYmd = DateTimeUtil.today()
     ): HabitComputedStats {
-        val logMap = logs.associateBy { it.dateIso }
-        val todayIso = today.toIsoString()
-        val todayLog = logMap[todayIso]
-        val parsedFreezes = freezes.mapNotNull { f ->
-            val fStart = DateYmd.parse(f.startDateIso) ?: return@mapNotNull null
-            val fEnd = f.endDateIso?.let { DateYmd.parse(it) }
-            f to (fStart to fEnd)
-        }
-        val todayFreeze = parsedFreezes.firstOrNull { (_, range) ->
-            val (fStart, fEnd) = range
-            today >= fStart && (fEnd == null || today <= fEnd)
-        }?.first
-        val scheduledDays = scheduledWeekdays(habit)
-
-        val checkInLogs = logs.filter { isLogCompleted(habit, it) }
-        val totalCheckIns = checkInLogs.size
-
+        val todayEpoch = today.toEpochDay()
         val start = DateYmd.parse(habit.createdDateIso) ?: today
-        val effectiveStart = minOf(start, checkInLogs.mapNotNull { DateYmd.parse(it.dateIso) }.minOrNull() ?: start)
+        val startEpoch = start.toEpochDay()
+        val goalDays = habit.goalDays
+        val cycleStartEpoch = if (goalDays != null && goalDays > 0) {
+            (habit.cycleStartDateIso?.let { DateYmd.parse(it) } ?: start).toEpochDay()
+        } else {
+            Long.MAX_VALUE
+        }
 
-        // Forward scan for longest streak and current streak
+        val logByEpoch = HashMap<Long, HabitLogEntity>(logs.size * 2)
+        var totalCheckIns = 0
+        var earliestCheckInEpoch = startEpoch
+        var cycleDone = 0
+        logs.forEach { log ->
+            val d = DateYmd.parse(log.dateIso) ?: return@forEach
+            val ep = d.toEpochDay()
+            logByEpoch[ep] = log
+            if (isLogCompleted(habit, log)) {
+                totalCheckIns++
+                if (ep < earliestCheckInEpoch) earliestCheckInEpoch = ep
+                if (goalDays != null && goalDays > 0 && ep >= cycleStartEpoch && ep <= todayEpoch) {
+                    cycleDone++
+                }
+            }
+        }
+
+        val todayLog = logByEpoch[todayEpoch]
+        val freezeStarts = LongArray(freezes.size)
+        val freezeEnds = LongArray(freezes.size)
+        var freezeCount = 0
+        var todayFreeze: HabitFreezeEntity? = null
+        freezes.forEach { f ->
+            val fStart = DateYmd.parse(f.startDateIso) ?: return@forEach
+            val fEnd = f.endDateIso?.let { DateYmd.parse(it) }
+            val sEp = fStart.toEpochDay()
+            val eEp = fEnd?.toEpochDay() ?: Long.MAX_VALUE
+            freezeStarts[freezeCount] = sEp
+            freezeEnds[freezeCount] = eEp
+            freezeCount++
+            if (todayFreeze == null && todayEpoch >= sEp && todayEpoch <= eEp) {
+                todayFreeze = f
+            }
+        }
+
+        var scheduledMask = 0
+        scheduledWeekdays(habit).forEach { dow ->
+            if (dow in 1..7) scheduledMask = scheduledMask or (1 shl dow)
+        }
+
+        // Forward scan for longest streak and current streak (pure epochDay arithmetic, zero string allocations)
         var longest = 0
         var running = 0
-        var cursor = effectiveStart
+        var curEpoch = earliestCheckInEpoch
         var safety = 0
-        while (cursor <= today && safety++ < 4000) {
-            val iso = cursor.toIsoString()
-            val log = logMap[iso]
-            val frozen = parsedFreezes.any { (_, range) ->
-                val (fStart, fEnd) = range
-                cursor >= fStart && (fEnd == null || cursor <= fEnd)
+        while (curEpoch <= todayEpoch && safety++ < 4000) {
+            val log = logByEpoch[curEpoch]
+            var frozen = false
+            for (i in 0 until freezeCount) {
+                if (curEpoch >= freezeStarts[i] && curEpoch <= freezeEnds[i]) {
+                    frozen = true
+                    break
+                }
             }
-            val scheduled = cursor.dayOfWeekIso() in scheduledDays
+            val dow = (((curEpoch + 3L) % 7L + 7L) % 7L).toInt() + 1
+            val scheduled = (scheduledMask and (1 shl dow)) != 0
 
             when {
                 isLogCompleted(habit, log) -> {
@@ -119,31 +152,18 @@ object HabitStatsEngine {
                 !scheduled -> {
                     // neutral
                 }
-                cursor == today -> {
+                curEpoch == todayEpoch -> {
                     // today not yet checked does NOT break streak
                 }
                 else -> {
                     running = 0
                 }
             }
-            cursor = cursor.plusDays(1)
+            curEpoch++
         }
 
         val currentStreak = running
-
-        // Cycle progress
-        var cycleDone = 0
-        var cycleCompleted = false
-        val goalDays = habit.goalDays
-        if (goalDays != null && goalDays > 0) {
-            val cycleStart = habit.cycleStartDateIso?.let { DateYmd.parse(it) } ?: start
-            cycleDone = checkInLogs.count {
-                val d = DateYmd.parse(it.dateIso)
-                d != null && d >= cycleStart && d <= today
-            }
-            cycleCompleted = cycleDone >= goalDays
-        }
-
+        val cycleCompleted = goalDays != null && goalDays > 0 && cycleDone >= goalDays
         val todayVal = if (todayLog != null && !todayLog.isSkipped) todayLog.value else 0
         val isTodayChecked = if (habit.isNumeric) todayVal >= habit.targetValue.coerceAtLeast(1) else todayVal > 0
 

@@ -175,7 +175,7 @@ object MotivationAdvancedEngine {
         targetDate: DateYmd = DateTimeUtil.today(),
         dailyRoutineJson: String = ""
     ): DayLoadEstimate {
-        val intervals = collectBusyIntervals(
+        val (intervals, activeEventCount) = collectBusyIntervalsWithEventCount(
             events = events,
             coursesToday = coursesToday,
             periodTimes = periodTimes,
@@ -191,16 +191,6 @@ object MotivationAdvancedEngine {
             free >= 480 -> "今日档期宽松，适合攻克深度任务"
             free >= 240 -> "档期适中，建议为重点任务留出整块时间"
             else -> "今日日程较满，专注守住 1~2 件最核心事项即可"
-        }
-        val activeEventCount = events.count { ev ->
-            !ev.isTrashed && RecurrenceEngine.resolveEventOccurrenceOnDate(
-                startTime = ev.startTime,
-                endTime = ev.endTime,
-                isAllDay = ev.isAllDay,
-                recurrenceRule = ev.recurrenceRule,
-                exceptionDatesCsv = ev.exceptionDatesCsv,
-                targetDate = targetDate
-            ) != null
         }
         return DayLoadEstimate(
             busyMinutes = busy,
@@ -218,11 +208,29 @@ object MotivationAdvancedEngine {
         busyBlocks: List<BusyBlockEntity>,
         targetDate: DateYmd = DateTimeUtil.today(),
         dailyRoutineJson: String = ""
-    ): List<Pair<Int, Int>> {
+    ): List<Pair<Int, Int>> = collectBusyIntervalsWithEventCount(
+        events = events,
+        coursesToday = coursesToday,
+        periodTimes = periodTimes,
+        busyBlocks = busyBlocks,
+        targetDate = targetDate,
+        dailyRoutineJson = dailyRoutineJson
+    ).first
+
+    private fun collectBusyIntervalsWithEventCount(
+        events: List<CalendarEventEntity>,
+        coursesToday: List<CourseEntity>,
+        periodTimes: List<PeriodTimeEntity>,
+        busyBlocks: List<BusyBlockEntity>,
+        targetDate: DateYmd = DateTimeUtil.today(),
+        dailyRoutineJson: String = ""
+    ): Pair<List<Pair<Int, Int>>, Int> {
         val dayStart = targetDate.toStartOfDayMillis()
         val dayEnd = targetDate.plusDays(1).toStartOfDayMillis()
         val result = mutableListOf<Pair<Int, Int>>()
-        events.filter { !it.isTrashed && !it.isAllDay }.forEach { ev ->
+        var activeEventCount = 0
+        events.forEach { ev ->
+            if (ev.isTrashed) return@forEach
             val occ = RecurrenceEngine.resolveEventOccurrenceOnDate(
                 startTime = ev.startTime,
                 endTime = ev.endTime,
@@ -231,6 +239,8 @@ object MotivationAdvancedEngine {
                 exceptionDatesCsv = ev.exceptionDatesCsv,
                 targetDate = targetDate
             ) ?: return@forEach
+            activeEventCount++
+            if (ev.isAllDay) return@forEach
             val clampedStart = occ.first.coerceAtLeast(dayStart)
             val clampedEnd = occ.second.coerceAtMost(dayEnd)
             if (clampedEnd > clampedStart) {
@@ -267,7 +277,7 @@ object MotivationAdvancedEngine {
                 }
             }
         }
-        return result
+        return result to activeEventCount
     }
 
     private fun mergeIntervals(

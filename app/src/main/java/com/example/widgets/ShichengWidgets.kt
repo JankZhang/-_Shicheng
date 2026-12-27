@@ -309,6 +309,7 @@ object WidgetRenderer {
             } else {
                 rv.setViewVisibility(R.id.widget_footer, View.GONE)
             }
+            WidgetListQueries.cacheRows(ShichengWidgetListService.TYPE_TASKS, appWidgetId, snap.rows)
             mgr.updateAppWidget(appWidgetId, rv)
         }
         mgr.notifyAppWidgetViewDataChanged(ids, R.id.widget_list_view)
@@ -379,6 +380,7 @@ object WidgetRenderer {
             } else {
                 rv.setViewVisibility(R.id.widget_footer, View.GONE)
             }
+            WidgetListQueries.cacheRows(ShichengWidgetListService.TYPE_AGENDA, appWidgetId, snap.rows)
             mgr.updateAppWidget(appWidgetId, rv)
         }
         mgr.notifyAppWidgetViewDataChanged(ids, R.id.widget_list_view)
@@ -499,6 +501,7 @@ object WidgetRenderer {
             } else {
                 rv.setViewVisibility(R.id.widget_footer, View.GONE)
             }
+            WidgetListQueries.cacheRows(ShichengWidgetListService.TYPE_HABITS, appWidgetId, snap.rows)
             mgr.updateAppWidget(appWidgetId, rv)
         }
         mgr.notifyAppWidgetViewDataChanged(ids, R.id.widget_list_view)
@@ -907,6 +910,7 @@ object WidgetRenderer {
             } else {
                 rv.setViewVisibility(R.id.widget_footer, View.GONE)
             }
+            WidgetListQueries.cacheRows(ShichengWidgetListService.TYPE_COURSES, appWidgetId, snap.rows)
             mgr.updateAppWidget(appWidgetId, rv)
         }
         mgr.notifyAppWidgetViewDataChanged(ids, R.id.widget_list_view)
@@ -1405,7 +1409,16 @@ abstract class BaseShichengWidgetProvider : AppWidgetProvider() {
 
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
         super.onDeleted(context, appWidgetIds)
-        appWidgetIds.forEach { WidgetInstanceStore.clearWidget(context, it) }
+        appWidgetIds.forEach {
+            WidgetInstanceStore.clearWidget(context, it)
+            WidgetListQueries.clearWidgetCache(it)
+        }
+    }
+
+    override fun onDisabled(context: Context) {
+        super.onDisabled(context)
+        WidgetMidnightScheduler.scheduleNextMidnightRefresh(context)
+        WidgetMidnightScheduler.scheduleNextCourseBoundaryRefreshAsync(context)
     }
 
     abstract suspend fun render(context: Context, mgr: AppWidgetManager, ids: IntArray)

@@ -12,6 +12,7 @@ import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.os.SystemClock
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
@@ -29,6 +30,8 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 enum class FocusPhase(val label: String) {
     IDLE("准备就绪"),
@@ -178,42 +181,69 @@ class FocusEngine(
     private val soundscape = FocusSoundscapeEngine()
     private val secondarySoundscape = FocusSoundscapeEngine()
 
+    private data class FocusEnginePrefSlice(
+        val appBlockerEnabled: Boolean,
+        val focusAutoDndEnabled: Boolean,
+        val focusFlowtimeAutoOvertime: Boolean,
+        val blockerWhitelistInitialized: Boolean,
+        val blockerWhitelist: Set<String>,
+        val focusSecondarySoundTrack: String,
+        val focusSecondarySoundVolume: Float,
+        val breakKeepBlockingEnabled: Boolean,
+        val focusPomodoroMinutes: Int
+    )
+
     init {
         soundscape.setVolume(loadSavedSoundVolume())
         // Restore any in-progress or paused focus session synchronously before preferencesFlow collects
         restoreRuntimeSnapshot()
 
         scope.launch {
-            prefs.preferencesFlow.collect { p ->
-                cachedBlockerEnabled = p.appBlockerEnabled
-                cachedAutoDndEnabled = p.focusAutoDndEnabled
-                cachedFlowtimeAutoOvertime = p.focusFlowtimeAutoOvertime
-                cachedEffectiveWhitelist = if (p.blockerWhitelistInitialized) {
-                    p.blockerWhitelist
-                } else {
-                    FocusBlockerAccessibilityService.DEFAULT_SYSTEM_WHITELIST
-                }
-                val rawSecTrack = FocusSoundTrack.entries.firstOrNull { it.name == p.focusSecondarySoundTrack }
-                val secTrack = rawSecTrack?.takeIf { it != _state.value.soundTrack }
-                if (rawSecTrack != null && secTrack == null) {
-                    secondarySoundscape.stop()
-                }
-                secondarySoundscape.setVolume(p.focusSecondarySoundVolume)
-                val base = _state.value.copy(
-                    breakKeepBlocking = p.breakKeepBlockingEnabled,
-                    secondarySoundTrack = secTrack,
-                    secondarySoundVolume = p.focusSecondarySoundVolume
-                )
-                _state.value = if (base.phase == FocusPhase.IDLE) {
-                    base.copy(
-                        displaySeconds = p.focusPomodoroMinutes * 60,
-                        totalPhaseSeconds = p.focusPomodoroMinutes * 60
+            prefs.preferencesFlow
+                .map { p ->
+                    FocusEnginePrefSlice(
+                        appBlockerEnabled = p.appBlockerEnabled,
+                        focusAutoDndEnabled = p.focusAutoDndEnabled,
+                        focusFlowtimeAutoOvertime = p.focusFlowtimeAutoOvertime,
+                        blockerWhitelistInitialized = p.blockerWhitelistInitialized,
+                        blockerWhitelist = p.blockerWhitelist,
+                        focusSecondarySoundTrack = p.focusSecondarySoundTrack,
+                        focusSecondarySoundVolume = p.focusSecondarySoundVolume,
+                        breakKeepBlockingEnabled = p.breakKeepBlockingEnabled,
+                        focusPomodoroMinutes = p.focusPomodoroMinutes
                     )
-                } else {
-                    base
                 }
-                syncBlockerMonitor()
-            }
+                .distinctUntilChanged()
+                .collect { p ->
+                    cachedBlockerEnabled = p.appBlockerEnabled
+                    cachedAutoDndEnabled = p.focusAutoDndEnabled
+                    cachedFlowtimeAutoOvertime = p.focusFlowtimeAutoOvertime
+                    cachedEffectiveWhitelist = if (p.blockerWhitelistInitialized) {
+                        p.blockerWhitelist
+                    } else {
+                        FocusBlockerAccessibilityService.DEFAULT_SYSTEM_WHITELIST
+                    }
+                    val rawSecTrack = FocusSoundTrack.entries.firstOrNull { it.name == p.focusSecondarySoundTrack }
+                    val secTrack = rawSecTrack?.takeIf { it != _state.value.soundTrack }
+                    if (rawSecTrack != null && secTrack == null) {
+                        secondarySoundscape.stop()
+                    }
+                    secondarySoundscape.setVolume(p.focusSecondarySoundVolume)
+                    val base = _state.value.copy(
+                        breakKeepBlocking = p.breakKeepBlockingEnabled,
+                        secondarySoundTrack = secTrack,
+                        secondarySoundVolume = p.focusSecondarySoundVolume
+                    )
+                    _state.value = if (base.phase == FocusPhase.IDLE) {
+                        base.copy(
+                            displaySeconds = p.focusPomodoroMinutes * 60,
+                            totalPhaseSeconds = p.focusPomodoroMinutes * 60
+                        )
+                    } else {
+                        base
+                    }
+                    syncBlockerMonitor()
+                }
         }
     }
 
@@ -1068,6 +1098,7 @@ class FocusEngine(
                 val cur = _state.value
                 if (cur.phase == FocusPhase.IDLE || cur.isPaused) break
                 val elapsedMs = accumulatedActiveMs + (SystemClock.elapsedRealtime() - lastResumeElapsedMs).coerceAtLeast(0L)
+                val nextDelayMs: Long
                 if (cur.phase == FocusPhase.STOPWATCH || cur.phase == FocusPhase.FLOW_OVERTIME) {
                     val secs = (elapsedMs / 1000L).toInt()
                     if (secs != cur.displaySeconds) {
@@ -1076,6 +1107,7 @@ class FocusEngine(
                         // Native Chronometer drives stopwatch ticking on desktop; sync only on minute boundary
                         if (secs % 60 == 0) onWidgetTick()
                     }
+                    nextDelayMs = (1000L - (elapsedMs % 1000L)).coerceIn(20L, 1000L)
                 } else {
                     val remMs = (targetDurationMs - elapsedMs).coerceAtLeast(0L)
                     val remSecs = ((remMs + 999L) / 1000L).toInt()
@@ -1089,8 +1121,9 @@ class FocusEngine(
                         onPhaseCompleted()
                         break
                     }
+                    nextDelayMs = (((remMs - 1L) % 1000L) + 1L).coerceIn(20L, 1000L)
                 }
-                delay(250L)
+                delay(nextDelayMs)
             }
         }
         syncBlockerMonitor()
@@ -1107,16 +1140,24 @@ class FocusEngine(
         }
         if (blockerMonitorJob?.isActive == true) return
         UsageStatsBlockerMonitor.resetTracking()
+        val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         blockerMonitorJob = scope.launch(Dispatchers.Default) {
             FocusBlockerFilter.ensureInitialized(context)
             while (isActive) {
                 val st = _state.value
                 if (!st.isBlockingEligible || !cachedBlockerEnabled) break
-                UsageStatsBlockerMonitor.pollAndBlockIfNeeded(
-                    context = context,
-                    effectiveWhitelist = cachedEffectiveWhitelist
-                )
-                delay(350L)
+                val interactive = powerManager?.isInteractive != false
+                if (interactive) {
+                    UsageStatsBlockerMonitor.pollAndBlockIfNeeded(
+                        context = context,
+                        effectiveWhitelist = cachedEffectiveWhitelist
+                    )
+                    // When AccessibilityService is connected, it pushes window changes in <1ms;
+                    // drop UsageStats polling to a low-frequency fallback to cut Binder IPC.
+                    delay(if (FocusBlockerAccessibilityService.isServiceConnected) 1500L else 350L)
+                } else {
+                    delay(1500L)
+                }
             }
         }
     }

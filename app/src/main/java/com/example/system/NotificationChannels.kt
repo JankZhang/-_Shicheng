@@ -4,8 +4,11 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
+import java.util.concurrent.atomic.AtomicBoolean
 
 object NotificationChannels {
+    private val initialized = AtomicBoolean(false)
+
     const val TASK = "shicheng_task"
     const val EVENT = "shicheng_event"
     const val HABIT = "shicheng_habit"
@@ -19,8 +22,9 @@ object NotificationChannels {
     const val FOCUS_BLOCK_ALERT = "shicheng_focus_block_alert"
     const val ACHIEVEMENT = "shicheng_achievement"
 
-    fun ensureAll(context: Context) {
+    fun ensureAll(context: Context, force: Boolean = false) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        if (!force && initialized.get()) return
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val channels = listOf(
             NotificationChannel(TASK, "任务提醒", NotificationManager.IMPORTANCE_HIGH).apply {
@@ -76,5 +80,6 @@ object NotificationChannels {
             }
         )
         nm.createNotificationChannels(channels)
+        initialized.set(true)
     }
 }

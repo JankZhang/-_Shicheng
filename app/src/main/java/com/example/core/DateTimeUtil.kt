@@ -1,10 +1,7 @@
 package com.example.core
 
 import androidx.compose.runtime.Immutable
-import java.text.SimpleDateFormat
 import java.util.Calendar
-import java.util.Date
-import java.util.Locale
 import java.util.TimeZone
 
 /**
@@ -288,7 +285,19 @@ object DateTimeUtil {
     }
 
     fun formatFullDateTime(millis: Long): String {
-        return SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(Date(millis))
+        val cal = threadCal()
+        cal.timeInMillis = millis
+        return buildString(16) {
+            appendFourDigits(cal.get(Calendar.YEAR))
+            append('-')
+            appendTwoDigits(cal.get(Calendar.MONTH) + 1)
+            append('-')
+            appendTwoDigits(cal.get(Calendar.DAY_OF_MONTH))
+            append(' ')
+            appendTwoDigits(cal.get(Calendar.HOUR_OF_DAY))
+            append(':')
+            appendTwoDigits(cal.get(Calendar.MINUTE))
+        }
     }
 
     fun formatCompactDateTime(millis: Long, today: DateYmd = today()): String {
@@ -302,12 +311,21 @@ object DateTimeUtil {
         }
     }
 
-    fun formatDateFileStamp(millis: Long = System.currentTimeMillis()): String {
-        return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(millis))
-    }
+    fun formatDateFileStamp(millis: Long = System.currentTimeMillis()): String =
+        fromMillis(millis).toIsoString()
 
     fun formatBackupStamp(millis: Long = System.currentTimeMillis()): String {
-        return SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(millis))
+        val cal = threadCal()
+        cal.timeInMillis = millis
+        return buildString(15) {
+            appendFourDigits(cal.get(Calendar.YEAR))
+            appendTwoDigits(cal.get(Calendar.MONTH) + 1)
+            appendTwoDigits(cal.get(Calendar.DAY_OF_MONTH))
+            append('-')
+            appendTwoDigits(cal.get(Calendar.HOUR_OF_DAY))
+            appendTwoDigits(cal.get(Calendar.MINUTE))
+            appendTwoDigits(cal.get(Calendar.SECOND))
+        }
     }
 
     fun defaultNonAllDayStartFor(date: DateYmd): Pair<Long, Long> {

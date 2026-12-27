@@ -17,7 +17,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
@@ -198,6 +197,8 @@ internal class CalendarCanvasPaints(
         textAlign = Paint.Align.CENTER
         typeface = boldTf
     }
+    val restBadgeWidth: Float = badgeBold.measureText("休")
+    val workBadgeWidth: Float = badgeBold.measureText("班")
 }
 
 @Composable
@@ -327,6 +328,9 @@ internal fun CalendarCellsCanvasGrid(
         val subFm = paints.subNormal.fontMetrics
         val badgeFm = paints.badgeBold.fontMetrics
         val badgeTextH = badgeFm.descent - badgeFm.ascent
+        val oneDpPx = 1.dp.toPx()
+        val dotBottomOffsetPx = 4.5.dp.toPx()
+        val nativeCanvas = drawContext.canvas.nativeCanvas
 
         for (idx in 0 until count) {
             val row = idx / 7
@@ -374,7 +378,7 @@ internal fun CalendarCellsCanvasGrid(
             // 2. Corner holiday badge (休 / 班)
             if (showHolidays && (isRest || isWork)) {
                 val label = if (isRest) "休" else "班"
-                val bTextW = paints.badgeBold.measureText(label)
+                val bTextW = if (isRest) paints.restBadgeWidth else paints.workBadgeWidth
                 val bw = bTextW + badgePadH * 2f
                 val bh = badgeTextH + badgePadV * 2f
                 val bLeft = left + w - bw - badgeMargin
@@ -396,9 +400,7 @@ internal fun CalendarCellsCanvasGrid(
                     else -> errorArgb
                 }
                 val bBaseline = bTop + bh * 0.5f - (badgeFm.ascent + badgeFm.descent) * 0.5f
-                drawIntoCanvas { canvas ->
-                    canvas.nativeCanvas.drawText(label, bLeft + bw * 0.5f, bBaseline, paints.badgeBold)
-                }
+                nativeCanvas.drawText(label, bLeft + bw * 0.5f, bBaseline, paints.badgeBold)
             }
 
             // 3. Day number
@@ -411,9 +413,7 @@ internal fun CalendarCellsCanvasGrid(
                 else -> onSurfaceArgb
             }
             val dayBaseline = dayCenterY - (dayFm.ascent + dayFm.descent) * 0.5f
-            drawIntoCanvas { canvas ->
-                canvas.nativeCanvas.drawText(DAY_NUMBER_STRINGS[d.day], cx, dayBaseline, dayPaint)
-            }
+            nativeCanvas.drawText(DAY_NUMBER_STRINGS[d.day], cx, dayBaseline, dayPaint)
 
             // 4. Sub-label (Lunar / Solar term / Festival)
             if (sub.text.isNotEmpty()) {
@@ -455,12 +455,10 @@ internal fun CalendarCellsCanvasGrid(
                         if (inMonth) onSurfaceVar82Argb else onSurfaceVar36Argb
                 }
                 val subBaseline = subCenterY - (subFm.ascent + subFm.descent) * 0.5f
-                drawIntoCanvas { canvas ->
-                    canvas.nativeCanvas.drawText(displaySub, cx, subBaseline, subPaint)
-                }
+                nativeCanvas.drawText(displaySub, cx, subBaseline, subPaint)
 
                 if (sub.kind == CalendarSubLabelKind.LUNAR_MONTH_FIRST && inMonth) {
-                    val lineY = subCenterY + (subFm.descent - subFm.ascent) * 0.5f + 1.dp.toPx()
+                    val lineY = subCenterY + (subFm.descent - subFm.ascent) * 0.5f + oneDpPx
                     drawRoundRect(
                         color = if (isSelected) palette.onPrimary.copy(alpha = 0.72f) else palette.primary.copy(alpha = 0.48f),
                         topLeft = Offset(cx - underlineW * 0.5f, lineY),
@@ -481,7 +479,7 @@ internal fun CalendarCellsCanvasGrid(
                 (if (hasTask) 1 else 0) +
                 (if (hasCourse) 1 else 0)
             if (dotCount > 0) {
-                val dotY = top + h - 4.5.dp.toPx()
+                val dotY = top + h - dotBottomOffsetPx
                 val startX = cx - (dotCount - 1) * dotGap * 0.5f
                 var slot = 0
                 if (evCount >= 1) {

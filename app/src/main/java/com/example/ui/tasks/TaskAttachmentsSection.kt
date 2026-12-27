@@ -532,13 +532,15 @@ private fun savePickedImage(context: android.content.Context, uri: Uri): Result<
     }
 }
 
+private val SAFE_EXT_REGEX = Regex("[^A-Za-z0-9]")
+
 private fun savePickedFile(context: android.content.Context, uri: Uri): Result<Pair<File, String>> {
     val reportedSize = queryFileSize(context, uri)
     if (reportedSize > MAX_FILE_ATTACHMENT_BYTES) {
         return Result.failure(IllegalArgumentException("文件超过 20 MB 限制"))
     }
     val name = queryFileName(context, uri) ?: "file_${System.currentTimeMillis()}"
-    val safeExt = name.substringAfterLast('.', "").take(8).replace(Regex("[^A-Za-z0-9]"), "")
+    val safeExt = name.substringAfterLast('.', "").take(8).replace(SAFE_EXT_REGEX, "")
     val dir = File(context.filesDir, "attachments").apply { mkdirs() }
     val outFile = File(dir, "file_${System.currentTimeMillis()}" + if (safeExt.isNotEmpty()) ".$safeExt" else "")
     return try {

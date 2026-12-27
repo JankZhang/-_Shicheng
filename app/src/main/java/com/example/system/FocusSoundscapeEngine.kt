@@ -295,9 +295,9 @@ class FocusSoundscapeEngine {
             bufR[posR] = inR + lpR * 0.42f - lpC * 0.16f
             bufCross[posC] = (inL + inR) * 0.5f + (lpL + lpR) * 0.22f
 
-            posL = (posL + 1) % bufL.size
-            posR = (posR + 1) % bufR.size
-            posC = (posC + 1) % bufCross.size
+            if (++posL >= bufL.size) posL = 0
+            if (++posR >= bufR.size) posR = 0
+            if (++posC >= bufCross.size) posC = 0
 
             val dry = 1f - wet * 0.35f
             outL = inL * dry + (lpL * 0.72f + lpC * 0.28f) * wet
@@ -315,6 +315,11 @@ class FocusSoundscapeEngine {
         var ageSamples = 0
         var decayRate = 0.00004
         var attackSamples = 400
+        var invAttackSamples = 1.0 / 400.0
+        var decayMult = 1.0
+        var brightMult = 1.0
+        var decayEnv = 1.0
+        var brightEnv = 1.0
         var velocity = 0.5f
         var panL = 0.707f
         var panR = 0.707f
@@ -338,30 +343,42 @@ class FocusSoundscapeEngine {
             ageSamples = 0
             decayRate = 4.6 / (decaySeconds * SAMPLE_RATE)
             attackSamples = ((attackMs / 1000.0) * SAMPLE_RATE).toInt().coerceAtLeast(16)
+            invAttackSamples = 1.0 / attackSamples.toDouble()
+            h2DecayBoost = h2Boost
+            decayMult = exp(-decayRate)
+            brightMult = exp(-decayRate * h2DecayBoost)
+            decayEnv = 1.0
+            brightEnv = 1.0
             velocity = vel
             val angle = ((pan.coerceIn(-1f, 1f) + 1f) * 0.25 * PI)
             panL = cos(angle).toFloat()
             panR = sin(angle).toFloat()
             h2Weight = h2
             h3Weight = h3
-            h2DecayBoost = h2Boost
         }
 
         fun sample(): Float {
             if (!active) return 0f
             val env = if (ageSamples < attackSamples) {
-                ageSamples.toDouble() / attackSamples.toDouble()
+                ageSamples * invAttackSamples
             } else {
-                exp(-(ageSamples - attackSamples) * decayRate)
+                val cur = decayEnv
+                decayEnv *= decayMult
+                cur
             }
             if (env < 0.0004 && ageSamples > attackSamples) {
                 active = false
                 return 0f
             }
-            val brightEnv = exp(-ageSamples * decayRate * h2DecayBoost)
-            val s = sin(phase) +
-                h2Weight * brightEnv * sin(phase * 2.0) +
-                h3Weight * brightEnv * brightEnv * sin(phase * 3.0)
+            val curBright = brightEnv
+            brightEnv *= brightMult
+            val s1 = sin(phase)
+            val c1 = cos(phase)
+            val s2 = 2.0 * s1 * c1
+            val s3 = s1 * (3.0 - 4.0 * s1 * s1)
+            val s = s1 +
+                h2Weight * curBright * s2 +
+                h3Weight * curBright * curBright * s3
             phase += phaseInc
             if (phase >= TWO_PI) phase -= TWO_PI
             ageSamples++
@@ -394,13 +411,15 @@ class FocusSoundscapeEngine {
         )
         private val chordPadRoots = intArrayOf(48, 45, 41, 43) // C3, A2, F2, G2
         private val chordPadFifths = intArrayOf(55, 52, 48, 50) // G3, E3, C3, D3
+        private val chordPadRootFreqs = DoubleArray(chordPadRoots.size) { midiToFreq(chordPadRoots[it]) }
+        private val chordPadFifthFreqs = DoubleArray(chordPadFifths.size) { midiToFreq(chordPadFifths[it]) }
 
         private var stepIndex = 0
         private var samplesUntilNextNote = 0
         private var padPhase1 = 0.0
         private var padPhase2 = 0.0
-        private var padFreq1 = midiToFreq(48)
-        private var padFreq2 = midiToFreq(55)
+        private var padFreq1 = chordPadRootFreqs[0]
+        private var padFreq2 = chordPadFifthFreqs[0]
         private var lfoPhase = 0.0
         private val stepBaseSamples = (SAMPLE_RATE * 0.86).toInt()
 
@@ -453,13 +472,16 @@ class FocusSoundscapeEngine {
 
             // Smoothly glide warm background pad to current chord
             val currentBar = ((stepIndex - 1 + melodySteps.size) % melodySteps.size) / 8
-            val targetF1 = midiToFreq(chordPadRoots[currentBar])
-            val targetF2 = midiToFreq(chordPadFifths[currentBar])
+            val targetF1 = chordPadRootFreqs[currentBar]
+            val targetF2 = chordPadFifthFreqs[currentBar]
             padFreq1 += (targetF1 - padFreq1) * 0.00018
             padFreq2 += (targetF2 - padFreq2) * 0.00018
-            padPhase1 = (padPhase1 + TWO_PI * padFreq1 / SAMPLE_RATE) % TWO_PI
-            padPhase2 = (padPhase2 + TWO_PI * padFreq2 / SAMPLE_RATE) % TWO_PI
-            lfoPhase = (lfoPhase + TWO_PI * 0.11 / SAMPLE_RATE) % TWO_PI
+            padPhase1 += TWO_PI * padFreq1 / SAMPLE_RATE
+            if (padPhase1 >= TWO_PI) padPhase1 -= TWO_PI
+            padPhase2 += TWO_PI * padFreq2 / SAMPLE_RATE
+            if (padPhase2 >= TWO_PI) padPhase2 -= TWO_PI
+            lfoPhase += TWO_PI * 0.11 / SAMPLE_RATE
+            if (lfoPhase >= TWO_PI) lfoPhase -= TWO_PI
 
             val padBreath = (0.085 + 0.025 * sin(lfoPhase)).toFloat()
             val padSample = (sin(padPhase1) * 0.65 + sin(padPhase2) * 0.35).toFloat() * padBreath
@@ -515,13 +537,14 @@ class FocusSoundscapeEngine {
             66, 69, 74, 71, 69, 66
         )
         private val bassNotes = intArrayOf(55, 52, 48, 50) // G3, E3, C3, D3
+        private val bassFreqs = DoubleArray(bassNotes.size) { midiToFreq(bassNotes[it]) }
 
         private var step = 0
         private var countdown = 0
         private val stepSamples = (SAMPLE_RATE * 0.68).toInt()
         private var shimmerPhase = 0.0
         private var padPhase = 0.0
-        private var padFreq = midiToFreq(55)
+        private var padFreq = bassFreqs[0]
 
         override fun nextStereoSample() {
             if (countdown <= 0) {
@@ -561,10 +584,12 @@ class FocusSoundscapeEngine {
             countdown--
 
             val currentBar = ((step - 1 + melody.size) % melody.size) / 6
-            val targetPad = midiToFreq(bassNotes[currentBar])
+            val targetPad = bassFreqs[currentBar]
             padFreq += (targetPad - padFreq) * 0.00015
-            padPhase = (padPhase + TWO_PI * padFreq / SAMPLE_RATE) % TWO_PI
-            shimmerPhase = (shimmerPhase + TWO_PI * 0.16 / SAMPLE_RATE) % TWO_PI
+            padPhase += TWO_PI * padFreq / SAMPLE_RATE
+            if (padPhase >= TWO_PI) padPhase -= TWO_PI
+            shimmerPhase += TWO_PI * 0.16 / SAMPLE_RATE
+            if (shimmerPhase >= TWO_PI) shimmerPhase -= TWO_PI
 
             val bed = (sin(padPhase) * (0.065 + 0.018 * sin(shimmerPhase))).toFloat()
             var l = bed

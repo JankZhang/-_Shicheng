@@ -640,31 +640,44 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
         DisciplineStreakInfo()
     )
 
-    val goalTractionInfo: StateFlow<GoalTractionInfo?> = combine(
-        combine(countdowns, tasks, subtasks, completedTaskRecords, focusSessions) { cd, t, subs, c, f ->
-            GoalDataSlice(cd, t, subs, c, f)
-        },
-        appPrefs.map {
-            Triple(it.pinnedGoalCountdownId, it.pinnedGoalLinkTag, it.weekStartDay)
-        }.distinctUntilChanged(),
-        currentDate
-    ) { data, (pinnedId, linkTag, weekStartDay), today ->
-        val pinned = data.countdowns.firstOrNull { it.id == pinnedId && !it.isTrashed }
-        MotivationAdvancedEngine.computeGoalTraction(
-            countdown = pinned,
-            linkTag = linkTag,
-            tasks = data.tasks,
-            focusSessions = data.focusSessions,
-            weekStartDay = weekStartDay,
-            today = today,
-            completedRecords = data.completedTaskRecords,
-            subtasksById = data.subtasks.associateBy { it.id }
+    val goalTractionInfo: StateFlow<GoalTractionInfo?> = run {
+        var lastSubtasksRef: List<SubtaskEntity>? = null
+        var lastSubtasksMap: Map<Long, SubtaskEntity> = emptyMap()
+        combine(
+            combine(countdowns, tasks, subtasks, completedTaskRecords, focusSessions) { cd, t, subs, c, f ->
+                GoalDataSlice(cd, t, subs, c, f)
+            },
+            appPrefs.map {
+                Triple(it.pinnedGoalCountdownId, it.pinnedGoalLinkTag, it.weekStartDay)
+            }.distinctUntilChanged(),
+            currentDate
+        ) { data, (pinnedId, linkTag, weekStartDay), today ->
+            val pinned = data.countdowns.firstOrNull { it.id == pinnedId && !it.isTrashed }
+                ?: return@combine null
+            val subsById = if (lastSubtasksRef === data.subtasks) {
+                lastSubtasksMap
+            } else {
+                data.subtasks.associateBy { it.id }.also {
+                    lastSubtasksRef = data.subtasks
+                    lastSubtasksMap = it
+                }
+            }
+            MotivationAdvancedEngine.computeGoalTraction(
+                countdown = pinned,
+                linkTag = linkTag,
+                tasks = data.tasks,
+                focusSessions = data.focusSessions,
+                weekStartDay = weekStartDay,
+                today = today,
+                completedRecords = data.completedTaskRecords,
+                subtasksById = subsById
+            )
+        }.flowOn(Dispatchers.Default).stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            null
         )
-    }.flowOn(Dispatchers.Default).stateIn(
-        viewModelScope,
-        SharingStarted.WhileSubscribed(5000),
-        null
-    )
+    }
 
     init {
         viewModelScope.launch {

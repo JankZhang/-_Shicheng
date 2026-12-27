@@ -198,6 +198,7 @@ object DisciplinePlusEngine {
     private val MONTH_DAY_DOT_CN_REGEX = Regex("(?<![0-9A-Za-z\\.第])(\\d{1,2})\\.(\\d{1,2})\\s*[日号](?![0-9])")
     private val MONTH_ONLY_REGEX = Regex("(?<![0-9A-Za-z个])(\\d{1,2})\\s*月(?!\\s*\\d)")
     private val WEEKDAY_REGEX = Regex("(下周|本周|这周|周|星期)([一二三四五六日天])")
+    private val MULTI_SPACE_REGEX = Regex("\\s{2,}")
 
     fun parseBatchTaskLines(
         rawText: String,
@@ -487,7 +488,7 @@ object DisciplinePlusEngine {
             chips.add(0, "$dChip$tChip")
         }
 
-        val cleanTitle = text.replace(Regex("\\s{2,}"), " ").trim().ifEmpty {
+        val cleanTitle = text.replace(MULTI_SPACE_REGEX, " ").trim().ifEmpty {
             LEADING_BULLET_REGEX.replaceFirst(rawLine, "").trim()
         }
         if (cleanTitle.isEmpty()) return null

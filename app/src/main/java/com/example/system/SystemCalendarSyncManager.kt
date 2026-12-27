@@ -17,7 +17,6 @@ import com.example.data.local.PreferencesRepository
 import com.example.data.local.ShichengDatabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.util.Calendar
 import java.util.TimeZone
 
 data class SystemCalendarSyncResult(
@@ -132,22 +131,31 @@ class SystemCalendarSyncManager(
                         existingBySysId[sysId] = newEvent
                         importedOrUpdated++
                     } else if (!existing.isTrashed && existing.id > 0L && existing.updatedAt <= existing.lastSyncedAt) {
-                        // Local-first: only overwrite if active and not modified locally since last sync
-                        val updated = existing.copy(
-                            title = title,
-                            startTime = startMs,
-                            endTime = endMs,
-                            isAllDay = allDay,
-                            location = loc,
-                            notes = desc,
-                            recurrenceRule = rrule,
-                            lastSyncedAt = now,
-                            updatedAt = now
-                        )
-                        toUpdate.add(updated)
-                        existingBySysId[sysId] = updated
-                        overwrittenLocalIds.add(existing.id)
-                        importedOrUpdated++
+                        // Local-first: only overwrite if active, unmodified locally, and any synced field actually changed
+                        val changed = existing.title != title ||
+                            existing.startTime != startMs ||
+                            existing.endTime != endMs ||
+                            existing.isAllDay != allDay ||
+                            existing.location != loc ||
+                            existing.notes != desc ||
+                            existing.recurrenceRule != rrule
+                        if (changed) {
+                            val updated = existing.copy(
+                                title = title,
+                                startTime = startMs,
+                                endTime = endMs,
+                                isAllDay = allDay,
+                                location = loc,
+                                notes = desc,
+                                recurrenceRule = rrule,
+                                lastSyncedAt = now,
+                                updatedAt = now
+                            )
+                            toUpdate.add(updated)
+                            existingBySysId[sysId] = updated
+                            overwrittenLocalIds.add(existing.id)
+                            importedOrUpdated++
+                        }
                     }
                 }
 
@@ -189,7 +197,7 @@ class SystemCalendarSyncManager(
                         }
                     }
                 }
-                if (importedOrUpdated > 0 || writtenBack > 0) {
+                if (importedOrUpdated > 0) {
                     onDataMutated()
                 }
                 return@withContext Result.success(SystemCalendarSyncResult(importedOrUpdated, writtenBack, writeErr))
@@ -225,7 +233,7 @@ class SystemCalendarSyncManager(
                     }
                 }
             }
-            if (importedOrUpdated > 0 || writtenBack > 0) {
+            if (importedOrUpdated > 0) {
                 onDataMutated()
             }
             Result.success(SystemCalendarSyncResult(importedOrUpdated, writtenBack, writeErr))
@@ -331,23 +339,16 @@ class SystemCalendarSyncManager(
         }
 
         internal fun utcMillisToDateYmd(utcMillis: Long): DateYmd {
-            val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
-                timeInMillis = utcMillis
+            val epochDay = if (utcMillis >= 0L) {
+                utcMillis / 86_400_000L
+            } else {
+                (utcMillis - 86_399_999L) / 86_400_000L
             }
-            return DateYmd(
-                year = cal.get(Calendar.YEAR),
-                month = cal.get(Calendar.MONTH) + 1,
-                day = cal.get(Calendar.DAY_OF_MONTH)
-            )
+            return DateTimeUtil.fromEpochDay(epochDay)
         }
 
-        internal fun dateYmdToUtcMidnightMillis(date: DateYmd): Long {
-            return Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
-                clear()
-                set(date.year, date.month - 1, date.day, 0, 0, 0)
-                set(Calendar.MILLISECOND, 0)
-            }.timeInMillis
-        }
+        internal fun dateYmdToUtcMidnightMillis(date: DateYmd): Long =
+            date.toEpochDay() * 86_400_000L
 
         /**
          * Resolves CalendarContract raw DTSTART/DTEND/DURATION into local CalendarEventEntity bounds:
