@@ -127,6 +127,7 @@ object CompletedTaskLedger {
                 if (parent.status == TaskStatus.TRASHED || parent.status == TaskStatus.ARCHIVED || parent.status == TaskStatus.PURGED_HIDDEN) {
                     return@mapNotNull null
                 }
+                val subEffectivePriority = sub.effectivePriority()
                 TodayMitItem(
                     mitId = rawId,
                     taskId = parent.id,
@@ -134,7 +135,7 @@ object CompletedTaskLedger {
                     title = sub.title.ifBlank { "(无标题子任务)" },
                     parentTitle = parent.title.ifBlank { "(无标题)" },
                     isDone = sub.isDone || parent.status == TaskStatus.DONE || rawId in doneSnapshotIds,
-                    priority = if (sub.priority != TaskPriority.NONE) sub.priority else parent.effectivePriority(),
+                    priority = if (subEffectivePriority != TaskPriority.NONE) subEffectivePriority else parent.effectivePriority(),
                     dueAt = sub.dueAt ?: parent.dueAt,
                     isAllDay = if (sub.dueAt != null) sub.isAllDay else parent.isAllDay
                 )

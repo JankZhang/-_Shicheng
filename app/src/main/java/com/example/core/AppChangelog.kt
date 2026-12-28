@@ -21,6 +21,20 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.6.1",
+            versionCode = 215,
+            releaseTime = "2026-12-28 03:55",
+            headline = "第十六轮全链路逻辑优化：成就与全周期专注口径闭环、小组件定时逾期识别、模板数据规范化及交互防连点",
+            items = listOf(
+                ChangelogItem("修复", "成就系统每日活动索引与徽章计算（AchievementEngine）补齐 60 秒有效专注门槛过滤，防止不足 1 分钟的记录累计番茄数、活跃日或解锁成就"),
+                ChangelogItem("修复", "年度报告、周专注趋势、日/周/月/年周期快照、目标牵引卡、周报复盘信及专注页近 7 天柱状图全部补齐 EFFECTIVE_FOCUS_MIN_SECONDS 过滤，黄金时段复用统一常量"),
+                ChangelogItem("优化", "桌面「今日任务」与「今日议程」小组件统一改用 TaskScheduleEngine.isTaskOverdue，精准识别今天已过时间点的定时任务并高亮/置顶显示"),
+                ChangelogItem("修复", "今日 MIT 子任务解析改用 sub.effectivePriority() 读取真实优先级，避免仅设四象限的子任务错误回退到父任务优先级"),
+                ChangelogItem("修复", "任务模板保存与套用补齐四象限/优先级双向归一化、自动注册新标签到标签表，并在无截止时间模板套用时跳过依赖截止时间的无效提醒"),
+                ChangelogItem("优化", "专注记录编辑抽屉改为显式 1–600 分钟合法范围校验并补齐保存/删除防连点保护与加减步进器 48dp 触控热区；模板列表「套用」按钮补齐防连点禁用")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.6.0",
             versionCode = 214,
             releaseTime = "2026-12-28 03:30",

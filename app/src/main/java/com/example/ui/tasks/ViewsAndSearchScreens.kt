@@ -717,6 +717,7 @@ fun TemplatesScreen(
     var showCreateSheet by remember { mutableStateOf(false) }
     var editingTemplate by remember { mutableStateOf<TaskTemplateEntity?>(null) }
     var deletingTemplate by remember { mutableStateOf<TaskTemplateEntity?>(null) }
+    var applyingTemplateId by remember { mutableStateOf<Long?>(null) }
 
     Scaffold(
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
@@ -810,19 +811,26 @@ fun TemplatesScreen(
                                     )
                                 }
                                 FilledTonalButton(
+                                    enabled = applyingTemplateId == null,
                                     onClick = {
+                                        if (applyingTemplateId != null) return@FilledTonalButton
+                                        applyingTemplateId = tpl.id
                                         scope.launch {
-                                            vm.repo.createTaskFromTemplate(tpl.id)
-                                                .onSuccess { newId ->
-                                                    vm.showMessage("已由模板「${tpl.name}」创建任务")
-                                                    onCreatedTask(newId)
-                                                }
-                                                .onFailure { vm.showMessage(it.message ?: "创建失败") }
+                                            try {
+                                                vm.repo.createTaskFromTemplate(tpl.id)
+                                                    .onSuccess { newId ->
+                                                        vm.showMessage("已由模板「${tpl.name}」创建任务")
+                                                        onCreatedTask(newId)
+                                                    }
+                                                    .onFailure { vm.showMessage(it.message ?: "创建失败") }
+                                            } finally {
+                                                applyingTemplateId = null
+                                            }
                                         }
                                     },
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                     modifier = Modifier.testTag("template_apply_${tpl.id}")
-                                ) { Text("套用") }
+                                ) { Text(if (applyingTemplateId == tpl.id) "创建中…" else "套用") }
                                 IconButton(
                                     onClick = { editingTemplate = tpl },
                                     modifier = Modifier.testTag("template_edit_${tpl.id}")

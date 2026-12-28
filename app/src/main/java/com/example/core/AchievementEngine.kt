@@ -246,7 +246,7 @@ object AchievementEngine {
         val focusGoalSecsByDate = HashMap<DateYmd, Int>()
         val focusPomosByDate = HashMap<DateYmd, Int>()
         focusSessions.forEach { s ->
-            if (!s.completed) return@forEach
+            if (!s.completed || s.effectiveSeconds < FocusGoalFilter.EFFECTIVE_FOCUS_MIN_SECONDS) return@forEach
             val d = DateTimeUtil.fromMillis(s.finishedAt)
             val secs = s.effectiveSeconds.coerceAtLeast(0)
             focusTotalSecsByDate[d] = (focusTotalSecsByDate[d] ?: 0) + secs
@@ -723,7 +723,9 @@ object AchievementEngine {
             .filter { !it.badgeKey.startsWith(PERIOD_LOCK_PREFIX) && !it.badgeKey.startsWith(BLESSING_LOCK_PREFIX) }
             .associateBy { it.badgeKey }
 
-        val completedFocus = focusSessions.filter { it.completed }
+        val completedFocus = focusSessions.filter {
+            it.completed && it.effectiveSeconds >= FocusGoalFilter.EFFECTIVE_FOCUS_MIN_SECONDS
+        }
         val totalFocusMinutes = completedFocus.sumOf { it.effectiveSeconds.coerceAtLeast(0) } / 60
         val totalPomodoros = completedFocus.count { it.mode == 0 }
         val longestTaskStreak = computeLongestConsecutiveDays(index.taskActiveDates)

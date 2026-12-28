@@ -159,6 +159,7 @@ internal object WidgetListQueries {
         snapshot: WidgetDataSnapshot? = null
     ): WidgetListSnapshot {
         val today = DateTimeUtil.today()
+        val nowMs = System.currentTimeMillis()
         val todayIso = today.toIsoString()
         val allTasksRaw = snapshot?.getTasks() ?: app.container.db.taskDao().getAllTasksOnce()
         val allSubtasksRaw = snapshot?.getSubtasks() ?: app.container.db.taskDao().getAllSubtasksOnce()
@@ -212,9 +213,11 @@ internal object WidgetListQueries {
         val rows = visible.map { t ->
             val dueAt = t.dueAt
             val dueDate = dueAt?.let { DateTimeUtil.fromMillis(it) }
+            val isOverdue = TaskScheduleEngine.isTaskOverdue(t, today, nowMs)
             val dateMeta = when {
                 dueAt == null || dueDate == null -> "无日期"
-                dueDate < today -> "逾期"
+                isOverdue && dueDate == today && !t.isAllDay -> "逾期 ${DateTimeUtil.timeFromMillis(dueAt).toHmString()}"
+                isOverdue -> "逾期"
                 dueDate > today -> "${dueDate.toMmDd()}止"
                 !t.isAllDay -> DateTimeUtil.timeFromMillis(dueAt).toHmString()
                 else -> "全天"
@@ -226,7 +229,6 @@ internal object WidgetListQueries {
                 subProgress != null -> "$subProgress · $dateMeta"
                 else -> dateMeta
             }
-            val isOverdue = dueDate != null && dueDate < today
             val metaColor = when {
                 isOverdue -> palette.focusAccent
                 subProgress != null -> palette.accentText
@@ -270,9 +272,10 @@ internal object WidgetListQueries {
         snapshot: WidgetDataSnapshot? = null
     ): WidgetListSnapshot {
         val today = DateTimeUtil.today()
+        val nowMs = System.currentTimeMillis()
         val targetDate = today.plusDays(dayOffset)
         val isToday = dayOffset == 0
-        val nowHm = DateTimeUtil.timeFromMillis(System.currentTimeMillis())
+        val nowHm = DateTimeUtil.timeFromMillis(nowMs)
         val nowMin = nowHm.hour * 60 + nowHm.minute
         val entries = mutableListOf<Pair<Int, WidgetListRowModel>>()
 
@@ -295,7 +298,6 @@ internal object WidgetListQueries {
                 val isOngoingMultiDay = targetDate > occStartDate
                 val startHm = DateTimeUtil.timeFromMillis(occStartMs)
                 val startMin = startHm.hour * 60 + startHm.minute
-                val nowMs = System.currentTimeMillis()
 
                 val isOngoingNow = isToday && !ev.isAllDay && nowMs in occStartMs..occEndMs
                 val isEndedNow = isToday && !ev.isAllDay && nowMs > occEndMs
@@ -358,18 +360,20 @@ internal object WidgetListQueries {
                 shownTaskIds.add(t.id)
                 val dueDate = DateTimeUtil.fromMillis(due)
                 val dueHm = DateTimeUtil.timeFromMillis(due)
+                val isDone = t.status == TaskStatus.DONE
+                val isOverdue = !isDone && TaskScheduleEngine.isTaskOverdue(t, today, nowMs)
                 val meta = when {
                     dueDate > targetDate -> "${dueDate.toMmDd()}止"
-                    dueDate < today -> "已逾期"
+                    isOverdue && dueDate == today && !t.isAllDay -> "已逾期 ${dueHm.toHmString()}"
+                    isOverdue -> "已逾期"
                     t.isAllDay -> "全天"
                     else -> dueHm.toHmString()
                 }
                 val sortKey = when {
-                    dueDate < today -> 1
+                    isOverdue -> 1
                     t.isAllDay || dueDate > targetDate -> 12
                     else -> 100 + dueHm.hour * 60 + dueHm.minute
                 }
-                val isDone = t.status == TaskStatus.DONE
                 val prioColor = if (isDone) palette.mutedText else WidgetThemeResolver.priorityColor(t.effectivePriority(), palette.isDark, palette.secondaryText)
                 entries.add(
                     sortKey to WidgetListRowModel(
@@ -381,7 +385,7 @@ internal object WidgetListQueries {
                         bodyColor = if (isDone) palette.mutedText else palette.primaryText,
                         bodyIntent = openRouteFillIn(DeepLinkRouter.ROUTE_TASK_EDITOR, t.id),
                         metaText = meta,
-                        metaColor = if (dueDate < today && !isDone) palette.focusAccent else palette.secondaryText
+                        metaColor = if (isOverdue) palette.focusAccent else palette.secondaryText
                     )
                 )
             }

@@ -2076,19 +2076,22 @@ class ShichengRepository(
             }
         }.toString()
         val defaultHm = if (task.dueAt != null && !task.isAllDay) DateTimeUtil.timeFromMillis(task.dueAt).toHmString() else null
+        val normalizedQuadrant = task.effectiveQuadrant()
+        val normalizedPriority = TaskQuadrant.toPriority(normalizedQuadrant)
+        val normalizedTagsCsv = parseTagNames(task.tagsCsv).joinToString(",")
         val id = orgDao.insertTemplate(
             TaskTemplateEntity(
                 name = templateName.trim(),
                 title = task.title,
                 content = task.content,
                 listId = task.listId,
-                priority = task.priority,
-                tagsCsv = task.tagsCsv,
-                quadrant = task.quadrant,
+                priority = normalizedPriority,
+                tagsCsv = normalizedTagsCsv,
+                quadrant = normalizedQuadrant,
                 isAllDay = task.isAllDay,
                 hasDueTime = task.dueAt != null,
                 defaultTimeHm = defaultHm,
-                recurrenceRule = task.recurrenceRule,
+                recurrenceRule = if (task.dueAt != null) task.recurrenceRule else null,
                 subtasksJson = subsJson,
                 remindersJson = remsJson
             )
@@ -2113,7 +2116,27 @@ class ShichengRepository(
         }
         val now = System.currentTimeMillis()
         val effectiveRecurrenceRule = if (dueAt != null) tpl.recurrenceRule else null
+        val normalizedQuadrant = if (tpl.quadrant != TaskQuadrant.UNASSIGNED) {
+            tpl.quadrant
+        } else {
+            TaskQuadrant.fromPriority(tpl.priority)
+        }
+        val normalizedPriority = TaskQuadrant.toPriority(normalizedQuadrant)
+        val normalizedTags = parseTagNames(tpl.tagsCsv)
+        val normalizedTagsCsv = normalizedTags.joinToString(",")
         val taskId = db.withTransaction {
+            if (normalizedTags.isNotEmpty()) {
+                val existingTags = orgDao.getTagsOnce()
+                var nextColorIdx = existingTags.size
+                val knownTags = existingTags.mapTo(HashSet(existingTags.size)) { it.name }
+                normalizedTags.forEach { tagName ->
+                    if (knownTags.add(tagName)) {
+                        val color = PresetSixColors[nextColorIdx % PresetSixColors.size]
+                        orgDao.insertTagIgnore(TagEntity(name = tagName, colorArgb = color))
+                        nextColorIdx++
+                    }
+                }
+            }
             val newId = taskDao.insertTask(
                 TaskEntity(
                     title = tpl.title,
@@ -2121,9 +2144,9 @@ class ShichengRepository(
                     listId = validListId,
                     dueAt = dueAt,
                     isAllDay = if (dueAt != null) tpl.isAllDay else false,
-                    priority = tpl.priority,
-                    tagsCsv = tpl.tagsCsv,
-                    quadrant = tpl.quadrant,
+                    priority = normalizedPriority,
+                    tagsCsv = normalizedTagsCsv,
+                    quadrant = normalizedQuadrant,
                     recurrenceRule = effectiveRecurrenceRule,
                     recurrenceAnchorDate = if (!effectiveRecurrenceRule.isNullOrBlank()) today.toIsoString() else null,
                     createdAt = now,
@@ -2145,6 +2168,7 @@ class ShichengRepository(
                     val obj = arr.optJSONObject(i) ?: continue
                     val offset = obj.optInt("offset", 0)
                     val rawAbs = obj.optString("abs").takeIf { it.isNotBlank() }
+                    if (dueAt == null && offset != TaskReminderEngine.OFFSET_CUSTOM_DATETIME) continue
                     val resolvedAbs = if (offset == TaskReminderEngine.OFFSET_CUSTOM_DATETIME && rawAbs != null) {
                         val parsedMs = TaskReminderEngine.parseDateTimeMillis(rawAbs)
                         if (parsedMs != null) {
@@ -2156,6 +2180,7 @@ class ShichengRepository(
                     } else {
                         rawAbs
                     }
+                    if (dueAt == null && TaskReminderEngine.parseDateTimeMillis(resolvedAbs) == null) continue
                     taskDao.insertReminder(TaskReminderEntity(taskId = newId, offsetMinutes = offset, absoluteTimeHm = resolvedAbs))
                 }
             }
@@ -2170,12 +2195,21 @@ class ShichengRepository(
         val cleanTitle = template.title.trim()
         if (cleanName.isEmpty()) return Result.failure(IllegalArgumentException("模板名称不能为空"))
         if (cleanTitle.isEmpty()) return Result.failure(IllegalArgumentException("默认任务标题不能为空"))
+        val normalizedQuadrant = if (template.quadrant != TaskQuadrant.UNASSIGNED) {
+            template.quadrant
+        } else {
+            TaskQuadrant.fromPriority(template.priority)
+        }
+        val normalizedPriority = TaskQuadrant.toPriority(normalizedQuadrant)
         val normalized = template.copy(
             name = cleanName,
             title = cleanTitle,
             content = template.content.trim(),
+            priority = normalizedPriority,
+            quadrant = normalizedQuadrant,
             tagsCsv = parseTagNames(template.tagsCsv).joinToString(","),
-            recurrenceRule = if (template.hasDueTime) template.recurrenceRule else null
+            recurrenceRule = if (template.hasDueTime) template.recurrenceRule else null,
+            remindersJson = if (template.hasDueTime) template.remindersJson else "[]"
         )
         val id = if (normalized.id > 0L) {
             orgDao.updateTemplate(normalized)

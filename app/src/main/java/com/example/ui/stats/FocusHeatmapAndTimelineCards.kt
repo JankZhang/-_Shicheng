@@ -58,6 +58,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
@@ -1877,7 +1878,9 @@ fun FocusSessionEditSheet(
             recentTodo
         }
     }
-    val parsedMins = minsText.toIntOrNull()?.coerceIn(1, 600)
+    var isSubmitting by remember(session.id) { mutableStateOf(false) }
+    val parsedMins = minsText.toIntOrNull()?.takeIf { it in 1..600 }
+    val isMinsOutOfRange = minsText.isNotEmpty() && parsedMins == null
     val dateHeader = remember(session.finishedAt) {
         FocusHistoryEngine.formatDayHeader(DateTimeUtil.fromMillis(session.finishedAt), DateTimeUtil.today())
     }
@@ -1928,9 +1931,10 @@ fun FocusSessionEditSheet(
                         shape = CircleShape,
                         color = LocalShichengAtmosphere.current.tonalPillBg,
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .size(44.dp)
                             .clip(CircleShape)
-                            .clickable {
+                            .clickable(enabled = !isSubmitting) {
                                 val next = ((parsedMins ?: initialMins) - 5).coerceAtLeast(1)
                                 minsText = next.toString()
                             }
@@ -1945,6 +1949,10 @@ fun FocusSessionEditSheet(
                         value = minsText,
                         onValueChange = { raw -> minsText = raw.filter(Char::isDigit).take(3) },
                         singleLine = true,
+                        isError = isMinsOutOfRange,
+                        supportingText = if (isMinsOutOfRange) {
+                            { Text("请输入 1–600 之间的分钟数") }
+                        } else null,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         suffix = { Text("分钟") },
                         modifier = Modifier
@@ -1956,9 +1964,10 @@ fun FocusSessionEditSheet(
                         shape = CircleShape,
                         color = LocalShichengAtmosphere.current.tonalPillBg,
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .size(44.dp)
                             .clip(CircleShape)
-                            .clickable {
+                            .clickable(enabled = !isSubmitting) {
                                 val next = ((parsedMins ?: initialMins) + 5).coerceAtMost(600)
                                 minsText = next.toString()
                             }
@@ -2060,7 +2069,12 @@ fun FocusSessionEditSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Button(
-                    onClick = { onDelete(session) },
+                    enabled = !isSubmitting,
+                    onClick = {
+                        if (isSubmitting) return@Button
+                        isSubmitting = true
+                        onDelete(session)
+                    },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.errorContainer,
                         contentColor = MaterialTheme.colorScheme.onErrorContainer
@@ -2080,9 +2094,12 @@ fun FocusSessionEditSheet(
                 }
 
                 Button(
-                    enabled = parsedMins != null,
+                    enabled = parsedMins != null && !isSubmitting,
                     onClick = {
-                        val newSecs = (parsedMins ?: initialMins) * 60
+                        if (isSubmitting) return@Button
+                        val mins = parsedMins ?: return@Button
+                        isSubmitting = true
+                        val newSecs = mins * 60
                         val newStartedAt = (session.finishedAt - newSecs * 1000L).coerceAtLeast(0L)
                         onSave(
                             session.copy(

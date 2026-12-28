@@ -339,7 +339,7 @@ fun FocusScreen(
         val endMs = today.toEndOfDayMillis()
         val secBuckets = IntArray(7)
         sessions.forEach { s ->
-            if (!s.completed || s.finishedAt !in startMs..endMs) return@forEach
+            if (!s.completed || s.effectiveSeconds < FocusGoalFilter.EFFECTIVE_FOCUS_MIN_SECONDS || s.finishedAt !in startMs..endMs) return@forEach
             val idx = (DateTimeUtil.fromMillis(s.finishedAt).toEpochDay() - startEpoch).toInt()
             if (idx in 0..6) {
                 secBuckets[idx] += s.effectiveSeconds

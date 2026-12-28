@@ -295,7 +295,9 @@ object StatsAndAchievementEngine {
         val byMonth = completedList.groupingBy { DateTimeUtil.fromMillis(it.completedAt!!).month }.eachCount()
         val busiest = byMonth.entries.sortedWith(compareByDescending<Map.Entry<Int, Int>> { it.value }.thenBy { it.key }).firstOrNull()
 
-        val yearFocus = focusSessions.filter { it.completed && it.finishedAt in yearStart..yearEnd }
+        val yearFocus = focusSessions.filter {
+            it.completed && it.effectiveSeconds >= FocusGoalFilter.EFFECTIVE_FOCUS_MIN_SECONDS && it.finishedAt in yearStart..yearEnd
+        }
         val focusDays = yearFocus.map { DateTimeUtil.fromMillis(it.finishedAt) }.toSet().size
         val focusPomos = yearFocus.count { it.mode == 0 }
         val focusMinutes = yearFocus.sumOf { it.effectiveSeconds } / 60
@@ -330,7 +332,7 @@ object StatsAndAchievementEngine {
         val weekEndMs = weekEnd.toEndOfDayMillis()
 
         val completedInWeek = focusSessions.filter {
-            it.completed && it.finishedAt in weekStartMs..weekEndMs
+            it.completed && it.effectiveSeconds >= FocusGoalFilter.EFFECTIVE_FOCUS_MIN_SECONDS && it.finishedAt in weekStartMs..weekEndMs
         }
         val byDate = completedInWeek.groupBy { DateTimeUtil.fromMillis(it.finishedAt) }
 
@@ -499,7 +501,9 @@ object StatsAndAchievementEngine {
         }
 
         val tasksById = if (excludedGoalKeywords.isNotEmpty()) tasks.associateBy { it.id } else emptyMap()
-        val periodFocus = focusSessions.filter { it.completed && it.finishedAt in startMs..endMs }
+        val periodFocus = focusSessions.filter {
+            it.completed && it.effectiveSeconds >= FocusGoalFilter.EFFECTIVE_FOCUS_MIN_SECONDS && it.finishedAt in startMs..endMs
+        }
         var goalSecs = 0
         var excludedSecs = 0
         periodFocus.forEach { s ->

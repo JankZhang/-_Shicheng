@@ -594,7 +594,9 @@ object MotivationAdvancedEngine {
 
         val weekFocusMins = focusSessions
             .filter { s ->
-                if (!s.completed || s.finishedAt !in weekStartMs..weekEndMs) return@filter false
+                if (!s.completed || s.effectiveSeconds < FocusGoalFilter.EFFECTIVE_FOCUS_MIN_SECONDS || s.finishedAt !in weekStartMs..weekEndMs) {
+                    return@filter false
+                }
                 if (cleanTag.isEmpty()) return@filter true
                 if (s.taskTitleSnapshot?.contains(cleanTag, ignoreCase = true) == true) return@filter true
                 val subId = FocusGoalFilter.decodeSubtaskId(s.taskId)
@@ -660,7 +662,7 @@ object MotivationAdvancedEngine {
     }
 
     fun computeGoldenHoursProfile(focusSessions: List<FocusSessionEntity>): GoldenHoursProfile {
-        val valid = focusSessions.filter { it.effectiveSeconds >= 60 }
+        val valid = focusSessions.filter { it.effectiveSeconds >= FocusGoalFilter.EFFECTIVE_FOCUS_MIN_SECONDS }
         val mins = IntArray(6)
         val total = IntArray(6)
         val completed = IntArray(6)
@@ -731,8 +733,13 @@ object MotivationAdvancedEngine {
         val thisTasks = mergedDone.filter { it.completedAt != null && it.completedAt in thisStartMs..thisEndMs }
         val lastTasksCount = mergedDone.count { it.completedAt != null && it.completedAt in lastStartMs..lastEndMs }
 
-        val thisFocusMins = focusSessions.filter { it.completed && it.finishedAt in thisStartMs..thisEndMs }.sumOf { it.effectiveSeconds } / 60
-        val lastFocusMins = focusSessions.filter { it.completed && it.finishedAt in lastStartMs..lastEndMs }.sumOf { it.effectiveSeconds } / 60
+        val thisWeekFocus = focusSessions.filter {
+            it.completed && it.effectiveSeconds >= FocusGoalFilter.EFFECTIVE_FOCUS_MIN_SECONDS && it.finishedAt in thisStartMs..thisEndMs
+        }
+        val thisFocusMins = thisWeekFocus.sumOf { it.effectiveSeconds } / 60
+        val lastFocusMins = focusSessions.filter {
+            it.completed && it.effectiveSeconds >= FocusGoalFilter.EFFECTIVE_FOCUS_MIN_SECONDS && it.finishedAt in lastStartMs..lastEndMs
+        }.sumOf { it.effectiveSeconds } / 60
 
         val focusDelta = if (lastFocusMins > 0) {
             (((thisFocusMins - lastFocusMins) * 100f) / lastFocusMins).roundToInt()
@@ -746,7 +753,7 @@ object MotivationAdvancedEngine {
         val shieldDates = MotivationEngine.parseShieldDates(shieldDatesCsv)
         val activeDays = HashSet<String>()
         thisTasks.forEach { it.completedAt?.let { ms -> activeDays.add(DateTimeUtil.fromMillis(ms).toIsoString()) } }
-        focusSessions.filter { it.completed && it.finishedAt in thisStartMs..thisEndMs }
+        thisWeekFocus
             .groupBy { DateTimeUtil.fromMillis(it.finishedAt).toIsoString() }
             .filterValues { list -> list.sumOf { it.effectiveSeconds } >= 15 * 60 }
             .keys.forEach { activeDays.add(it) }
