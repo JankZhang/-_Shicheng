@@ -89,6 +89,9 @@ object FocusBlockerFilter {
     private var exemptPackages: Set<String> = ALWAYS_EXEMPT_PACKAGES
 
     @Volatile
+    private var launcherPackages: Set<String> = emptySet()
+
+    @Volatile
     private var cacheInitialized: Boolean = false
 
     @Volatile
@@ -122,10 +125,14 @@ object FocusBlockerFilter {
         exempt.add(context.packageName)
 
         // Exempt all installed Home / Launcher apps
+        val launchers = HashSet<String>()
         val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
         runCatching {
             pm.queryIntentActivities(homeIntent, 0).forEach { ri ->
-                ri.activityInfo?.packageName?.let { exempt.add(it) }
+                ri.activityInfo?.packageName?.let {
+                    exempt.add(it)
+                    launchers.add(it)
+                }
             }
         }
 
@@ -140,6 +147,7 @@ object FocusBlockerFilter {
         launchablePackages.addAll(launchable)
         launchablePackages.retainAll(launchable)
         exemptPackages = exempt
+        launcherPackages = launchers
         nonLaunchableCache.clear()
         cacheInitialized = true
         lastRefreshElapsedMs = SystemClock.elapsedRealtime()
@@ -189,6 +197,22 @@ object FocusBlockerFilter {
 
     fun isPackageKnownInCache(pkg: String): Boolean =
         cacheInitialized && (pkg in launchablePackages || pkg in exemptPackages || nonLaunchableCache.containsKey(pkg))
+
+    /**
+     * Returns true only when the user genuinely switched to Shicheng, a Home launcher,
+     * or an explicitly whitelisted app (never transient system UI like notification shade/IME).
+     */
+    fun shouldDismissShieldForPackage(
+        context: Context,
+        pkg: String,
+        effectiveWhitelist: Set<String>
+    ): Boolean {
+        if (pkg.isBlank()) return false
+        if (pkg == context.packageName) return true
+        if (pkg in launcherPackages) return true
+        if (pkg in effectiveWhitelist && pkg !in ALWAYS_EXEMPT_PACKAGES) return true
+        return false
+    }
 
     fun getCachedLabel(context: Context, pkg: String): String? {
         labelCache[pkg]?.let { return it }
@@ -540,7 +564,7 @@ object UsageStatsBlockerMonitor {
         context: Context,
         effectiveWhitelist: Set<String>
     ) {
-        if (FocusBlockerDispatcher.isBlockedActivityVisible || FocusOverlayShield.isShowing) return
+        if (FocusBlockerDispatcher.isBlockedActivityVisible) return
         if (!hasUsageStatsPermission(context)) return
         FocusBlockerFilter.ensureInitialized(context)
 
@@ -597,6 +621,9 @@ object UsageStatsBlockerMonitor {
         if (latestClearedTs > latestResumedTs && latestClearedTs >= lastObservedEventTs) {
             lastObservedForegroundPkg = null
             lastObservedEventTs = latestClearedTs
+            if (FocusOverlayShield.isShowing) {
+                FocusBlockerDispatcher.cancelBlockAlert(context)
+            }
             return
         }
 
@@ -622,7 +649,11 @@ object UsageStatsBlockerMonitor {
 
         val currentFg = lastObservedForegroundPkg ?: return
         if (FocusBlockerFilter.shouldBlockPackageFast(context, currentFg, effectiveWhitelist)) {
-            FocusBlockerDispatcher.dispatchBlock(context, currentFg, fromAccessibility = false)
+            if (!FocusOverlayShield.isShowing) {
+                FocusBlockerDispatcher.dispatchBlock(context, currentFg, fromAccessibility = false)
+            }
+        } else if (FocusBlockerFilter.shouldDismissShieldForPackage(context, currentFg, effectiveWhitelist)) {
+            FocusBlockerDispatcher.cancelBlockAlert(context)
         }
     }
 }
@@ -693,7 +724,10 @@ class FocusBlockerAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString()?.takeIf { it.isNotBlank() } ?: return
-        if (pkg == packageName) return
+        if (pkg == packageName) {
+            FocusBlockerDispatcher.cancelBlockAlert(this)
+            return
+        }
 
         val app = applicationContext as? ShichengApp ?: return
         val focusState = app.container.focusEngine.state.value
@@ -702,6 +736,8 @@ class FocusBlockerAccessibilityService : AccessibilityService() {
 
         if (FocusBlockerFilter.shouldBlockPackageFast(this, pkg, cachedWhitelist, allowPackageManagerIpc = false)) {
             FocusBlockerDispatcher.dispatchBlock(this, pkg, fromAccessibility = true)
+        } else if (FocusBlockerFilter.shouldDismissShieldForPackage(this, pkg, cachedWhitelist)) {
+            FocusBlockerDispatcher.cancelBlockAlert(this)
         } else if (!FocusBlockerFilter.isPackageKnownInCache(pkg)) {
             val appCtx = applicationContext
             val whitelistSnap = cachedWhitelist

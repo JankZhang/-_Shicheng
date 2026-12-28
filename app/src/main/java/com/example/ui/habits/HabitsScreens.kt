@@ -2357,7 +2357,9 @@ fun HabitEditorScreen(
                 actions = {
                     if (habitId != null) {
                         IconButton(
+                            enabled = loaded && !isSaving,
                             onClick = {
+                                if (isSaving) return@IconButton
                                 vm.trashHabitWithUndo(habitId)
                                 onBack()
                             },

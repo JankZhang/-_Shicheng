@@ -214,6 +214,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        com.example.system.FocusBlockerDispatcher.cancelBlockAlert(this)
         viewModel.refreshPermissions()
         viewModel.refreshCurrentDate()
     }

@@ -101,7 +101,17 @@ interface TaskDao {
     @Query("SELECT * FROM subtasks")
     suspend fun getAllSubtasksOnce(): List<SubtaskEntity>
 
-    @Query("SELECT * FROM subtasks WHERE title LIKE '%' || :query || '%' ESCAPE '\\' OR content LIKE '%' || :query || '%' ESCAPE '\\' ORDER BY updatedAt DESC LIMIT 100")
+    @Query(
+        """
+        SELECT s.* FROM subtasks s
+        INNER JOIN tasks t ON s.taskId = t.id
+        WHERE t.status NOT IN (2, 3, 4)
+          AND (s.title LIKE '%' || :query || '%' ESCAPE '\'
+            OR s.content LIKE '%' || :query || '%' ESCAPE '\'
+            OR s.tagsCsv LIKE '%' || :query || '%' ESCAPE '\')
+        ORDER BY s.updatedAt DESC LIMIT 100
+        """
+    )
     suspend fun searchSubtasks(query: String): List<SubtaskEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

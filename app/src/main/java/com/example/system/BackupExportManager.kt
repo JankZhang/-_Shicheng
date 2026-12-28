@@ -1587,6 +1587,7 @@ class BackupExportManager(
                 val lines = unfolded.lines()
 
                 val knownUids = db.calendarDao().getAllEventsOnce()
+                    .filter { !it.isTrashed && it.purgedAt == null }
                     .mapNotNull { it.icsUid }
                     .toMutableSet()
                 val toInsert = mutableListOf<CalendarEventEntity>()

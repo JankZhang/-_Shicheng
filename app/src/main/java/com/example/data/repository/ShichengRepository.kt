@@ -755,7 +755,16 @@ class ShichengRepository(
                 )
             )
             subtasks.forEach { s ->
-                taskDao.insertSubtask(s.copy(id = 0, taskId = inserted, isDone = false))
+                taskDao.insertSubtask(
+                    s.copy(
+                        id = 0,
+                        taskId = inserted,
+                        isDone = false,
+                        progress = 0,
+                        createdAt = now,
+                        updatedAt = now
+                    )
+                )
             }
             reminders.forEach { r ->
                 taskDao.insertReminder(r.copy(id = 0, taskId = inserted))
@@ -1581,7 +1590,18 @@ class ShichengRepository(
                 ?: prev.recurrenceAnchorDate
                 ?: DateTimeUtil.fromMillis(subtask.dueAt ?: now).toIsoString()
         }
+        val normalizedTags = parseTagNames(subtask.tagsCsv)
+        val normalizedTagsCsv = normalizedTags.joinToString(",")
+        val normalizedQuadrant = if (subtask.quadrant != TaskQuadrant.UNASSIGNED) {
+            subtask.quadrant
+        } else {
+            TaskQuadrant.fromPriority(subtask.priority)
+        }
+        val normalizedPriority = TaskQuadrant.toPriority(normalizedQuadrant)
         val stamped = subtask.copy(
+            quadrant = normalizedQuadrant,
+            priority = normalizedPriority,
+            tagsCsv = normalizedTagsCsv,
             recurrenceAnchorDate = resolvedAnchorDate,
             createdAt = if (subtask.createdAt > 0L) subtask.createdAt else now,
             updatedAt = now
@@ -1621,6 +1641,18 @@ class ShichengRepository(
         }
         db.withTransaction {
             taskDao.updateSubtask(finalSubtask)
+            if (normalizedTags.isNotEmpty()) {
+                val existingTags = orgDao.getTagsOnce()
+                var nextColorIdx = existingTags.size
+                val knownTags = existingTags.mapTo(HashSet(existingTags.size)) { it.name }
+                normalizedTags.forEach { tagName ->
+                    if (knownTags.add(tagName)) {
+                        val color = PresetSixColors[nextColorIdx % PresetSixColors.size]
+                        orgDao.insertTagIgnore(TagEntity(name = tagName, colorArgb = color))
+                        nextColorIdx++
+                    }
+                }
+            }
             taskDao.touchTaskUpdatedAt(subtask.taskId, now)
             if (recurringAdvanced) {
                 taskDao.upsertCompletedTaskRecord(
@@ -1705,6 +1737,7 @@ class ShichengRepository(
                     id = 0,
                     title = "${src.title}（副本）",
                     isDone = false,
+                    progress = 0,
                     sortOrder = existing.size,
                     createdAt = now,
                     updatedAt = now
@@ -2379,6 +2412,8 @@ class ShichengRepository(
                     exceptionDatesCsv = "",
                     customRemindersCsv = "",
                     systemEventId = null,
+                    systemCalendarId = null,
+                    lastSyncedAt = 0L,
                     icsUid = null,
                     createdAt = now,
                     updatedAt = now
@@ -2415,8 +2450,11 @@ class ShichengRepository(
             calDao.insertEvent(
                 editedEvent.copy(
                     id = 0,
+                    endTime = maxOf(editedEvent.endTime, editedEvent.startTime),
                     exceptionDatesCsv = "",
                     systemEventId = null,
+                    systemCalendarId = null,
+                    lastSyncedAt = 0L,
                     icsUid = null,
                     createdAt = now,
                     updatedAt = now

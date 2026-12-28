@@ -21,6 +21,23 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.6.2",
+            versionCode = 216,
+            releaseTime = "2026-12-28 04:40",
+            headline = "第十七轮全链路逻辑优化：单次农历倒数日精准解析、系统日历农历拉取保护、专注护盾自动消隐与子任务/搜索健壮性完善",
+            items = listOf(
+                ChangelogItem("修复", "单次农历倒数日（isLunar && !repeatYearly）在新建或修改农历月/日时自动按所选农历重新定位最近公历日期，同时对未修改的历史单次农历记录保留原有锚点日期与闰月显示"),
+                ChangelogItem("修复", "系统日历双向拉取同步时检测到本地事件为农历重复规则（LUNAR:），保留本地起止时间、全天标记与农历重复规则，避免远端公历时间覆盖本地农历日程"),
+                ChangelogItem("优化", "专注防干扰护盾补齐自动取消与消隐闭环：回到拾程、桌面或白名单应用以及息屏时立即取消 160ms 悬浮层兜底并关闭护盾，同时排除通知栏/输入法等瞬态系统窗口防止绕过"),
+                ChangelogItem("修复", "晚间收心复盘（MotivationEngine）与专注历史时间线/标签筛选（FocusHistoryEngine）补齐 60 秒有效专注门槛（EFFECTIVE_FOCUS_MIN_SECONDS），对齐全应用统计口径"),
+                ChangelogItem("修复", "ICS 日历导入去重仅统计有效日程的 UID，排除已移入回收站或待清理的历史记录，确保误删后的 ICS 日程可重新导入"),
+                ChangelogItem("修复", "复制任务与复制子任务时将副本子任务 progress 重置为 0 并刷新时间戳，避免新副本残留旧进度百分比"),
+                ChangelogItem("优化", "子任务更新（updateSubtask）补齐标签规范化、缺失标签自动注册到标签表以及四象限与优先级双向归一化，与主任务保存逻辑完全一致"),
+                ChangelogItem("修复", "拆分重复日程单次实例时清空 systemCalendarId/lastSyncedAt 并校验 endTime ≥ startTime；日程/课程/倒数日/习惯编辑器的回收站及课程「保存并继续添加」按钮补齐防连点与保存态保护"),
+                ChangelogItem("优化", "全局子任务搜索在 SQL 层联表排除已归档/回收站/待清理父任务后再应用 LIMIT 100，并新增子任务标签（tagsCsv）关键字匹配")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.6.1",
             versionCode = 215,
             releaseTime = "2026-12-28 03:55",

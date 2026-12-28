@@ -139,23 +139,29 @@ class SystemCalendarSyncManager(
                         existingBySysId[sysId] = newEvent
                         importedOrUpdated++
                     } else if (!existing.isTrashed && existing.id > 0L && existing.updatedAt <= existing.lastSyncedAt) {
-                        // Local-first: only overwrite if active, unmodified locally, and any synced field actually changed
+                        // Local-first: only overwrite if active, unmodified locally, and any synced field actually changed.
+                        // Preserve local LUNAR: recurrence rules & timing because Android Calendar Provider doesn't support LUNAR RRULEs.
+                        val localIsLunarRule = existing.recurrenceRule?.trim()?.startsWith("LUNAR:", ignoreCase = true) == true
+                        val nextStartMs = if (localIsLunarRule) existing.startTime else startMs
+                        val nextEndMs = if (localIsLunarRule) existing.endTime else endMs
+                        val nextAllDay = if (localIsLunarRule) existing.isAllDay else allDay
+                        val nextRrule = if (localIsLunarRule) existing.recurrenceRule else rrule
                         val changed = existing.title != title ||
-                            existing.startTime != startMs ||
-                            existing.endTime != endMs ||
-                            existing.isAllDay != allDay ||
+                            existing.startTime != nextStartMs ||
+                            existing.endTime != nextEndMs ||
+                            existing.isAllDay != nextAllDay ||
                             existing.location != loc ||
                             existing.notes != desc ||
-                            existing.recurrenceRule != rrule
+                            existing.recurrenceRule != nextRrule
                         if (changed) {
                             val updated = existing.copy(
                                 title = title,
-                                startTime = startMs,
-                                endTime = endMs,
-                                isAllDay = allDay,
+                                startTime = nextStartMs,
+                                endTime = nextEndMs,
+                                isAllDay = nextAllDay,
                                 location = loc,
                                 notes = desc,
-                                recurrenceRule = rrule,
+                                recurrenceRule = nextRrule,
                                 lastSyncedAt = now,
                                 updatedAt = now
                             )

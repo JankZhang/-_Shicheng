@@ -342,7 +342,11 @@ object MotivationEngine {
             !t.isNote && t.status == TaskStatus.TODO && t.dueAt != null && t.dueAt <= endMs
         }.sortedBy { it.dueAt }
 
-        val todayFocus = focusSessions.filter { it.completed && it.finishedAt in startMs..endMs }
+        val todayFocus = focusSessions.filter {
+            it.completed &&
+                it.effectiveSeconds >= FocusGoalFilter.EFFECTIVE_FOCUS_MIN_SECONDS &&
+                it.finishedAt in startMs..endMs
+        }
         val focusMins = todayFocus.sumOf { it.effectiveSeconds } / 60
 
         val activeHabits = habits.filter { !it.isArchived && !it.isTrashed }

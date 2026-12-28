@@ -223,12 +223,20 @@ fun EventEditorScreen(
                 actions = {
                     if (eventId != null) {
                         IconButton(
+                            enabled = loaded && !isSaving,
                             onClick = {
+                                if (isSaving) return@IconButton
                                 if (splitInstanceDate != null) {
+                                    isSaving = true
                                     scope.launch {
-                                        val (_, msg) = vm.repo.deleteRecurringEventScope(eventId, splitInstanceDate, 0)
-                                        vm.showMessage(msg ?: "已删除此日程实例")
-                                        onBack()
+                                        try {
+                                            val (_, msg) = vm.repo.deleteRecurringEventScope(eventId, splitInstanceDate, 0)
+                                            vm.showMessage(msg ?: "已删除此日程实例")
+                                            onBack()
+                                        } catch (t: Throwable) {
+                                            isSaving = false
+                                            vm.showMessage("删除失败：${t.message ?: "请重试"}")
+                                        }
                                     }
                                 } else {
                                     vm.trashEventWithUndo(eventId)

@@ -927,10 +927,15 @@ fun CountdownEditorScreen(
     }
 
     val minMilestoneCount = if (milestoneMode == CountdownMilestoneMode.ANNIVERSARY) 1 else 0
-    val baseDraft = remember(targetDate, isLunar, lunarMonth, lunarDay, repeatYearly, milestoneMode) {
+    val preserveSingleLunarAnchor = existing != null &&
+        existing!!.isLunar &&
+        !existing!!.repeatYearly &&
+        lunarMonth == existing!!.lunarMonth &&
+        lunarDay == existing!!.lunarDay
+    val baseDraft = remember(targetDate, isLunar, lunarMonth, lunarDay, repeatYearly, milestoneMode, preserveSingleLunarAnchor) {
         CountdownEntity(
             name = "preview",
-            targetDateIso = targetDate.toIsoString(),
+            targetDateIso = if (isLunar && !repeatYearly && !preserveSingleLunarAnchor) "" else targetDate.toIsoString(),
             isLunar = isLunar,
             lunarMonth = lunarMonth,
             lunarDay = lunarDay,
@@ -1006,14 +1011,14 @@ fun CountdownEditorScreen(
     var showAppearanceSheet by remember { mutableStateOf(false) }
 
     val previewEntity = remember(
-        countdownId, name, icon, targetDate, isLunar, lunarMonth, lunarDay, repeatYearly,
+        countdownId, name, icon, targetDate, previewInfo.nextSolarDate, isLunar, lunarMonth, lunarDay, repeatYearly,
         milestoneMode, resolvedCustomPair, note, cardStyle, colorArgb
     ) {
         CountdownEntity(
             id = countdownId ?: 0L,
             name = name.trim().ifEmpty { "重要纪念日" },
             icon = icon,
-            targetDateIso = targetDate.toIsoString(),
+            targetDateIso = if (isLunar && !repeatYearly) previewInfo.nextSolarDate.toIsoString() else targetDate.toIsoString(),
             isLunar = isLunar,
             lunarMonth = lunarMonth,
             lunarDay = lunarDay,
@@ -1042,7 +1047,9 @@ fun CountdownEditorScreen(
                 actions = {
                     if (countdownId != null) {
                         IconButton(
+                            enabled = loaded && !isSaving,
                             onClick = {
+                                if (isSaving) return@IconButton
                                 vm.trashCountdownWithUndo(countdownId)
                                 onBack()
                             },

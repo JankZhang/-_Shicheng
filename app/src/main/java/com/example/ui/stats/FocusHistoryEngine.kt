@@ -206,7 +206,7 @@ object FocusHistoryEngine {
         val counts = LinkedHashMap<String, Int>()
         val tagCache = HashMap<Long, List<String>>()
         focusSessions.forEach { session ->
-            if (!session.completed) return@forEach
+            if (!session.completed || session.effectiveSeconds < FocusGoalFilter.EFFECTIVE_FOCUS_MIN_SECONDS) return@forEach
             val tid = session.taskId ?: return@forEach
             val tags = tagCache.getOrPut(tid) { extractSessionTags(session, tasksById, subtasksById) }
             tags.forEach { tag ->
@@ -247,7 +247,7 @@ object FocusHistoryEngine {
         val endMs = dateRange?.second?.toEndOfDayMillis()
         val tagCache = if (selectedTag != null) HashMap<Long, List<String>>() else null
         val filtered = focusSessions.filter { s ->
-            if (!s.completed) return@filter false
+            if (!s.completed || s.effectiveSeconds < FocusGoalFilter.EFFECTIVE_FOCUS_MIN_SECONDS) return@filter false
             if (startMs != null && endMs != null && s.finishedAt !in startMs..endMs) return@filter false
             if (modeFilter != null && s.mode != modeFilter) return@filter false
             if (!matchesDurationFilter(s.effectiveSeconds, durationFilter)) return@filter false

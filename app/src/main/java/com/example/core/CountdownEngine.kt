@@ -89,16 +89,22 @@ object CountdownEngine {
             val lDay = item.lunarDay.coerceIn(1, 30)
             val parsedAnchor = DateYmd.parse(item.targetDateIso)
             val anchorLunar = if (!item.repeatYearly && parsedAnchor != null) LunarCalendar.solarToLunar(parsedAnchor) else null
-            lunarText = if (!item.repeatYearly && anchorLunar != null) {
+            val anchorMatchesLunar = anchorLunar != null && anchorLunar.month == lMonth && (
+                anchorLunar.day == lDay || (
+                    lDay == 30 && anchorLunar.day == 29 &&
+                        LunarCalendar.lunarToSolar(anchorLunar.year, lMonth, 30, isLeap = anchorLunar.isLeap) == null
+                    )
+                )
+            lunarText = if (!item.repeatYearly && anchorMatchesLunar && anchorLunar != null) {
                 val leapPrefix = if (anchorLunar.isLeap) "闰" else ""
                 "农历${leapPrefix}${LunarCalendar.monthNameCn(anchorLunar.month)}${LunarCalendar.dayNameCn(anchorLunar.day)}"
             } else {
                 "农历${LunarCalendar.monthNameCn(lMonth)}${LunarCalendar.dayNameCn(lDay)}"
             }
 
-            if (!item.repeatYearly && parsedAnchor != null) {
+            if (!item.repeatYearly && parsedAnchor != null && anchorMatchesLunar) {
                 nextSolar = parsedAnchor
-                occurrenceYear = anchorLunar?.year ?: parsedAnchor.year
+                occurrenceYear = anchorLunar.year
             } else {
                 val todayLunar = LunarCalendar.solarToLunar(today)
                 val startLunarYear = (todayLunar?.year ?: today.year) - 1
