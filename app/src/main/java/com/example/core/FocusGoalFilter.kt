@@ -120,7 +120,9 @@ object FocusGoalFilter {
     ): TodayFocusGoalBreakdown {
         val startMs = date.toStartOfDayMillis()
         val endMs = date.toEndOfDayMillis()
-        val daySessions = sessions.filter { it.completed && it.finishedAt in startMs..endMs }
+        val daySessions = sessions.filter {
+            it.completed && it.effectiveSeconds >= EFFECTIVE_FOCUS_MIN_SECONDS && it.finishedAt in startMs..endMs
+        }
         var goalSecs = 0
         var excludedSecs = 0
         var excludedCount = 0

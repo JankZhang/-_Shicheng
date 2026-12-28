@@ -527,7 +527,7 @@ object MotivationAdvancedEngine {
         val doneTasks = CompletedTaskLedger.mergeCompletedTasks(tasks, completedRecords).size
         val earnedTasks = doneTasks * 10
 
-        val completedFocus = focusSessions.filter { it.completed && it.effectiveSeconds >= 60 }
+        val completedFocus = focusSessions.filter { it.completed && it.effectiveSeconds >= FocusGoalFilter.EFFECTIVE_FOCUS_MIN_SECONDS }
         val focusMins = completedFocus.sumOf { it.effectiveSeconds } / 60
         val comboBonus = DisciplinePlusEngine.computeAllTimeFocusComboBonusBeans(focusSessions)
         val earnedFocus = (focusMins / 5) + (completedFocus.size * 5) + comboBonus

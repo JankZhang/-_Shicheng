@@ -119,6 +119,7 @@ fun TemplateEditorSheet(
     var selectedOffsets by remember(initial) {
         mutableStateOf(parseTemplateReminderOffsets(initial?.remindersJson ?: "[]"))
     }
+    var isSaving by remember(initial) { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -460,13 +461,16 @@ fun TemplateEditorSheet(
                     Text("取消")
                 }
                 Button(
+                    enabled = !isSaving,
                     onClick = {
+                        if (isSaving) return@Button
                         val trimmedName = name.trim()
                         val trimmedTitle = title.trim().ifEmpty { trimmedName }
                         if (trimmedName.isEmpty()) {
                             errorMsg = "请先填写模板名称"
                             return@Button
                         }
+                        isSaving = true
                         val pendingSub = newSubtaskText.trim()
                         val finalSubtasks = if (pendingSub.isNotEmpty()) subtasks + pendingSub else subtasks
                         val result = (initial ?: TaskTemplateEntity(name = trimmedName, title = trimmedTitle)).copy(

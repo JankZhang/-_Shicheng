@@ -310,18 +310,32 @@ class RitualReminderWorker(
             }
         }
 
-        // Check if any sealed Time Capsule letter has unlocked and awaits opening
+        // Check if any sealed Time Capsule letter has unlocked and awaits opening (notify once per capsule)
         if (kind == RitualReminderScheduler.KIND_MORNING || kind == RitualReminderScheduler.KIND_EVENING) {
             val capsules = com.example.core.MomentumProEngine.parseTimeCapsules(prefs.timeCapsulesJson)
-            val ready = capsules.firstOrNull { it.unlockDateIso <= todayIso && it.openedAt == null }
+            val ritualSp = applicationContext.getSharedPreferences(PREFS_RITUAL_STATE, Context.MODE_PRIVATE)
+            val storedNotified = ritualSp.getStringSet(KEY_NOTIFIED_CAPSULE_IDS, emptySet()).orEmpty()
+            val validIds = capsules.mapTo(HashSet(capsules.size)) { it.id }
+            val notifiedIds = storedNotified.filterTo(HashSet()) { it in validIds }
+            var dirty = notifiedIds.size != storedNotified.size
+            val ready = capsules.firstOrNull {
+                it.unlockDateIso <= todayIso && it.openedAt == null && it.id !in notifiedIds
+            }
             if (ready != null) {
-                postNotification(
+                val posted = postNotification(
                     notifId = RitualReminderScheduler.NOTIF_ID_CAPSULE,
                     title = "✉️ 你有一封来自过去的时光胶囊已可拆封",
                     body = "「${ready.title}」（写于 ${ready.createdDateIso}）已到拆封日期，来看看这段时间的蜕变吧。",
                     route = DeepLinkRouter.ROUTE_STATS,
                     hideContent = prefs.lockScreenHideContent
                 )
+                if (posted) {
+                    notifiedIds.add(ready.id)
+                    dirty = true
+                }
+            }
+            if (dirty) {
+                ritualSp.edit().putStringSet(KEY_NOTIFIED_CAPSULE_IDS, HashSet(notifiedIds)).apply()
             }
         }
 
@@ -344,10 +358,10 @@ class RitualReminderWorker(
         body: String,
         route: String,
         hideContent: Boolean
-    ) {
+    ): Boolean {
         NotificationChannels.ensureAll(applicationContext)
-        val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !nm.areNotificationsEnabled()) return
+        val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !nm.areNotificationsEnabled()) return false
 
         val launchIntent = DeepLinkRouter.createLaunchIntent(applicationContext, route)
         val pi = PendingIntent.getActivity(
@@ -379,6 +393,11 @@ class RitualReminderWorker(
             )
         }
 
-        runCatching { nm.notify(notifId, builder.build()) }
+        return runCatching { nm.notify(notifId, builder.build()) }.isSuccess
+    }
+
+    companion object {
+        private const val PREFS_RITUAL_STATE = "shicheng_ritual_state"
+        private const val KEY_NOTIFIED_CAPSULE_IDS = "notified_capsule_ids"
     }
 }

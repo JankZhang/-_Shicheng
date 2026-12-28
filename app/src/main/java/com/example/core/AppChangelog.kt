@@ -21,6 +21,21 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.6.0",
+            versionCode = 214,
+            releaseTime = "2026-12-28 03:30",
+            headline = "第十五轮全链路逻辑优化：专注与逾期统计口径全面对齐、子任务番茄归并、农历进度环精度修正与通知/防连点完善",
+            items = listOf(
+                ChangelogItem("修复", "每日专注目标统计（FocusGoalFilter.computeDayGoalBreakdown）与自律连胜计算（MotivationEngine.computeDisciplineStreak）补齐 60 秒有效专注门槛过滤，避免不足 1 分钟的记录计入目标时长、专注小组件或连胜"),
+                ChangelogItem("优化", "「此刻做什么」推荐、任务首页逾期列表（含逾期减压与周计划）及智能清单逾期筛选统一改用 TaskScheduleEngine.isTaskOverdue，补全今日已过时间点的定时任务并在任务页按分钟自动刷新"),
+                ChangelogItem("修复", "任务首页卡片已完成番茄数自动解码并归并子任务专注记录，确保子任务番茄计入父任务 🍅 进度"),
+                ChangelogItem("优化", "时光胶囊拆封提醒按胶囊 ID 持久化去重且仅在通知实际送达后标记，避免未拆封前每天早晚重复推送"),
+                ChangelogItem("修复", "农历年度重复倒数日改按相邻两年农历真实间隔天数（354/355 或含闰月 383/384 天）计算进度环分母，修正公历 365/366 天带来的比例偏差"),
+                ChangelogItem("修复", "手动补录专注弹窗、任务模板编辑器与专注杂念便签弹窗补齐提交中禁用与防连点保护，防止快速双击产生重复写入"),
+                ChangelogItem("优化", "统一将任务页、统计页、今日已做时间线、成长段位与奖励钱包中的 60 秒专注门槛常量切换为 FocusGoalFilter.EFFECTIVE_FOCUS_MIN_SECONDS")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.5.9",
             versionCode = 213,
             releaseTime = "2026-12-27 05:35",

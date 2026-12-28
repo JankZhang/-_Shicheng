@@ -171,7 +171,7 @@ object MotivationEngine {
 
         val focusSecondsByDay = HashMap<Long, Int>()
         focusSessions.forEach { s ->
-            if (s.completed && s.effectiveSeconds > 0) {
+            if (s.completed && s.effectiveSeconds >= FocusGoalFilter.EFFECTIVE_FOCUS_MIN_SECONDS) {
                 val ep = DateTimeUtil.fromMillis(s.finishedAt).toEpochDay()
                 focusSecondsByDay[ep] = (focusSecondsByDay[ep] ?: 0) + s.effectiveSeconds
             }

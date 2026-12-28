@@ -253,7 +253,7 @@ object RetentionAndRitualEngine {
 
         // Completed focus sessions today
         focusSessions.filter {
-            it.completed && it.effectiveSeconds >= 60 && it.finishedAt in startMs..endMs
+            it.completed && it.effectiveSeconds >= FocusGoalFilter.EFFECTIVE_FOCUS_MIN_SECONDS && it.finishedAt in startMs..endMs
         }.forEach { s ->
             val mins = (s.effectiveSeconds / 60).coerceAtLeast(1)
             val label = s.taskTitleSnapshot?.takeIf { it.isNotBlank() } ?: "自由专注"
@@ -343,7 +343,7 @@ object RetentionAndRitualEngine {
     ): GrowthRankProfile {
         val doneTasks = CompletedTaskLedger.mergeCompletedTasks(tasks, completedRecords)
             .sortedBy { it.completedAt ?: it.updatedAt }
-        val completedFocus = focusSessions.filter { it.completed && it.effectiveSeconds >= 60 }
+        val completedFocus = focusSessions.filter { it.completed && it.effectiveSeconds >= FocusGoalFilter.EFFECTIVE_FOCUS_MIN_SECONDS }
             .sortedBy { it.finishedAt }
         val checkIns = HabitStatsEngine.completedLogs(habitLogs, habits)
             .sortedBy { it.dateIso }

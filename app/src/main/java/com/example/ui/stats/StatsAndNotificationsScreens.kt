@@ -60,6 +60,7 @@ import com.example.core.BlessingKind
 import com.example.core.CelebrationTier
 import com.example.core.DateTimeUtil
 import com.example.core.DateYmd
+import com.example.core.FocusGoalFilter
 import com.example.core.MotivationAdvancedEngine
 import com.example.core.MotivationEngine
 import com.example.core.PeriodAchievementReport
@@ -289,7 +290,9 @@ fun StatsScreen(
         com.example.core.MomentumProEngine.parseTimeCapsules(prefs.timeCapsulesJson)
     }
     val totalFocusMinutesAllTime = remember(focusSessions) {
-        focusSessions.filter { it.completed && it.effectiveSeconds >= 60 }.sumOf { it.effectiveSeconds } / 60
+        focusSessions
+            .filter { it.completed && it.effectiveSeconds >= FocusGoalFilter.EFFECTIVE_FOCUS_MIN_SECONDS }
+            .sumOf { it.effectiveSeconds } / 60
     }
     val tasksById = remember(tasks) { tasks.associateBy { it.id } }
     val subtasksById = remember(allSubtasks) { allSubtasks.associateBy { it.id } }

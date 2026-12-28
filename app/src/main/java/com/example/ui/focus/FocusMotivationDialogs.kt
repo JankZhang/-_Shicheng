@@ -38,6 +38,7 @@ fun FocusDistractionNoteDialog(
     onDismiss: () -> Unit
 ) {
     var thought by remember { mutableStateOf("") }
+    var isSubmitting by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -70,10 +71,14 @@ fun FocusDistractionNoteDialog(
         },
         confirmButton = {
             Button(
-                enabled = thought.trim().isNotEmpty(),
+                enabled = thought.trim().isNotEmpty() && !isSubmitting,
                 onClick = {
+                    if (isSubmitting) return@Button
                     val text = thought.trim()
-                    if (text.isNotEmpty()) onSaveDistraction(text)
+                    if (text.isNotEmpty()) {
+                        isSubmitting = true
+                        onSaveDistraction(text)
+                    }
                 },
                 modifier = Modifier.testTag("focus_distraction_save_btn")
             ) {

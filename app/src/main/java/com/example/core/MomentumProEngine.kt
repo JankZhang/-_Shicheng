@@ -148,7 +148,8 @@ object MomentumProEngine {
         energy: NowEnergyOption,
         pomodoroMinutes: Int,
         excludedIds: Set<Long>,
-        today: DateYmd = DateTimeUtil.today()
+        today: DateYmd = DateTimeUtil.today(),
+        nowMillis: Long = System.currentTimeMillis()
     ): NowPickerRecommendation? {
         val todayEndMs = today.toEndOfDayMillis()
         val todayStartMs = today.toStartOfDayMillis()
@@ -164,7 +165,7 @@ object MomentumProEngine {
             val estPomos = estimatedPomos[t.id] ?: 1
             val estMins = estPomos * pomoMin
             val isMit = t.id in mitSet
-            val isOverdue = t.dueAt != null && t.dueAt < todayStartMs
+            val isOverdue = TaskScheduleEngine.isTaskOverdue(t, today, nowMillis)
             val isDueToday = t.dueAt != null && t.dueAt in todayStartMs..todayEndMs
             val postpones = postponeCounts[t.id] ?: 0
             val hasPendingSub = subtasksByTask[t.id]?.any { !it.isDone } == true

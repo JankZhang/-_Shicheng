@@ -63,6 +63,7 @@ fun FocusManualLogDialog(
     var finishedAtMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var futureTimeClampedNotice by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
+    var isSubmitting by remember { mutableStateOf(false) }
 
     val parsedMinutes = minutesInput.trim().toIntOrNull()
     val isMinutesValid = parsedMinutes != null && parsedMinutes in 1..480
@@ -179,9 +180,11 @@ fun FocusManualLogDialog(
         },
         confirmButton = {
             Button(
-                enabled = isMinutesValid,
+                enabled = isMinutesValid && !isSubmitting,
                 onClick = {
+                    if (isSubmitting) return@Button
                     val mins = parsedMinutes ?: return@Button
+                    isSubmitting = true
                     val linkedTitle = selectedTaskId?.let { id -> activeTasks.firstOrNull { it.id == id }?.title }
                     val finalTitle = customTitle.trim().takeIf { it.isNotEmpty() } ?: linkedTitle
                     val safeFinishedAt = finishedAtMillis.coerceAtMost(System.currentTimeMillis())

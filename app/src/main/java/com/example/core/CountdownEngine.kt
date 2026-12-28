@@ -155,7 +155,19 @@ object CountdownEngine {
         val milestoneLabel = formatMilestoneLabel(mode, milestoneCount)
 
         val cycleDays = if (item.repeatYearly) {
-            DateTimeUtil.daysBetween(nextSolar.plusYears(-1), nextSolar).coerceIn(365, 366)
+            if (item.isLunar) {
+                val lMonth = item.lunarMonth.coerceIn(1, 12)
+                val lDay = item.lunarDay.coerceIn(1, 30)
+                val prevLunarSolar = LunarCalendar.lunarToSolar(occurrenceYear - 1, lMonth, lDay, isLeap = false)
+                    ?: LunarCalendar.lunarToSolar(occurrenceYear - 1, lMonth, (lDay - 1).coerceAtLeast(1), isLeap = false)
+                if (prevLunarSolar != null) {
+                    DateTimeUtil.daysBetween(prevLunarSolar, nextSolar).coerceIn(350, 390)
+                } else {
+                    DateTimeUtil.daysBetween(nextSolar.plusYears(-1), nextSolar).coerceIn(365, 366)
+                }
+            } else {
+                DateTimeUtil.daysBetween(nextSolar.plusYears(-1), nextSolar).coerceIn(365, 366)
+            }
         } else {
             if (DateTimeUtil.isLeapYear(nextSolar.year)) 366 else 365
         }

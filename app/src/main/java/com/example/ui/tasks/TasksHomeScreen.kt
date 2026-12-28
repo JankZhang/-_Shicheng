@@ -78,6 +78,7 @@ import com.example.ui.ShichengViewModel
 import com.example.ui.components.*
 import com.example.ui.theme.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -772,15 +773,34 @@ fun TasksHomeScreen(
         }
         map
     }
-    val completedPomosByTask = remember(focusSessions) {
-        focusSessions
-            .filter { it.completed && it.taskId != null && it.effectiveSeconds >= 60 }
-            .groupingBy { it.taskId!! }
-            .eachCount()
+    var minuteTickMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(isActiveTab) {
+        if (!isActiveTab) return@LaunchedEffect
+        minuteTickMillis = System.currentTimeMillis()
+        while (true) {
+            val now = System.currentTimeMillis()
+            val delayMs = (60_000L - (now % 60_000L) + 200L).coerceIn(1_000L, 60_500L)
+            delay(delayMs)
+            minuteTickMillis = System.currentTimeMillis()
+        }
     }
-    val overdueTodoTasks = remember(tasks, today) {
-        val startMs = today.toStartOfDayMillis()
-        tasks.filter { !it.isNote && it.status == TaskStatus.TODO && it.dueAt != null && it.dueAt < startMs }
+    val completedPomosByTask = remember(focusSessions, subtasksById) {
+        val counts = HashMap<Long, Int>()
+        for (s in focusSessions) {
+            if (!s.completed || s.effectiveSeconds < FocusGoalFilter.EFFECTIVE_FOCUS_MIN_SECONDS) continue
+            val rawId = s.taskId ?: continue
+            val resolvedTaskId = FocusGoalFilter.decodeSubtaskId(rawId)
+                ?.let { subId -> subtasksById[subId]?.taskId }
+                ?: rawId
+            if (resolvedTaskId > 0L) {
+                counts[resolvedTaskId] = (counts[resolvedTaskId] ?: 0) + 1
+            }
+        }
+        counts
+    }
+    val overdueTodoTasks = remember(tasks, today, minuteTickMillis) {
+        val nowMs = maxOf(minuteTickMillis, System.currentTimeMillis())
+        tasks.filter { !it.isNote && TaskScheduleEngine.isTaskOverdue(it, today, nowMs) }
     }
     val completedTasksForLedger = remember(tasks) {
         tasks.filter { !it.isNote && (it.status == TaskStatus.DONE || it.completedAt != null) }
@@ -817,11 +837,12 @@ fun TasksHomeScreen(
     }
 
     val filteredTasks by remember(
-        tasks, today, smartFilter, selectedListMode, selectedSmartListId, smartLists, activeTag, prefs.taskSortOrder, prefs.taskSortAscending
+        tasks, today, minuteTickMillis, smartFilter, selectedListMode, selectedSmartListId, smartLists, activeTag, prefs.taskSortOrder, prefs.taskSortAscending
     ) {
         derivedStateOf {
             val todayStart = today.toStartOfDayMillis()
             val todayEnd = today.toEndOfDayMillis()
+            val nowMs = maxOf(minuteTickMillis, System.currentTimeMillis())
             val tomorrowDate = today.plusDays(1)
             val next7End = today.plusDays(6).toEndOfDayMillis()
 
@@ -845,7 +866,7 @@ fun TasksHomeScreen(
                         val prioOk = t.effectivePriority() >= sl.minPriority
                         val dueOk = when (sl.dueFilter) {
                             1 -> t.dueAt != null
-                            2 -> t.dueAt != null && t.dueAt < todayStart && t.status == TaskStatus.TODO
+                            2 -> TaskScheduleEngine.isTaskOverdue(t, today, nowMs)
                             3 -> t.dueAt != null && t.dueAt in todayStart..todayEnd
                             4 -> t.dueAt != null && t.dueAt in todayStart..next7End
                             else -> true
