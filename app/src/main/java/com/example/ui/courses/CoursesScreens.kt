@@ -1640,6 +1640,7 @@ fun CourseEditorScreen(
         var showWeeksSheet by remember { mutableStateOf(false) }
         var showReminderSheet by remember { mutableStateOf(false) }
         var showColorSheet by remember { mutableStateOf(false) }
+        var pendingSwitchSiblingId by remember { mutableStateOf<Long?>(null) }
 
         val courseAccent = remember(colorArgb) { Color(colorArgb) }
         val periodClockSpan = remember(startPeriod, endPeriod, periodMap) {
@@ -1987,8 +1988,12 @@ fun CourseEditorScreen(
                     syncSharedFields = syncSharedFields,
                     onToggleSyncShared = { syncSharedFields = it },
                     onSelectSibling = if (activeCourseId != null) { sib ->
-                        activeCourseId = sib.id
-                        activeTemplateId = null
+                        if (hasUnsavedChanges) {
+                            pendingSwitchSiblingId = sib.id
+                        } else {
+                            activeCourseId = sib.id
+                            activeTemplateId = null
+                        }
                     } else null,
                     onUnlink = {
                         linkedGroupKey = null
@@ -2178,6 +2183,26 @@ fun CourseEditorScreen(
                     }
                 }
             }
+        }
+
+        pendingSwitchSiblingId?.let { targetSibId ->
+            AlertDialog(
+                onDismissRequest = { pendingSwitchSiblingId = null },
+                title = { Text("切换关联时段？") },
+                text = { Text("当前上课时段有未保存的修改，切换后将放弃这些更改。") },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            pendingSwitchSiblingId = null
+                            activeCourseId = targetSibId
+                            activeTemplateId = null
+                        }
+                    ) { Text("放弃修改并切换") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingSwitchSiblingId = null }) { Text("继续编辑") }
+                }
+            )
         }
     }
 

@@ -84,6 +84,7 @@ fun SubtaskEditorScreen(
     var selectedTags by remember(subtaskId) { mutableStateOf(setOf<String>()) }
     var draftReminders by remember(subtaskId) { mutableStateOf<List<TaskReminderEntity>>(emptyList()) }
     var prerequisiteIds by remember(subtaskId) { mutableStateOf<List<Long>>(emptyList()) }
+    var excludeFromFocusGoalDraft by remember(subtaskId) { mutableStateOf(false) }
 
     val focusEncodedId = remember(subtaskId) { FocusGoalFilter.encodeSubtaskFocusId(subtaskId) }
 
@@ -107,9 +108,7 @@ fun SubtaskEditorScreen(
                 legacyReminderHm = sub.reminderTimeHm,
                 taskId = sub.taskId
             )
-            if (sub.excludeFromFocusGoal && focusEncodedId !in prefs.focusGoalExcludedTaskIds) {
-                vm.prefs.toggleTaskExcludedFromFocusGoal(focusEncodedId, true)
-            }
+            excludeFromFocusGoalDraft = sub.excludeFromFocusGoal || (focusEncodedId in prefs.focusGoalExcludedTaskIds)
             val prereqMap = com.example.core.TaskDependencyEngine.parsePrerequisites(prefs.taskPrerequisitesJson)
             prerequisiteIds = prereqMap[focusEncodedId].orEmpty()
         }
@@ -119,7 +118,7 @@ fun SubtaskEditorScreen(
     var initialFingerprint by remember(subtaskId) { mutableStateOf<String?>(null) }
     val currentFingerprint = remember(
         title, content, isDone, dueAt, isAllDay,
-        priority, progress, quadrant, recurrenceRule, selectedTags, draftReminders, prerequisiteIds
+        priority, progress, quadrant, recurrenceRule, selectedTags, draftReminders, prerequisiteIds, excludeFromFocusGoalDraft
     ) {
         listOf(
             title.trim(),
@@ -133,7 +132,8 @@ fun SubtaskEditorScreen(
             recurrenceRule.orEmpty(),
             selectedTags.sorted().joinToString(","),
             draftReminders.joinToString("|") { "${it.offsetMinutes}:${it.absoluteTimeHm.orEmpty()}" },
-            prerequisiteIds.joinToString(",")
+            prerequisiteIds.joinToString(","),
+            excludeFromFocusGoalDraft.toString()
         ).joinToString("::")
     }
     LaunchedEffect(loaded) {
@@ -203,11 +203,12 @@ fun SubtaskEditorScreen(
         val finalTitle = title.trim().ifBlank { current.title }
         val encodedReminders = TaskReminderEngine.encodeRemindersCsv(draftReminders)
         val legacySingleHm = draftReminders.firstOrNull { TaskReminderEngine.isDailyBeforeDue(it) }?.absoluteTimeHm
-        val explicitExcluded = focusEncodedId in prefs.focusGoalExcludedTaskIds
+        val explicitExcluded = excludeFromFocusGoalDraft
         isSaving = true
         scope.launch {
             try {
                 vm.prefs.setTaskPrerequisites(focusEncodedId, prerequisiteIds, subtasksByIdMap)
+                vm.prefs.toggleTaskExcludedFromFocusGoal(focusEncodedId, explicitExcluded)
                 val advanceMsg = vm.repo.updateSubtask(
                     current.copy(
                         title = finalTitle,
@@ -452,7 +453,7 @@ fun SubtaskEditorScreen(
                 selectedTags.size == 1 -> "#${selectedTags.first()}"
                 else -> "#${selectedTags.first()} +${selectedTags.size - 1}"
             }
-            val explicitExcluded = focusEncodedId in prefs.focusGoalExcludedTaskIds
+            val explicitExcluded = excludeFromFocusGoalDraft
             val matchedKeyword = FocusGoalFilter.matchingExcludedKeyword(
                 title = title.ifBlank { current.title },
                 tagsCsv = selectedTags.joinToString(","),
@@ -490,6 +491,7 @@ fun SubtaskEditorScreen(
                                     .clickable {
                                         dueAt = null
                                         recurrenceRule = null
+                                        draftReminders = draftReminders.filterNot { TaskReminderEngine.dependsOnDueDate(it) }
                                     }
                             )
                         }
@@ -588,7 +590,8 @@ fun SubtaskEditorScreen(
                     label = { Text(prereqChipLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     modifier = Modifier.testTag("subtask_attr_prerequisite_btn")
                 )
-                if (!isDone) {
+                val parentIsActiveTodo = parentTask == null || (!parentTask!!.isNote && parentTask!!.status == TaskStatus.TODO)
+                if (!isDone && parentIsActiveTodo) {
                     FilterChip(
                         selected = false,
                         onClick = {
@@ -612,11 +615,8 @@ fun SubtaskEditorScreen(
                             vm.showMessage("所属父任务已设为不计入专注目标，子任务将自动继承")
                         } else {
                             val nextVal = !explicitExcluded
-                            scope.launch {
-                                vm.prefs.toggleTaskExcludedFromFocusGoal(focusEncodedId, nextVal)
-                                vm.repo.updateSubtask(current.copy(excludeFromFocusGoal = nextVal))
-                                vm.showMessage(if (nextVal) "已设为不计入今日专注目标" else "已恢复计入今日专注目标")
-                            }
+                            excludeFromFocusGoalDraft = nextVal
+                            vm.showMessage(if (nextVal) "已标记不计入今日专注目标（保存后生效）" else "已标记恢复计入今日专注目标（保存后生效）")
                         }
                     },
                     border = null,
@@ -963,10 +963,14 @@ fun SubtaskEditorScreen(
             subtask = existingSubtask!!.copy(
                 title = resolvedTitle,
                 tagsCsv = selectedTags.joinToString(","),
-                excludeFromFocusGoal = focusEncodedId in prefs.focusGoalExcludedTaskIds
+                excludeFromFocusGoal = excludeFromFocusGoalDraft
             ),
             parentTask = parentTask,
-            excludedTaskIds = prefs.focusGoalExcludedTaskIds,
+            excludedTaskIds = if (excludeFromFocusGoalDraft) {
+                prefs.focusGoalExcludedTaskIds + focusEncodedId
+            } else {
+                prefs.focusGoalExcludedTaskIds - focusEncodedId
+            },
             excludedKeywords = prefs.focusGoalExcludedKeywords
         )
         TaskFocusModePickerSheet(

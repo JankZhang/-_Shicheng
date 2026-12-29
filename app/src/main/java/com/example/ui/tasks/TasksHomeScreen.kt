@@ -4038,15 +4038,17 @@ fun TasksHomeScreen(
                 }
             },
             onStartFiveMinFocus = {
-                scope.launch { vm.prefs.clearTaskPostponeCount(target.id) }
-                onStartFocusForTask(
-                    TaskFocusLaunchRequest(
-                        taskId = target.id,
-                        taskTitle = target.title.ifBlank { "破冰任务" },
-                        mode = TaskFocusLaunchMode.MICRO_5_MIN,
-                        countdownMinutes = 5
+                if (vm.checkTaskUnlockedOrPrompt(target.id, "开启专注")) {
+                    scope.launch { vm.prefs.clearTaskPostponeCount(target.id) }
+                    onStartFocusForTask(
+                        TaskFocusLaunchRequest(
+                            taskId = target.id,
+                            taskTitle = target.title.ifBlank { "破冰任务" },
+                            mode = TaskFocusLaunchMode.MICRO_5_MIN,
+                            countdownMinutes = 5
+                        )
                     )
-                )
+                }
             },
             onStartTwoMinKill = {
                 if (vm.checkTaskUnlockedOrPrompt(target.id, "开启 2 分钟秒杀")) {
@@ -4054,18 +4056,20 @@ fun TasksHomeScreen(
                 }
             },
             onStartBoredWhiteNoiseFocus = {
-                scope.launch {
-                    vm.prefs.updateFocusConfig(whiteNoise = true)
-                    vm.prefs.clearTaskPostponeCount(target.id)
-                }
-                onStartFocusForTask(
-                    TaskFocusLaunchRequest(
-                        taskId = target.id,
-                        taskTitle = target.title.ifBlank { "轻番茄任务" },
-                        mode = TaskFocusLaunchMode.COUNTDOWN,
-                        countdownMinutes = 10
+                if (vm.checkTaskUnlockedOrPrompt(target.id, "开启专注")) {
+                    scope.launch {
+                        vm.prefs.updateFocusConfig(whiteNoise = true)
+                        vm.prefs.clearTaskPostponeCount(target.id)
+                    }
+                    onStartFocusForTask(
+                        TaskFocusLaunchRequest(
+                            taskId = target.id,
+                            taskTitle = target.title.ifBlank { "轻番茄任务" },
+                            mode = TaskFocusLaunchMode.COUNTDOWN,
+                            countdownMinutes = 10
+                        )
                     )
-                )
+                }
             },
             onDeferToTomorrow = {
                 scope.launch {
@@ -4096,7 +4100,7 @@ fun TasksHomeScreen(
             onCreateBatch = { drafts, targetListId ->
                 scope.launch {
                     val savedIds = vm.repo.batchCreateTasks(
-                        drafts.map { d ->
+                        tasks = drafts.map { d ->
                             TaskEntity(
                                 title = d.title,
                                 listId = targetListId,
@@ -4105,7 +4109,8 @@ fun TasksHomeScreen(
                                 priority = d.priority,
                                 tagsCsv = d.tagsCsv
                             )
-                        }
+                        },
+                        defaultReminderOffsetMinutes = prefs.defaultReminderOffsetMinutes.takeIf { it >= 0 }
                     )
                     val estEntries = buildMap<Long, Int> {
                         savedIds.forEachIndexed { idx, savedId ->
@@ -4295,7 +4300,8 @@ fun TasksHomeScreen(
                         vm.toggleSubtaskCompletion(sub)
                     }
                 )
-                if (!sub.isDone) {
+                val parentIsActiveTodo = tasksById[sub.taskId]?.let { !it.isNote && it.status == TaskStatus.TODO } == true
+                if (!sub.isDone && parentIsActiveTodo) {
                     ListItem(
                         headlineContent = { Text("开始专注计时") },
                         leadingContent = { Icon(Icons.Default.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },

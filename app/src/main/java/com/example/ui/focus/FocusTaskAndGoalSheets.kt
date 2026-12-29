@@ -627,6 +627,7 @@ fun FocusBindTaskPickerSheet(
 @Composable
 fun FocusGoalExclusionSheet(
     tasks: List<TaskEntity>,
+    subtasks: List<SubtaskEntity> = emptyList(),
     excludedTaskIds: Set<Long>,
     excludedKeywords: Set<String>,
     onToggleKeyword: (String) -> Unit,
@@ -638,19 +639,89 @@ fun FocusGoalExclusionSheet(
     var customKeyword by rememberSaveable { mutableStateOf("") }
     var taskSearch by rememberSaveable { mutableStateOf("") }
 
-    val candidateTasks = remember(tasks, taskSearch, excludedTaskIds) {
+    data class ExclusionCandidate(
+        val id: Long,
+        val title: String,
+        val subtitlePrefix: String?,
+        val tagsCsv: String,
+        val explicitExcluded: Boolean,
+        val inheritedParentExcluded: Boolean,
+        val matchedKeyword: String?,
+        val isDone: Boolean,
+        val updatedAt: Long
+    )
+
+    val activeTaskMap = remember(tasks) {
+        tasks.filter {
+            !it.isNote &&
+                it.status != TaskStatus.TRASHED &&
+                it.status != TaskStatus.PURGED_HIDDEN &&
+                it.status != TaskStatus.ARCHIVED
+        }.associateBy { it.id }
+    }
+
+    val allCandidates = remember(activeTaskMap, subtasks, excludedTaskIds, excludedKeywords) {
+        val list = mutableListOf<ExclusionCandidate>()
+        activeTaskMap.values.forEach { t ->
+            list.add(
+                ExclusionCandidate(
+                    id = t.id,
+                    title = t.title.ifBlank { "(无标题)" },
+                    subtitlePrefix = null,
+                    tagsCsv = t.tagsCsv,
+                    explicitExcluded = t.id in excludedTaskIds,
+                    inheritedParentExcluded = false,
+                    matchedKeyword = FocusGoalFilter.matchingExcludedKeyword(t.title, t.tagsCsv, excludedKeywords),
+                    isDone = t.status != TaskStatus.TODO,
+                    updatedAt = t.updatedAt
+                )
+            )
+        }
+        subtasks.forEach { sub ->
+            val parent = activeTaskMap[sub.taskId] ?: return@forEach
+            val encodedId = FocusGoalFilter.encodeSubtaskFocusId(sub.id)
+            val explicit = sub.excludeFromFocusGoal || encodedId in excludedTaskIds
+            val parentExcluded = parent.id in excludedTaskIds ||
+                FocusGoalFilter.matchingExcludedKeyword(parent.title, parent.tagsCsv, excludedKeywords) != null
+            val matchedKw = FocusGoalFilter.matchingExcludedKeyword(sub.title, sub.tagsCsv, excludedKeywords)
+            list.add(
+                ExclusionCandidate(
+                    id = encodedId,
+                    title = sub.title.ifBlank { "(无标题子任务)" },
+                    subtitlePrefix = "子任务 · ${parent.title.ifBlank { "(无标题)" }}",
+                    tagsCsv = sub.tagsCsv,
+                    explicitExcluded = explicit,
+                    inheritedParentExcluded = parentExcluded,
+                    matchedKeyword = matchedKw,
+                    isDone = sub.isDone || parent.status != TaskStatus.TODO,
+                    updatedAt = sub.updatedAt
+                )
+            )
+        }
+        list
+    }
+
+    val activeExplicitCount = remember(allCandidates) {
+        allCandidates.count { it.explicitExcluded }
+    }
+
+    val candidateRows = remember(allCandidates, taskSearch) {
         val q = taskSearch.trim()
-        tasks
-            .filter {
-                !it.isNote &&
-                    it.status != TaskStatus.TRASHED &&
-                    it.status != TaskStatus.PURGED_HIDDEN &&
-                    it.status != TaskStatus.ARCHIVED
+        allCandidates
+            .filter { row ->
+                if (q.isEmpty()) {
+                    // Without search query, show all main tasks plus any explicitly excluded subtasks so the list stays uncluttered
+                    row.subtitlePrefix == null || row.explicitExcluded
+                } else {
+                    row.title.contains(q, ignoreCase = true) ||
+                        row.tagsCsv.contains(q, ignoreCase = true) ||
+                        (row.subtitlePrefix?.contains(q, ignoreCase = true) == true)
+                }
             }
-            .filter { q.isEmpty() || it.title.contains(q, ignoreCase = true) || it.tagsCsv.contains(q, ignoreCase = true) }
             .sortedWith(
-                compareByDescending<TaskEntity> { it.id in excludedTaskIds }
-                    .thenBy { it.status != TaskStatus.TODO }
+                compareByDescending<ExclusionCandidate> { it.explicitExcluded }
+                    .thenBy { it.subtitlePrefix != null }
+                    .thenBy { it.isDone }
                     .thenByDescending { it.updatedAt }
             )
     }
@@ -676,7 +747,7 @@ fun FocusGoalExclusionSheet(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "符合下方关键词或手动勾选的任务，专注后仍会完整保存至「专注历史明细」与「月度热力表」，但不会计入「今日专注目标」进度。",
+                    text = "符合下方关键词或手动勾选的任务/子任务，专注后仍会完整保存至「专注历史明细」与「月度热力表」，但不会计入「今日专注目标」进度。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -741,19 +812,19 @@ fun FocusGoalExclusionSheet(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
 
-            // Section 2: Per-task toggles
+            // Section 2: Per-task & subtask toggles
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "按具体任务单独排除",
+                    text = "按具体任务 / 子任务单独排除",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "已选 ${excludedTaskIds.size} 项",
+                    text = "已选 $activeExplicitCount 项",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -762,14 +833,14 @@ fun FocusGoalExclusionSheet(
             OutlinedTextField(
                 value = taskSearch,
                 onValueChange = { taskSearch = it },
-                placeholder = { Text("筛选任务...") },
+                placeholder = { Text("筛选任务或子任务...") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth()
             )
 
-            if (candidateTasks.isEmpty()) {
+            if (candidateRows.isEmpty()) {
                 Text(
                     text = "暂无可筛选的任务",
                     style = MaterialTheme.typography.bodySmall,
@@ -784,9 +855,10 @@ fun FocusGoalExclusionSheet(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     contentPadding = PaddingValues(bottom = 14.dp)
                 ) {
-                    items(candidateTasks, key = { it.id }) { task ->
-                        val explicit = task.id in excludedTaskIds
-                        val matchedKw = FocusGoalFilter.matchingExcludedKeyword(task.title, task.tagsCsv, excludedKeywords)
+                    items(candidateRows, key = { it.id }) { row ->
+                        val explicit = row.explicitExcluded
+                        val matchedKw = row.matchedKeyword
+                        val lockedByAuto = (matchedKw != null || row.inheritedParentExcluded) && !explicit
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -795,34 +867,42 @@ fun FocusGoalExclusionSheet(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onToggleTask(task.id, !explicit) }
+                                    .clickable(enabled = !lockedByAuto) { onToggleTask(row.id, !explicit) }
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = task.title.ifBlank { "(无标题)" },
+                                        text = row.title,
                                         style = MaterialTheme.typography.bodyMedium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    val hint = when {
+                                    val statusHint = when {
                                         explicit && matchedKw != null -> "已手动排除 · 同时命中关键词「$matchedKw」"
                                         explicit -> "已手动排除，不计入今日目标"
+                                        row.inheritedParentExcluded -> "随所属父任务自动排除"
                                         matchedKw != null -> "已自动命中关键词「$matchedKw」"
                                         else -> "默认计入今日专注目标"
                                     }
+                                    val fullHint = if (row.subtitlePrefix != null) {
+                                        "${row.subtitlePrefix} · $statusHint"
+                                    } else {
+                                        statusHint
+                                    }
                                     Text(
-                                        text = hint,
+                                        text = fullHint,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (explicit || matchedKw != null) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = if (explicit || matchedKw != null || row.inheritedParentExcluded) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 Switch(
-                                    checked = explicit || matchedKw != null,
-                                    enabled = matchedKw == null || explicit,
-                                    onCheckedChange = { checked -> onToggleTask(task.id, checked) }
+                                    checked = explicit || matchedKw != null || row.inheritedParentExcluded,
+                                    enabled = !lockedByAuto,
+                                    onCheckedChange = { checked -> onToggleTask(row.id, checked) }
                                 )
                             }
                         }

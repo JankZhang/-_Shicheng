@@ -933,16 +933,34 @@ fun CalendarScreen(
                         )
                     }
                     if (linkedTask != null) {
+                        val isTodo = linkedTask.status == TaskStatus.TODO
                         val isDone = linkedTask.status == TaskStatus.DONE
+                        val isArchived = linkedTask.status == TaskStatus.ARCHIVED
+                        val isTrashed = linkedTask.status == TaskStatus.TRASHED || linkedTask.status == TaskStatus.PURGED_HIDDEN
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = if (isDone) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer
+                            color = when {
+                                isDone -> MaterialTheme.colorScheme.primaryContainer
+                                isTrashed -> MaterialTheme.colorScheme.errorContainer
+                                isArchived -> MaterialTheme.colorScheme.surfaceVariant
+                                else -> MaterialTheme.colorScheme.secondaryContainer
+                            }
                         ) {
                             Text(
-                                text = if (isDone) "已完成" else "进行中",
+                                text = when {
+                                    isDone -> "已完成"
+                                    isArchived -> "已归档"
+                                    isTrashed -> "回收站"
+                                    else -> "进行中"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (isDone) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer,
+                                color = when {
+                                    isDone -> MaterialTheme.colorScheme.onPrimaryContainer
+                                    isTrashed -> MaterialTheme.colorScheme.onErrorContainer
+                                    isArchived -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    else -> MaterialTheme.colorScheme.onSecondaryContainer
+                                },
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                             )
                         }
@@ -952,82 +970,109 @@ fun CalendarScreen(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
                 if (linkedTask != null) {
+                    val isTodo = linkedTask.status == TaskStatus.TODO
                     val isDone = linkedTask.status == TaskStatus.DONE
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = {
-                                timeboxActionTarget = null
-                                vm.toggleTaskCompletion(linkedTask.id)
-                            },
-                            modifier = Modifier.weight(1f).testTag("timebox_sheet_toggle_done")
+                    val isArchived = linkedTask.status == TaskStatus.ARCHIVED
+                    val isTrashed = linkedTask.status == TaskStatus.TRASHED || linkedTask.status == TaskStatus.PURGED_HIDDEN
+                    if (isTodo || isDone) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                imageVector = if (isDone) Icons.Default.Undo else Icons.Default.CheckCircle,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (isDone) "标为未完成" else "完成任务")
+                            Button(
+                                onClick = {
+                                    timeboxActionTarget = null
+                                    vm.toggleTaskCompletion(linkedTask.id)
+                                },
+                                modifier = Modifier.weight(1f).testTag("timebox_sheet_toggle_done")
+                            ) {
+                                Icon(
+                                    imageVector = if (isDone) Icons.Default.Undo else Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (isDone) "标为未完成" else "完成任务")
+                            }
+                            if (isTodo) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        timeboxActionTarget = null
+                                        onStartFocusForTask(
+                                            com.example.system.TaskFocusLaunchRequest(
+                                                taskId = linkedTask.id,
+                                                taskTitle = linkedTask.title,
+                                                mode = com.example.system.TaskFocusLaunchMode.POMODORO,
+                                                countdownMinutes = blockDurationMin.coerceIn(15, 90)
+                                            )
+                                        )
+                                    },
+                                    modifier = Modifier.weight(1f).testTag("timebox_sheet_start_focus")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PlayArrow,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("开始专注")
+                                }
+                            }
                         }
-                        if (!isDone) {
-                            FilledTonalButton(
+                        if (isTodo) {
+                            OutlinedButton(
                                 onClick = {
                                     timeboxActionTarget = null
                                     onStartFocusForTask(
                                         com.example.system.TaskFocusLaunchRequest(
                                             taskId = linkedTask.id,
                                             taskTitle = linkedTask.title,
-                                            mode = com.example.system.TaskFocusLaunchMode.POMODORO,
-                                            countdownMinutes = blockDurationMin.coerceIn(15, 90)
+                                            mode = com.example.system.TaskFocusLaunchMode.MICRO_5_MIN,
+                                            countdownMinutes = 5
                                         )
                                     )
                                 },
-                                modifier = Modifier.weight(1f).testTag("timebox_sheet_start_focus")
+                                modifier = Modifier.fillMaxWidth().testTag("timebox_sheet_focus_5min")
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.PlayArrow,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("开始专注")
+                                Text("先做 5 分钟破冰")
                             }
                         }
-                    }
-                    if (!isDone) {
-                        OutlinedButton(
+                    } else if (isArchived || isTrashed) {
+                        FilledTonalButton(
                             onClick = {
                                 timeboxActionTarget = null
-                                onStartFocusForTask(
-                                    com.example.system.TaskFocusLaunchRequest(
-                                        taskId = linkedTask.id,
-                                        taskTitle = linkedTask.title,
-                                        mode = com.example.system.TaskFocusLaunchMode.MICRO_5_MIN,
-                                        countdownMinutes = 5
-                                    )
-                                )
+                                scope.launch {
+                                    if (isArchived) {
+                                        vm.repo.restoreArchivedTask(linkedTask.id)
+                                        vm.showMessage("已取消归档并恢复为待办")
+                                    } else {
+                                        vm.repo.restoreTaskFromTrash(linkedTask.id)
+                                        vm.showMessage("已从回收站恢复该任务")
+                                    }
+                                }
                             },
-                            modifier = Modifier.fillMaxWidth().testTag("timebox_sheet_focus_5min")
+                            modifier = Modifier.fillMaxWidth().testTag("timebox_sheet_restore_task")
                         ) {
-                            Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.Undo, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("先做 5 分钟破冰")
+                            Text(if (isArchived) "取消归档并恢复待办" else "从回收站恢复该任务")
                         }
                     }
-                    ListItem(
-                        headlineContent = { Text("打开原任务详情") },
-                        leadingContent = { Icon(Icons.Default.EditNote, contentDescription = null) },
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable {
-                                timeboxActionTarget = null
-                                onOpenTaskEditor(linkedTask.id)
-                            }
-                            .testTag("timebox_sheet_open_task")
-                    )
+                    if (!isTrashed) {
+                        ListItem(
+                            headlineContent = { Text("打开原任务详情") },
+                            leadingContent = { Icon(Icons.Default.EditNote, contentDescription = null) },
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    timeboxActionTarget = null
+                                    onOpenTaskEditor(linkedTask.id)
+                                }
+                                .testTag("timebox_sheet_open_task")
+                        )
+                    }
                 }
 
                 ListItem(

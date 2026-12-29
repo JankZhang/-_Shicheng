@@ -1152,6 +1152,7 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
         habitId: Long,
         date: DateYmd = DateTimeUtil.today(),
         forceFull: Boolean = false,
+        allowResetWhenDone: Boolean = !forceFull,
         customLabel: String? = null
     ) {
         viewModelScope.launch {
@@ -1159,9 +1160,23 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
                 habitId = habitId,
                 date = date,
                 forceFull = forceFull,
+                allowResetWhenDone = allowResetWhenDone,
                 customLabel = customLabel
             )
             if (snap != null) showUndo(snap)
+        }
+    }
+
+    fun toggleFocusGoalExclusion(encodedOrTaskId: Long, excluded: Boolean) {
+        viewModelScope.launch {
+            prefs.toggleTaskExcludedFromFocusGoal(encodedOrTaskId, excluded)
+            val subId = FocusGoalFilter.decodeSubtaskId(encodedOrTaskId)
+            if (subId != null) {
+                val sub = repo.getSubtaskById(subId)
+                if (sub != null && sub.excludeFromFocusGoal != excluded) {
+                    repo.updateSubtask(sub.copy(excludeFromFocusGoal = excluded))
+                }
+            }
         }
     }
 

@@ -238,22 +238,45 @@ class SystemCalendarSyncManager(
                 it.updatedAt > it.lastSyncedAt
         }
         var writtenBack = 0
+        var unlinkedCount = 0
         var failedCount = 0
         val updatedBack = mutableListOf<CalendarEventEntity>()
         linkedModified.forEach { ev ->
-            val ok = writeBackSingleEvent(ev)
-            if (ok) {
-                val syncedAt = maxOf(System.currentTimeMillis(), ev.updatedAt)
-                updatedBack.add(ev.copy(lastSyncedAt = syncedAt))
-                writtenBack++
-            } else {
-                failedCount++
+            when (writeBackSingleEvent(ev)) {
+                WriteBackOutcome.UPDATED -> {
+                    val syncedAt = maxOf(System.currentTimeMillis(), ev.updatedAt)
+                    updatedBack.add(ev.copy(lastSyncedAt = syncedAt))
+                    writtenBack++
+                }
+                WriteBackOutcome.REMOTE_DELETED -> {
+                    val syncedAt = maxOf(System.currentTimeMillis(), ev.updatedAt)
+                    updatedBack.add(
+                        ev.copy(
+                            systemEventId = null,
+                            systemCalendarId = null,
+                            lastSyncedAt = syncedAt
+                        )
+                    )
+                    unlinkedCount++
+                }
+                WriteBackOutcome.FAILED -> {
+                    failedCount++
+                }
             }
         }
         if (updatedBack.isNotEmpty()) {
             db.withTransaction {
                 updatedBack.forEach { calDao.updateEvent(it) }
             }
+        }
+        if (unlinkedCount > 0) {
+            db.utilityDao().insertNotification(
+                NotificationRecordEntity(
+                    category = NotificationCategory.SYSTEM,
+                    title = "系统日历关联已自动清理",
+                    body = "$unlinkedCount 条日程已在系统日历中被删除，已自动解除同步关联并保留本地日程。"
+                )
+            )
         }
         val writeErr = if (failedCount > 0) {
             val msg = "$failedCount 条日程未能回写到系统日历，请检查日历权限或远端日程状态"
@@ -276,23 +299,63 @@ class SystemCalendarSyncManager(
         val latest = if (event.id > 0L) db.calendarDao().getEventById(event.id) ?: event else event
         if (!pref.systemCalendarTwoWaySync || latest.isTrashed || latest.systemEventId == null || com.example.core.TimeboxEventUtil.isTaskTimeboxEvent(latest)) return@withContext
         if (!hasWritePermission()) return@withContext
-        val ok = writeBackSingleEvent(latest)
-        if (ok) {
-            val syncedAt = maxOf(System.currentTimeMillis(), latest.updatedAt)
-            db.calendarDao().updateEvent(latest.copy(lastSyncedAt = syncedAt))
-        } else {
-            db.utilityDao().insertNotification(
-                NotificationRecordEntity(
-                    category = NotificationCategory.SYSTEM,
-                    title = "系统日历回写失败",
-                    body = "日程「${latest.title}」未能回写到系统日历，请检查日历权限。"
+        when (writeBackSingleEvent(latest)) {
+            WriteBackOutcome.UPDATED -> {
+                val syncedAt = maxOf(System.currentTimeMillis(), latest.updatedAt)
+                db.calendarDao().updateEvent(latest.copy(lastSyncedAt = syncedAt))
+            }
+            WriteBackOutcome.REMOTE_DELETED -> {
+                val syncedAt = maxOf(System.currentTimeMillis(), latest.updatedAt)
+                db.calendarDao().updateEvent(
+                    latest.copy(
+                        systemEventId = null,
+                        systemCalendarId = null,
+                        lastSyncedAt = syncedAt
+                    )
                 )
-            )
+                db.utilityDao().insertNotification(
+                    NotificationRecordEntity(
+                        category = NotificationCategory.SYSTEM,
+                        title = "系统日历关联已自动清理",
+                        body = "日程「${latest.title}」在系统日历中已不存在，已自动解除同步关联并保留本地副本。"
+                    )
+                )
+            }
+            WriteBackOutcome.FAILED -> {
+                db.utilityDao().insertNotification(
+                    NotificationRecordEntity(
+                        category = NotificationCategory.SYSTEM,
+                        title = "系统日历回写失败",
+                        body = "日程「${latest.title}」未能回写到系统日历，请检查日历权限。"
+                    )
+                )
+            }
         }
     }
 
-    private fun writeBackSingleEvent(ev: CalendarEventEntity): Boolean {
-        val sysId = ev.systemEventId ?: return false
+    private enum class WriteBackOutcome {
+        UPDATED,
+        REMOTE_DELETED,
+        FAILED
+    }
+
+    private fun isRemoteEventDeletedOrMissing(sysId: Long): Boolean {
+        if (!hasReadPermission()) return false
+        return try {
+            val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, sysId)
+            val projection = arrayOf(CalendarContract.Events._ID, CalendarContract.Events.DELETED)
+            context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                if (!cursor.moveToFirst()) return true
+                val delIdx = cursor.getColumnIndex(CalendarContract.Events.DELETED)
+                delIdx >= 0 && cursor.getInt(delIdx) == 1
+            } ?: false
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun writeBackSingleEvent(ev: CalendarEventEntity): WriteBackOutcome {
+        val sysId = ev.systemEventId ?: return WriteBackOutcome.FAILED
         return try {
             val isLunarRule = ev.recurrenceRule?.trim()?.startsWith("LUNAR:", ignoreCase = true) == true
             val solarRule = if (isLunarRule) {
@@ -350,9 +413,14 @@ class SystemCalendarSyncManager(
                 }
             }
             val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, sysId)
-            context.contentResolver.update(uri, values, null, null) > 0
+            val rows = context.contentResolver.update(uri, values, null, null)
+            when {
+                rows > 0 -> WriteBackOutcome.UPDATED
+                isRemoteEventDeletedOrMissing(sysId) -> WriteBackOutcome.REMOTE_DELETED
+                else -> WriteBackOutcome.FAILED
+            }
         } catch (_: Throwable) {
-            false
+            if (isRemoteEventDeletedOrMissing(sysId)) WriteBackOutcome.REMOTE_DELETED else WriteBackOutcome.FAILED
         }
     }
 

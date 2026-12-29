@@ -686,6 +686,7 @@ fun TaskEditorScreen(
                                     .clickable {
                                         dueAt = null
                                         recurrenceRule = null
+                                        draftReminders = draftReminders.filterNot { TaskReminderEngine.dependsOnDueDate(it) }
                                     }
                             )
                         }
@@ -2245,7 +2246,8 @@ fun TaskEditorScreen(
                         vm.toggleSubtaskCompletion(sub)
                     }
                 )
-                if (!sub.isDone) {
+                val parentIsActiveTodo = !isNote && (existingTask == null || existingTask?.status == TaskStatus.TODO)
+                if (!sub.isDone && parentIsActiveTodo) {
                     ListItem(
                         headlineContent = { Text("开始专注计时") },
                         leadingContent = { Icon(Icons.Default.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },

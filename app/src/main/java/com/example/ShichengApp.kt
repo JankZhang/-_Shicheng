@@ -56,6 +56,9 @@ class AppContainer(context: Context) {
         onSourceInvalidated = { type, id ->
             reminderScheduler.cancelForSourceAsync(type, id)
         },
+        onSourceRescheduled = { type, id ->
+            reminderScheduler.cancelRetryAlarmsForSourceAsync(type, id, cancelNotification = true)
+        },
         onAchievementUnlocked = { event ->
             AchievementNotifier.notifyUnlocked(appContext, event)
         }

@@ -450,22 +450,107 @@ class FocusEngine(
         startPomodoro(taskId = first.taskId, taskTitle = first.taskTitle)
     }
 
-    fun advanceSprintToNext(expectedCompletedAtMillis: Long? = null) {
+    private suspend fun isSprintItemRunnable(item: SprintQueueItem): Boolean {
+        val tid = item.taskId ?: return true
+        val subId = com.example.core.FocusGoalFilter.decodeSubtaskId(tid)
+        if (subId != null) {
+            val sub = repository.getSubtaskById(subId) ?: return false
+            if (sub.isDone) return false
+            val parent = repository.getTaskById(sub.taskId) ?: return false
+            if (parent.isNote || parent.status != com.example.data.local.TaskStatus.TODO) return false
+        } else {
+            val task = repository.getTaskById(tid) ?: return false
+            if (task.isNote || task.status != com.example.data.local.TaskStatus.TODO) return false
+        }
+        return repository.getBlockingPrerequisitesMessage(tid) == null
+    }
+
+    private suspend fun findNextRunnableSprintItem(
+        queue: List<SprintQueueItem>,
+        startIndex: Int
+    ): Triple<Int, SprintQueueItem, Int>? {
+        var skipped = 0
+        for (idx in startIndex until queue.size) {
+            val candidate = queue[idx]
+            if (isSprintItemRunnable(candidate)) {
+                return Triple(idx, candidate, skipped)
+            }
+            skipped++
+        }
+        return null
+    }
+
+    private fun showSprintToast(message: String) {
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            android.widget.Toast.makeText(context.applicationContext, message, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun advanceSprintToNext(
+        expectedCompletedAtMillis: Long? = null,
+        onCompleted: (() -> Unit)? = null
+    ) {
         val cur = _state.value
         val pending = cur.pendingCompletion ?: return
         if (phaseCompleting) return
         if (expectedCompletedAtMillis != null && pending.completedAtMillis != expectedCompletedAtMillis) return
-        val next = cur.nextSprintItem ?: run {
-            clearSprintQueue()
+        cancelCompletionAlert()
+        scope.launch {
+            advanceSprintToNextAndWait(expectedCompletedAtMillis)
+            onCompleted?.invoke()
+        }
+    }
+
+    suspend fun advanceSprintToNextAndWait(expectedCompletedAtMillis: Long? = null) {
+        val snapshot = withContext(Dispatchers.Main.immediate) {
+            val cur = _state.value
+            val pending = cur.pendingCompletion ?: return@withContext null
+            if (phaseCompleting) return@withContext null
+            if (expectedCompletedAtMillis != null && pending.completedAtMillis != expectedCompletedAtMillis) return@withContext null
+            cancelCompletionAlert()
+            val gen = sessionGeneration.incrementAndGet()
+            cur to gen
+        } ?: return
+
+        val (cur, gen) = snapshot
+        if (cur.nextSprintItem == null) {
+            withContext(Dispatchers.Main.immediate) {
+                if (sessionGeneration.get() == gen) {
+                    clearSprintQueue()
+                    stopAndReset(recordAsCompleted = false)
+                }
+            }
             return
         }
-        val nextIdx = cur.sprintIndex + 1
-        _state.value = cur.copy(
-            sprintIndex = nextIdx,
-            sessionMicroGoal = "",
-            pendingCompletion = null
-        )
-        startPomodoro(taskId = next.taskId, taskTitle = next.taskTitle)
+        val nextRunnable = withContext(Dispatchers.IO) {
+            findNextRunnableSprintItem(cur.sprintQueue, cur.sprintIndex + 1)
+        }
+        val p = prefs.getSnapshot()
+        withContext(Dispatchers.Main.immediate) {
+            if (sessionGeneration.get() != gen) return@withContext
+            if (nextRunnable == null) {
+                clearSprintQueue()
+                stopAndReset(recordAsCompleted = false)
+                showSprintToast("剩余连跑任务均已完成、归档或受前置任务锁定，已结束连跑")
+                return@withContext
+            }
+            val (nextIdx, nextItem, skipped) = nextRunnable
+            _state.value = _state.value.copy(
+                sprintIndex = nextIdx,
+                sessionMicroGoal = "",
+                pendingCompletion = null
+            )
+            startTimedPhase(
+                phase = FocusPhase.FOCUSING,
+                durationSeconds = p.focusPomodoroMinutes * 60,
+                taskId = nextItem.taskId,
+                taskTitle = nextItem.taskTitle,
+                resetSessionCount = false
+            )
+            if (skipped > 0) {
+                showSprintToast("已自动跳过 $skipped 项不可用或被前置锁定的连跑任务")
+            }
+        }
     }
 
     fun clearSprintQueue() {
@@ -643,28 +728,60 @@ class FocusEngine(
         startForegroundAndTick()
     }
 
-    fun skipBreak() {
-        val cur = _state.value
-        if ((cur.phase != FocusPhase.SHORT_BREAK && cur.phase != FocusPhase.LONG_BREAK) || cur.pendingCompletion != null || phaseCompleting) return
-        val skipGen = sessionGeneration.incrementAndGet()
+    fun skipBreak(onCompleted: (() -> Unit)? = null) {
         scope.launch {
-            val p = prefs.getSnapshot()
-            if (sessionGeneration.get() != skipGen) return@launch
+            skipBreakAndWait()
+            onCompleted?.invoke()
+        }
+    }
+
+    suspend fun skipBreakAndWait() {
+        val skipGen = withContext(Dispatchers.Main.immediate) {
+            val cur = _state.value
+            if ((cur.phase != FocusPhase.SHORT_BREAK && cur.phase != FocusPhase.LONG_BREAK) || cur.pendingCompletion != null || phaseCompleting) {
+                return@withContext null
+            }
+            sessionGeneration.incrementAndGet()
+        } ?: return
+
+        val p = prefs.getSnapshot()
+        val latestBeforeIo = withContext(Dispatchers.Main.immediate) {
+            if (sessionGeneration.get() != skipGen) null else _state.value
+        } ?: return
+
+        val hasSprintNext = p.focusAutoStartPomodoro && latestBeforeIo.nextSprintItem != null
+        val nextRunnable = if (hasSprintNext) {
+            withContext(Dispatchers.IO) {
+                findNextRunnableSprintItem(latestBeforeIo.sprintQueue, latestBeforeIo.sprintIndex + 1)
+            }
+        } else null
+
+        withContext(Dispatchers.Main.immediate) {
+            if (sessionGeneration.get() != skipGen) return@withContext
             if (p.focusAutoStartPomodoro) {
                 val latest = _state.value
-                val nextSprint = latest.nextSprintItem
-                if (nextSprint != null) {
-                    _state.value = latest.copy(
-                        sprintIndex = latest.sprintIndex + 1,
-                        sessionMicroGoal = ""
-                    )
-                    startTimedPhase(
-                        FocusPhase.FOCUSING,
-                        p.focusPomodoroMinutes * 60,
-                        nextSprint.taskId,
-                        nextSprint.taskTitle,
-                        false
-                    )
+                if (hasSprintNext) {
+                    if (nextRunnable != null) {
+                        val (nextIdx, nextItem, skipped) = nextRunnable
+                        _state.value = latest.copy(
+                            sprintIndex = nextIdx,
+                            sessionMicroGoal = ""
+                        )
+                        startTimedPhase(
+                            FocusPhase.FOCUSING,
+                            p.focusPomodoroMinutes * 60,
+                            nextItem.taskId,
+                            nextItem.taskTitle,
+                            false
+                        )
+                        if (skipped > 0) {
+                            showSprintToast("已自动跳过 $skipped 项不可用或被前置锁定的连跑任务")
+                        }
+                    } else {
+                        clearSprintQueue()
+                        stopAndReset(recordAsCompleted = false)
+                        showSprintToast("剩余连跑任务均已完成、归档或受前置任务锁定，已结束连跑")
+                    }
                 } else {
                     startTimedPhase(
                         FocusPhase.FOCUSING,
@@ -680,37 +797,85 @@ class FocusEngine(
         }
     }
 
-    fun confirmStartNextPhase() {
+    fun confirmStartNextPhase(onCompleted: (() -> Unit)? = null) {
         val cur = _state.value
         val comp = cur.pendingCompletion ?: return
         cancelCompletionAlert()
         val nextPhase = comp.suggestedNextPhase
         if (nextPhase == null || comp.suggestedNextDurationSeconds <= 0) {
             stopAndReset(recordAsCompleted = false)
+            onCompleted?.invoke()
             return
         }
-        val nextSprint = if (nextPhase == FocusPhase.FOCUSING) cur.nextSprintItem else null
-        if (nextSprint != null) {
-            _state.value = cur.copy(
-                sprintIndex = cur.sprintIndex + 1,
-                sessionMicroGoal = "",
-                pendingCompletion = null
-            )
-            startTimedPhase(
-                phase = nextPhase,
-                durationSeconds = comp.suggestedNextDurationSeconds,
-                taskId = nextSprint.taskId,
-                taskTitle = nextSprint.taskTitle,
-                resetSessionCount = false
-            )
-        } else {
-            startTimedPhase(
-                phase = nextPhase,
-                durationSeconds = comp.suggestedNextDurationSeconds,
-                taskId = cur.boundTaskId,
-                taskTitle = cur.boundTaskTitle,
-                resetSessionCount = false
-            )
+        if (nextPhase == FocusPhase.FOCUSING && cur.nextSprintItem != null) {
+            scope.launch {
+                confirmStartNextPhaseAndWait()
+                onCompleted?.invoke()
+            }
+            return
+        }
+        startTimedPhase(
+            phase = nextPhase,
+            durationSeconds = comp.suggestedNextDurationSeconds,
+            taskId = cur.boundTaskId,
+            taskTitle = cur.boundTaskTitle,
+            resetSessionCount = false
+        )
+        onCompleted?.invoke()
+    }
+
+    suspend fun confirmStartNextPhaseAndWait() {
+        val snapshot = withContext(Dispatchers.Main.immediate) {
+            val cur = _state.value
+            val comp = cur.pendingCompletion ?: return@withContext null
+            cancelCompletionAlert()
+            val nextPhase = comp.suggestedNextPhase
+            if (nextPhase == null || comp.suggestedNextDurationSeconds <= 0) {
+                stopAndReset(recordAsCompleted = false)
+                return@withContext null
+            }
+            if (nextPhase != FocusPhase.FOCUSING || cur.nextSprintItem == null) {
+                startTimedPhase(
+                    phase = nextPhase,
+                    durationSeconds = comp.suggestedNextDurationSeconds,
+                    taskId = cur.boundTaskId,
+                    taskTitle = cur.boundTaskTitle,
+                    resetSessionCount = false
+                )
+                return@withContext null
+            }
+            val gen = sessionGeneration.incrementAndGet()
+            Triple(cur, comp, gen)
+        } ?: return
+
+        val (cur, comp, gen) = snapshot
+        val nextRunnable = withContext(Dispatchers.IO) {
+            findNextRunnableSprintItem(cur.sprintQueue, cur.sprintIndex + 1)
+        }
+        withContext(Dispatchers.Main.immediate) {
+            if (sessionGeneration.get() != gen) return@withContext
+            if (nextRunnable != null) {
+                val (nextIdx, nextItem, skipped) = nextRunnable
+                _state.value = _state.value.copy(
+                    sprintIndex = nextIdx,
+                    sessionMicroGoal = "",
+                    pendingCompletion = null
+                )
+                startTimedPhase(
+                    phase = FocusPhase.FOCUSING,
+                    durationSeconds = comp.suggestedNextDurationSeconds,
+                    taskId = nextItem.taskId,
+                    taskTitle = nextItem.taskTitle,
+                    resetSessionCount = false
+                )
+                if (skipped > 0) {
+                    showSprintToast("已自动跳过 $skipped 项不可用或被前置锁定的连跑任务")
+                }
+            } else {
+                clearSprintQueue()
+                stopAndReset(recordAsCompleted = false)
+                showSprintToast("剩余连跑任务均已完成、归档或受前置任务锁定，已结束连跑")
+            }
         }
     }
 
@@ -1617,11 +1782,25 @@ class FocusEngine(
                 }
                 FocusPhase.SHORT_BREAK, FocusPhase.LONG_BREAK -> {
                     val nextFocusDur = p.focusPomodoroMinutes * 60
-                    val nextSprint = cur.nextSprintItem
+                    val hadPendingSprint = cur.nextSprintItem != null
+                    val resolvedNext = if (hadPendingSprint) {
+                        withContext(Dispatchers.IO) {
+                            findNextRunnableSprintItem(cur.sprintQueue, cur.sprintIndex + 1)
+                        }
+                    } else null
+                    val nextSprint = resolvedNext?.second
                     val nextSprintTitle = nextSprint?.taskTitle?.takeIf { it.isNotBlank() }
+                    val sprintExhausted = hadPendingSprint && resolvedNext == null
+                    val effectiveCur = if (sprintExhausted) {
+                        cur.copy(sprintQueue = emptyList(), sprintIndex = 0)
+                    } else {
+                        cur
+                    }
                     postCompletionNotification(
                         title = "${cur.phase.label}已结束",
                         body = when {
+                            sprintExhausted ->
+                                "剩余连跑任务均已完成、归档或受前置任务锁定，连跑已结束"
                             p.focusAutoStartPomodoro && nextSprintTitle != null ->
                                 "已自动连跑下一项：$nextSprintTitle（${p.focusPomodoroMinutes} 分钟）"
                             p.focusAutoStartPomodoro ->
@@ -1632,31 +1811,36 @@ class FocusEngine(
                                 "休息好了吗？点击开始下一轮专注（${p.focusPomodoroMinutes} 分钟）"
                         },
                         suggestedNextPhaseLabel = when {
+                            sprintExhausted -> null
                             p.focusAutoStartPomodoro -> null
                             nextSprint != null -> "连跑下一项"
                             else -> "下一轮专注"
                         }
                     )
 
-                    if (p.focusAutoStartPomodoro) {
-                        if (nextSprint != null) {
-                            _state.value = cur.copy(
-                                sprintIndex = cur.sprintIndex + 1,
+                    if (sprintExhausted) {
+                        clearSprintQueue()
+                        stopAndReset(recordAsCompleted = false)
+                    } else if (p.focusAutoStartPomodoro) {
+                        if (resolvedNext != null) {
+                            val (nextIdx, nextItem, _) = resolvedNext
+                            _state.value = effectiveCur.copy(
+                                sprintIndex = nextIdx,
                                 sessionMicroGoal = "",
                                 pendingCompletion = null
                             )
-                            startTimedPhase(FocusPhase.FOCUSING, nextFocusDur, nextSprint.taskId, nextSprint.taskTitle, false)
+                            startTimedPhase(FocusPhase.FOCUSING, nextFocusDur, nextItem.taskId, nextItem.taskTitle, false)
                         } else {
-                            startTimedPhase(FocusPhase.FOCUSING, nextFocusDur, cur.boundTaskId, cur.boundTaskTitle, false)
+                            startTimedPhase(FocusPhase.FOCUSING, nextFocusDur, effectiveCur.boundTaskId, effectiveCur.boundTaskTitle, false)
                         }
                     } else {
                         enterPendingCompletion(
-                            cur = cur,
+                            cur = effectiveCur,
                             completion = FocusPhaseCompletion(
                                 completedPhase = cur.phase,
                                 suggestedNextPhase = FocusPhase.FOCUSING,
                                 suggestedNextDurationSeconds = nextFocusDur,
-                                hasNextSprintTask = cur.hasNextSprintItem,
+                                hasNextSprintTask = nextSprint != null,
                                 nextSprintTaskTitle = nextSprint?.taskTitle,
                                 completedAtMillis = now
                             )

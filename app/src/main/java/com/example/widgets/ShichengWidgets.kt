@@ -1329,16 +1329,16 @@ class WidgetActionReceiver : BroadcastReceiver() {
                         bus.refreshQuadHubNow()
                     }
                     ACTION_FOCUS_SKIP_BREAK -> {
-                        withContext(Dispatchers.Main) { app.container.focusEngine.skipBreak() }
+                        app.container.focusEngine.skipBreakAndWait()
                         bus.refreshFocusAndQuickAddNow()
                     }
                     ACTION_FOCUS_CONFIRM_NEXT -> {
-                        withContext(Dispatchers.Main) { app.container.focusEngine.confirmStartNextPhase() }
+                        app.container.focusEngine.confirmStartNextPhaseAndWait()
                         bus.refreshFocusAndQuickAddNow()
                         bus.refreshQuadHubNow()
                     }
                     ACTION_FOCUS_ADVANCE_SPRINT -> {
-                        withContext(Dispatchers.Main) { app.container.focusEngine.advanceSprintToNext() }
+                        app.container.focusEngine.advanceSprintToNextAndWait()
                         bus.refreshFocusAndQuickAddNow()
                         bus.refreshQuadHubNow()
                     }

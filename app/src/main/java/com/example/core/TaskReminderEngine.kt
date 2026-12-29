@@ -44,6 +44,15 @@ object TaskReminderEngine {
         return r.offsetMinutes >= 0 && r.absoluteTimeHm.isNullOrBlank()
     }
 
+    /**
+     * Returns true for reminder types that require a dueAt date to fire
+     * (relative offsets, daily-before-due reminders, and legacy time-only "HH:mm" reminders).
+     */
+    fun dependsOnDueDate(r: TaskReminderEntity): Boolean {
+        if (isRelative(r) || isDailyBeforeDue(r)) return true
+        return isCustomDateTime(r) && parseDateTimeMillis(r.absoluteTimeHm) == null
+    }
+
     fun createCustomDateTime(millis: Long, taskId: Long = 0L): TaskReminderEntity {
         return TaskReminderEntity(
             taskId = taskId,

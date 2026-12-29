@@ -174,6 +174,7 @@ class ReminderScheduler(
             if (cancelNotification) {
                 nm?.cancel(rec.notificationId)
             }
+            scheduledSignatures.remove(rec.requestCode)
             utilDao.deleteScheduledAlarm(rec.requestCode)
         }
         if (cancelNotification && sourceId > 0L) {
@@ -207,6 +208,7 @@ class ReminderScheduler(
                 am?.cancel(pi)
                 pi.cancel()
             }
+            scheduledSignatures.remove(rec.requestCode)
             utilDao.deleteScheduledAlarm(rec.requestCode)
         }
     }

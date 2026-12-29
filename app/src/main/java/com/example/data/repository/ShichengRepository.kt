@@ -84,6 +84,7 @@ class ShichengRepository(
     private val onDataMutated: () -> Unit = {},
     private val onDataMutatedNoAlarms: () -> Unit = onDataMutated,
     private val onSourceInvalidated: (String, Long) -> Unit = { _, _ -> },
+    private val onSourceRescheduled: (String, Long) -> Unit = { _, _ -> },
     private val onAchievementUnlocked: (AchievementCelebrationEvent) -> Unit = {}
 ) {
     private val _achievementCelebrations = MutableSharedFlow<AchievementCelebrationEvent>(extraBufferCapacity = 16)
@@ -444,6 +445,8 @@ class ShichengRepository(
             if (existingTask != null && (!existingTask.isNote && toSave.isNote || existingTask.status == TaskStatus.TODO && toSave.status != TaskStatus.TODO)) {
                 taskDao.getSubtasksOnce(savedId).forEach { onSourceInvalidated("subtask", it.id) }
             }
+        } else if (existingTask != null && (existingTask.dueAt != toSave.dueAt || existingTask.isAllDay != toSave.isAllDay || remindersChanged)) {
+            onSourceRescheduled("task", savedId)
         }
         val alarmRelevantChanged = existingTask == null ||
             existingTask.title != toSave.title ||
@@ -1251,7 +1254,7 @@ class ShichengRepository(
         if (ids.isEmpty()) return 0
         val now = System.currentTimeMillis()
         val fallbackAnchor = targetDueAt?.let { DateTimeUtil.fromMillis(it).toIsoString() }
-        var updated = 0
+        val rescheduledIds = mutableListOf<Long>()
         db.withTransaction {
             val taskMap = ids.chunked(500).flatMap { taskDao.getTasksByIds(it) }.associateBy { it.id }
             ids.forEach { id ->
@@ -1271,12 +1274,25 @@ class ShichengRepository(
                             updatedAt = now
                         )
                     )
-                    updated++
+                    if (targetDueAt == null) {
+                        val existingRems = taskDao.getRemindersForTaskOnce(id)
+                        val independentRems = existingRems.filterNot { TaskReminderEngine.dependsOnDueDate(it) }
+                        if (independentRems.size != existingRems.size) {
+                            taskDao.deleteRemindersByTaskId(id)
+                            independentRems.forEach { r ->
+                                taskDao.insertReminder(r.copy(id = 0, taskId = id))
+                            }
+                        }
+                    }
+                    rescheduledIds.add(id)
                 }
             }
         }
-        if (updated > 0) onDataMutated()
-        return updated
+        if (rescheduledIds.isNotEmpty()) {
+            rescheduledIds.forEach { onSourceRescheduled("task", it) }
+            onDataMutated()
+        }
+        return rescheduledIds.size
     }
 
     suspend fun batchRescheduleTasksPreservingTime(
@@ -1287,7 +1303,7 @@ class ShichengRepository(
         if (ids.isEmpty()) return 0
         val now = System.currentTimeMillis()
         val safeHour = defaultAllDayHour.coerceIn(0, 23)
-        var updated = 0
+        val rescheduledIds = mutableListOf<Long>()
         db.withTransaction {
             val taskMap = ids.distinct().chunked(500).flatMap { taskDao.getTasksByIds(it) }.associateBy { it.id }
             ids.forEach { id ->
@@ -1315,12 +1331,15 @@ class ShichengRepository(
                             updatedAt = now
                         )
                     )
-                    updated++
+                    rescheduledIds.add(id)
                 }
             }
         }
-        if (updated > 0) onDataMutated()
-        return updated
+        if (rescheduledIds.isNotEmpty()) {
+            rescheduledIds.forEach { onSourceRescheduled("task", it) }
+            onDataMutated()
+        }
+        return rescheduledIds.size
     }
 
     suspend fun batchPostponeTasksToTomorrow(ids: Collection<Long>, tomorrow: DateYmd): Int =
@@ -1897,6 +1916,15 @@ class ShichengRepository(
                 }
                 toastMsg = if (toastMsg.isNullOrBlank()) unlockMsg else "$toastMsg · $unlockMsg"
             }
+        }
+        if (prev != null && !finalSubtask.isDone && (
+                prev.dueAt != finalSubtask.dueAt ||
+                    prev.isAllDay != finalSubtask.isAllDay ||
+                    prev.reminderTimeHm != finalSubtask.reminderTimeHm ||
+                    prev.remindersCsv != finalSubtask.remindersCsv
+                )
+        ) {
+            onSourceRescheduled("subtask", finalSubtask.id)
         }
         val alarmRelevantChanged = prev == null ||
             prev.title != finalSubtask.title ||
@@ -2479,6 +2507,17 @@ class ShichengRepository(
         val correctedEnd = if (event.endTime < event.startTime) event.startTime else event.endTime
         val normalized = event.copy(endTime = correctedEnd, updatedAt = System.currentTimeMillis())
         val id = calDao.insertEvent(normalized)
+        if (normalized.isTrashed || normalized.purgedAt != null) {
+            onSourceInvalidated("event", id)
+        } else if (prev != null && (
+                prev.startTime != normalized.startTime ||
+                    prev.isAllDay != normalized.isAllDay ||
+                    prev.reminderOffsetsCsv != normalized.reminderOffsetsCsv ||
+                    prev.customRemindersCsv != normalized.customRemindersCsv
+                )
+        ) {
+            onSourceRescheduled("event", id)
+        }
         val hasReminders = normalized.reminderOffsetsCsv.isNotBlank() || normalized.customRemindersCsv.isNotBlank()
         val alarmRelevantChanged = if (prev == null) {
             !normalized.isTrashed && normalized.purgedAt == null && hasReminders

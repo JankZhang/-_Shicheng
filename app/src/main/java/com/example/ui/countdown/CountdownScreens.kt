@@ -542,7 +542,10 @@ fun CountdownScreen(
                             updatedAt = now
                         )
                     }
-                    val createdIds = vm.repo.batchCreateTasks(entities)
+                    val createdIds = vm.repo.batchCreateTasks(
+                        tasks = entities,
+                        defaultReminderOffsetMinutes = prefs.defaultReminderOffsetMinutes.takeIf { it >= 0 }
+                    )
                     val estEntries = buildMap<Long, Int> {
                         createdIds.forEachIndexed { idx, createdId ->
                             val est = chosenSteps.getOrNull(idx)?.estimatedPomodoros ?: 0

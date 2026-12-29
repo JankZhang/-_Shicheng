@@ -526,14 +526,12 @@ fun HabitsScreen(
                                     vm.showMessage("「${habit.name}」该日处于冻结保护中")
                                 } else {
                                     HabitHaptics.triggerStepTick(context, view, enabled = prefs.habitHapticsEnabled)
-                                    scope.launch {
-                                        vm.repo.checkInHabit(
-                                            habitId = habit.id,
-                                            date = date,
-                                            forceFull = true,
-                                            allowResetWhenDone = true
-                                        )
-                                    }
+                                    vm.checkInHabitWithUndo(
+                                        habitId = habit.id,
+                                        date = date,
+                                        forceFull = true,
+                                        allowResetWhenDone = true
+                                    )
                                 }
                             },
                             modifier = Modifier.fillMaxSize()
@@ -3236,56 +3234,96 @@ fun HabitDetailScreen(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                Button(
-                    enabled = !stats.isTodayFrozen,
-                    onClick = {
-                        if (!stats.isTodayChecked) {
-                            val plan = HabitCheckInFeedbackPlanner.planCheckInFeedback(
-                                habit = h,
-                                stats = stats
+            if (h.isArchived) {
+                EditorialSurfaceCard(
+                    cornerRadius = 16.dp,
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "该习惯已归档（只读暂停）",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
                             )
-                            if (plan.willComplete) {
-                                HabitHaptics.triggerHabitComplete(
-                                    context = context,
-                                    view = view,
-                                    isMilestone = plan.achievementEvent?.isMilestone == true,
-                                    enabled = prefs.habitHapticsEnabled
+                            Text(
+                                text = "恢复为进行中后即可继续打卡、补卡与冻结保护",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    vm.repo.archiveHabit(h.id, false)
+                                    vm.showMessage("已恢复习惯「${h.name}」")
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.testTag("habit_detail_restore_archived_btn")
+                        ) {
+                            Text("恢复习惯")
+                        }
+                    }
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        enabled = !stats.isTodayFrozen,
+                        onClick = {
+                            if (!stats.isTodayChecked) {
+                                val plan = HabitCheckInFeedbackPlanner.planCheckInFeedback(
+                                    habit = h,
+                                    stats = stats
                                 )
-                                detailAchievement = plan.achievementEvent
+                                if (plan.willComplete) {
+                                    HabitHaptics.triggerHabitComplete(
+                                        context = context,
+                                        view = view,
+                                        isMilestone = plan.achievementEvent?.isMilestone == true,
+                                        enabled = prefs.habitHapticsEnabled
+                                    )
+                                    detailAchievement = plan.achievementEvent
+                                } else {
+                                    HabitHaptics.triggerStepTick(context, view, enabled = prefs.habitHapticsEnabled)
+                                }
                             } else {
                                 HabitHaptics.triggerStepTick(context, view, enabled = prefs.habitHapticsEnabled)
                             }
-                        } else {
-                            HabitHaptics.triggerStepTick(context, view, enabled = prefs.habitHapticsEnabled)
-                        }
-                        scope.launch { vm.repo.checkInHabit(h.id, today, allowResetWhenDone = true) }
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(1f).pressScale().testTag("habit_detail_checkin_button")
-                ) { Text(if (stats.isTodayChecked) "重置今日打卡" else "今日打卡") }
+                            scope.launch { vm.repo.checkInHabit(h.id, today, allowResetWhenDone = true) }
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f).pressScale().testTag("habit_detail_checkin_button")
+                    ) { Text(if (stats.isTodayChecked) "重置今日打卡" else "今日打卡") }
 
-                FilledTonalButton(
-                    onClick = {
-                        if (stats.isTodayFrozen) {
-                            scope.launch { vm.repo.unfreezeHabitToday(h.id); vm.showMessage("已解除冻结") }
-                        } else {
-                            showFreezeDialog = true
-                        }
-                    },
-                    shape = RoundedCornerShape(14.dp)
-                ) { Text(if (stats.isTodayFrozen) "解除冻结" else "假期冻结") }
+                    FilledTonalButton(
+                        onClick = {
+                            if (stats.isTodayFrozen) {
+                                scope.launch { vm.repo.unfreezeHabitToday(h.id); vm.showMessage("已解除冻结") }
+                            } else {
+                                showFreezeDialog = true
+                            }
+                        },
+                        shape = RoundedCornerShape(14.dp)
+                    ) { Text(if (stats.isTodayFrozen) "解除冻结" else "假期冻结") }
 
-                FilledTonalButton(
-                    onClick = {
-                        scope.launch {
-                            vm.repo.archiveHabit(h.id, !h.isArchived)
-                            vm.showMessage(if (h.isArchived) "已恢复习惯" else "已归档习惯")
-                            onBack()
-                        }
-                    },
-                    shape = RoundedCornerShape(14.dp)
-                ) { Text(if (h.isArchived) "恢复" else "归档") }
+                    FilledTonalButton(
+                        onClick = {
+                            scope.launch {
+                                vm.repo.archiveHabit(h.id, true)
+                                vm.showMessage("已归档习惯")
+                                onBack()
+                            }
+                        },
+                        shape = RoundedCornerShape(14.dp)
+                    ) { Text("归档") }
+                }
             }
 
             HabitDetailReminderCard(
@@ -3339,6 +3377,10 @@ fun HabitDetailScreen(
                                         .clip(RoundedCornerShape(11.dp))
                                         .background(bg)
                                         .clickable {
+                                            if (h.isArchived) {
+                                                vm.showMessage("已归档习惯处于暂停状态，请先恢复后再补卡或修改")
+                                                return@clickable
+                                            }
                                             if (st != HabitDayState.FROZEN) {
                                                 if (st != HabitDayState.CHECKED) {
                                                     val plan = HabitCheckInFeedbackPlanner.planCheckInFeedback(
@@ -3382,7 +3424,7 @@ fun HabitDetailScreen(
                             }
                         }
                     }
-                    if (!stats.isTodayFrozen) {
+                    if (!h.isArchived && !stats.isTodayFrozen) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                             TextButton(onClick = { scope.launch { vm.repo.toggleSkipHabit(h.id, today) } }) {
                                 Text(if (stats.isTodaySkipped) "取消今日跳过" else "标记今日为跳过（不中断连续）")

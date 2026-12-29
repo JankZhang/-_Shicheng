@@ -103,11 +103,15 @@ class FocusQuickTileService : TileService() {
             }
             st.pendingCompletion != null -> {
                 val pending = st.pendingCompletion
-                if (pending.hasNextSprintTask && pending.suggestedNextPhase != FocusPhase.FOCUSING) {
-                    engine.advanceSprintToNext(pending.completedAtMillis)
-                } else {
-                    engine.confirmStartNextPhase()
+                pendingClickJob = actionScope.launch {
+                    if (pending.hasNextSprintTask && pending.suggestedNextPhase != FocusPhase.FOCUSING) {
+                        engine.advanceSprintToNextAndWait(pending.completedAtMillis)
+                    } else {
+                        engine.confirmStartNextPhaseAndWait()
+                    }
+                    renderTile(engine.state.value)
                 }
+                return
             }
             st.isPaused -> engine.resume()
             else -> engine.pause()

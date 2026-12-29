@@ -656,6 +656,7 @@ private fun FocusBlockerSectionContent(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val allTasks by vm.tasks.collectAsStateWithLifecycle()
+    val allSubtasks by vm.subtasks.collectAsStateWithLifecycle()
     var showGoalExclusionSheet by remember { mutableStateOf(false) }
 
     com.example.ui.focus.FocusPomodoroConfigControls(vm = vm, prefs = prefs)
@@ -674,13 +675,17 @@ private fun FocusBlockerSectionContent(
             )
         }
     }
-    val excludedSummary = remember(prefs.focusGoalExcludedKeywords, prefs.focusGoalExcludedTaskIds) {
+    val excludedSummary = remember(prefs.focusGoalExcludedKeywords, prefs.focusGoalExcludedTaskIds, allSubtasks) {
+        val activeExcludedSubtaskCount = allSubtasks.count { sub ->
+            sub.excludeFromFocusGoal && com.example.core.FocusGoalFilter.encodeSubtaskFocusId(sub.id) !in prefs.focusGoalExcludedTaskIds
+        }
+        val totalExcludedCount = prefs.focusGoalExcludedTaskIds.size + activeExcludedSubtaskCount
         val parts = buildList {
             if (prefs.focusGoalExcludedKeywords.isNotEmpty()) {
                 add("关键词：${prefs.focusGoalExcludedKeywords.take(4).joinToString("、")}${if (prefs.focusGoalExcludedKeywords.size > 4) "等" else ""}")
             }
-            if (prefs.focusGoalExcludedTaskIds.isNotEmpty()) {
-                add("已排除 ${prefs.focusGoalExcludedTaskIds.size} 项")
+            if (totalExcludedCount > 0) {
+                add("已排除 $totalExcludedCount 项")
             }
         }
         if (parts.isEmpty()) "未设置" else parts.joinToString(" · ")
@@ -697,6 +702,7 @@ private fun FocusBlockerSectionContent(
     if (showGoalExclusionSheet) {
         com.example.ui.focus.FocusGoalExclusionSheet(
             tasks = allTasks,
+            subtasks = allSubtasks,
             excludedTaskIds = prefs.focusGoalExcludedTaskIds,
             excludedKeywords = prefs.focusGoalExcludedKeywords,
             onToggleKeyword = { kw -> scope.launch { vm.prefs.toggleFocusGoalExcludedKeyword(kw) } },
@@ -704,7 +710,7 @@ private fun FocusBlockerSectionContent(
                 scope.launch { vm.prefs.setFocusGoalExcludedKeywords(prefs.focusGoalExcludedKeywords + kw) }
             },
             onToggleTask = { tid, excluded ->
-                scope.launch { vm.prefs.toggleTaskExcludedFromFocusGoal(tid, excluded) }
+                vm.toggleFocusGoalExclusion(tid, excluded)
             },
             onDismiss = { showGoalExclusionSheet = false }
         )

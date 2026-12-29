@@ -1590,6 +1590,7 @@ fun FocusScreen(
     if (showGoalExclusionSheet) {
         FocusGoalExclusionSheet(
             tasks = allTasks,
+            subtasks = allSubtasks,
             excludedTaskIds = prefs.focusGoalExcludedTaskIds,
             excludedKeywords = prefs.focusGoalExcludedKeywords,
             onToggleKeyword = { kw -> scope.launch { vm.prefs.toggleFocusGoalExcludedKeyword(kw) } },
@@ -1597,7 +1598,7 @@ fun FocusScreen(
                 scope.launch { vm.prefs.setFocusGoalExcludedKeywords(prefs.focusGoalExcludedKeywords + kw) }
             },
             onToggleTask = { tid, excluded ->
-                scope.launch { vm.prefs.toggleTaskExcludedFromFocusGoal(tid, excluded) }
+                vm.toggleFocusGoalExclusion(tid, excluded)
             },
             onDismiss = { showGoalExclusionSheet = false }
         )
