@@ -91,7 +91,8 @@ data class DisciplineContract(
     val durationDays: Int,
     val startDateIso: String,
     val createdAt: Long = System.currentTimeMillis(),
-    val completedAt: Long? = null
+    val completedAt: Long? = null,
+    val completedLitDays: Int? = null
 )
 
 @Immutable
@@ -548,7 +549,12 @@ object MomentumProEngine {
             durationDays = o.optInt("durationDays", 7).coerceIn(7, 21),
             startDateIso = o.optString("startDateIso"),
             createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-            completedAt = o.optLong("completedAt", 0L).takeIf { it > 0L }
+            completedAt = o.optLong("completedAt", 0L).takeIf { it > 0L },
+            completedLitDays = if (o.has("completedLitDays") && !o.isNull("completedLitDays")) {
+                o.optInt("completedLitDays", -1).takeIf { it >= 0 }
+            } else {
+                null
+            }
         )
     }
 
@@ -561,6 +567,7 @@ object MomentumProEngine {
         put("startDateIso", c.startDateIso)
         put("createdAt", c.createdAt)
         c.completedAt?.let { put("completedAt", it) }
+        c.completedLitDays?.let { put("completedLitDays", it) }
     }
 
     fun parseActiveContract(json: String): DisciplineContract? {

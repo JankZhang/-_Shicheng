@@ -528,27 +528,34 @@ fun CountdownScreen(
             onCreateBlueprintTasks = { chosenSteps, linkTag, pinAsTraction ->
                 scope.launch {
                     val now = System.currentTimeMillis()
-                    chosenSteps.forEach { step ->
-                        val createdId = vm.repo.saveTask(
-                            TaskEntity(
-                                title = step.title,
-                                content = "来自倒计时「${target.name}」的${step.phaseLabel}里程碑",
-                                dueAt = step.dueDate.toMillisAt(9, 0),
-                                isAllDay = true,
-                                priority = step.priority,
-                                tagsCsv = linkTag,
-                                createdAt = now,
-                                updatedAt = now
-                            )
+                    val entities = chosenSteps.map { step ->
+                        TaskEntity(
+                            title = step.title,
+                            content = "来自倒计时「${target.name}」的${step.phaseLabel}里程碑",
+                            dueAt = step.dueDate.toMillisAt(9, 0),
+                            isAllDay = true,
+                            priority = step.priority,
+                            tagsCsv = linkTag,
+                            createdAt = now,
+                            updatedAt = now
                         )
-                        if (createdId > 0L && step.estimatedPomodoros > 0) {
-                            vm.prefs.setTaskEstimatedPomodoros(createdId, step.estimatedPomodoros)
+                    }
+                    val createdIds = vm.repo.batchCreateTasks(entities)
+                    val estEntries = buildMap<Long, Int> {
+                        createdIds.forEachIndexed { idx, createdId ->
+                            val est = chosenSteps.getOrNull(idx)?.estimatedPomodoros ?: 0
+                            if (createdId > 0L && est > 0) {
+                                put(createdId, est)
+                            }
                         }
+                    }
+                    if (estEntries.isNotEmpty()) {
+                        vm.prefs.setTaskEstimatedPomodorosBatch(estEntries)
                     }
                     if (pinAsTraction) {
                         vm.prefs.setPinnedGoalCountdown(target.id, linkTag)
                     }
-                    vm.showMessage("🗺️ 已生成 ${chosenSteps.size} 条阶段里程碑任务！")
+                    vm.showMessage("🗺️ 已生成 ${createdIds.size} 条阶段里程碑任务！")
                 }
             },
             onDismiss = { blueprintTarget = null }

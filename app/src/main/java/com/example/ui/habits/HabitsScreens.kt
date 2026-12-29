@@ -622,7 +622,8 @@ fun HabitsScreen(
                                     !h.isTrashed &&
                                         !h.isArchived &&
                                         HabitStatsEngine.isScheduledDay(h, today) &&
-                                        habitStatsById[h.id]?.isTodayFrozen != true
+                                        habitStatsById[h.id]?.isTodayFrozen != true &&
+                                        habitStatsById[h.id]?.isTodaySkipped != true
                                 }.sortedWith(compareByDescending<HabitEntity> { it.isPinned }.thenBy { it.sortOrder }.thenBy { it.id })
                             }
                             val checkedTodayIds = remember(scheduledTodayList, habitStatsById) {
@@ -1413,9 +1414,10 @@ fun HabitsScreen(
     }
 
     activeStackFlow?.let { (slot, queue) ->
-        val actionableQueue = remember(queue, freezesByHabit, today) {
+        val actionableQueue = remember(queue, freezesByHabit, habitStatsById, today) {
             queue.filter { h ->
-                HabitStatsEngine.isFrozenOn(freezesByHabit[h.id].orEmpty(), today) == null
+                HabitStatsEngine.isFrozenOn(freezesByHabit[h.id].orEmpty(), today) == null &&
+                    habitStatsById[h.id]?.isTodaySkipped != true
             }
         }
         val checkedTodayIds = remember(actionableQueue, habitStatsById) {
@@ -2145,7 +2147,7 @@ private fun HabitListRowCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (missedYesterday && !st.isTodayChecked && !st.isTodayFrozen) {
+                if (isScheduledToday && missedYesterday && !st.isTodayChecked && !st.isTodayFrozen && !st.isTodaySkipped) {
                     Spacer(Modifier.height(4.dp))
                     Surface(
                         shape = RoundedCornerShape(7.dp),

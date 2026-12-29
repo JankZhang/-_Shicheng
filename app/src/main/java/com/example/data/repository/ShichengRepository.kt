@@ -488,7 +488,7 @@ class ShichengRepository(
         completedIdsOverride: Set<Long>? = null
     ): Pair<String?, List<Long>> {
         val task = tasksByIdOverride?.get(taskId) ?: taskDao.getTaskById(taskId) ?: return null to emptyList()
-        if (task.isNote) return null to emptyList()
+        if (task.isNote || task.status == TaskStatus.PURGED_HIDDEN) return null to emptyList()
         val now = System.currentTimeMillis()
         var toastMsg: String? = null
 
@@ -526,6 +526,7 @@ class ShichengRepository(
         var advancedRecurring = false
         var updatedTaskAfterTx: TaskEntity? = null
         val subtaskIdsToInvalidate = mutableListOf<Long>()
+        val completedRecurringSubtaskIds = mutableListOf<Long>()
         val completedSubtasksForMit = mutableListOf<Pair<Long, String>>()
 
         db.withTransaction {
@@ -568,6 +569,7 @@ class ShichengRepository(
                         subtaskIdsToInvalidate.add(sub.id)
                         completedSubtasksForMit.add(MitTargetId.forSubtask(sub.id) to sub.title)
                         if (!sub.recurrenceRule.isNullOrBlank() && sub.dueAt != null) {
+                            completedRecurringSubtaskIds.add(sub.id)
                             val subDate = DateTimeUtil.fromMillis(sub.dueAt)
                             val subAnchor = sub.recurrenceAnchorDate?.let { DateYmd.parse(it) } ?: subDate
                             val subNext = RecurrenceEngine.nextOccurrenceAfter(subAnchor, subDate, sub.recurrenceRule)
@@ -660,6 +662,7 @@ class ShichengRepository(
                 items = listOf(task.id to task.title) + completedSubtasksForMit,
                 todayIso = todayIso
             )
+            syncWeeklyBig3LinkedTaskIfApplicable(task.id, isDone = true, today = today)
             if (!skipPostHooks && prereqMap.isNotEmpty()) {
                 val preloadedTasks = cachedTasksById
                 val preloadedSubtasks = cachedSubtasksById
@@ -691,6 +694,7 @@ class ShichengRepository(
                     if (subtasksAutoCompleted) {
                         subtaskIdsToInvalidate.forEach { add(FocusGoalFilter.encodeSubtaskFocusId(it)) }
                     }
+                    completedRecurringSubtaskIds.forEach { add(FocusGoalFilter.encodeSubtaskFocusId(it)) }
                 }
                 val newlyUnlocked = TaskDependencyEngine.nodesNewlyUnlockedByCompleting(
                     completedNodeIds = completedNodes,
@@ -711,6 +715,7 @@ class ShichengRepository(
             }
         } else if (markedUndoneNow) {
             prefs.removeDailyMitDoneSnapshot(todayIso, taskId)
+            syncWeeklyBig3LinkedTaskIfApplicable(taskId, isDone = false, today = today)
         }
         onSourceInvalidated("task", taskId)
         subtaskIdsToInvalidate.forEach { onSourceInvalidated("subtask", it) }
@@ -719,6 +724,14 @@ class ShichengRepository(
             onDataMutated()
         }
         return toastMsg to subtaskIdsToInvalidate
+    }
+
+    private suspend fun syncWeeklyBig3LinkedTaskIfApplicable(taskId: Long, isDone: Boolean, today: DateYmd) {
+        val pref = prefs.getSnapshot()
+        if (pref.weeklyBig3Json.isBlank() || !pref.weeklyBig3Json.contains("linkedTaskId")) return
+        val weekIso = com.example.core.RetentionAndRitualEngine.currentWeekIso(today, pref.weekStartDay)
+        if (pref.weeklyPlanWeekIso != weekIso) return
+        prefs.setWeeklyBig3LinkedTaskDone(weekIso = weekIso, taskId = taskId, isDone = isDone)
     }
 
     private suspend fun recordMitCompletionIfApplicable(rawMitId: Long, title: String, todayIso: String) {
@@ -1244,9 +1257,14 @@ class ShichengRepository(
         return updated
     }
 
-    suspend fun batchPostponeTasksToTomorrow(ids: Collection<Long>, tomorrow: DateYmd): Int {
+    suspend fun batchRescheduleTasksPreservingTime(
+        ids: Collection<Long>,
+        targetDate: DateYmd,
+        defaultAllDayHour: Int = 9
+    ): Int {
         if (ids.isEmpty()) return 0
         val now = System.currentTimeMillis()
+        val safeHour = defaultAllDayHour.coerceIn(0, 23)
         var updated = 0
         db.withTransaction {
             val taskMap = ids.distinct().chunked(500).flatMap { taskDao.getTasksByIds(it) }.associateBy { it.id }
@@ -1255,15 +1273,15 @@ class ShichengRepository(
                 if (!t.isNote && t.status == TaskStatus.TODO) {
                     val targetMs = if (t.dueAt != null && !t.isAllDay) {
                         val hm = DateTimeUtil.timeFromMillis(t.dueAt)
-                        tomorrow.toMillisAt(hm.hour, hm.minute)
+                        targetDate.toMillisAt(hm.hour, hm.minute)
                     } else {
-                        tomorrow.toMillisAt(9, 0)
+                        targetDate.toMillisAt(safeHour, 0)
                     }
                     val targetIsAllDay = if (t.dueAt == null) true else t.isAllDay
                     val nextAnchor = if (!t.recurrenceRule.isNullOrBlank()) {
                         t.recurrenceAnchorDate?.takeIf { it.isNotBlank() }
                             ?: t.dueAt?.let { DateTimeUtil.fromMillis(it).toIsoString() }
-                            ?: tomorrow.toIsoString()
+                            ?: targetDate.toIsoString()
                     } else {
                         t.recurrenceAnchorDate
                     }
@@ -1282,6 +1300,9 @@ class ShichengRepository(
         if (updated > 0) onDataMutated()
         return updated
     }
+
+    suspend fun batchPostponeTasksToTomorrow(ids: Collection<Long>, tomorrow: DateYmd): Int =
+        batchRescheduleTasksPreservingTime(ids = ids, targetDate = tomorrow, defaultAllDayHour = 9)
 
     suspend fun batchCreateTasks(tasks: List<TaskEntity>): List<Long> {
         if (tasks.isEmpty()) return emptyList()

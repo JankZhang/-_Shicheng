@@ -1703,11 +1703,19 @@ fun TaskEditorScreen(
             onDeferToTomorrow = {
                 val hadUnsavedBefore = hasUnsavedChanges
                 scope.launch {
-                    val tomorrowMillis = today.plusDays(1).toMillisAt(9, 0)
-                    vm.repo.batchRescheduleTasks(setOf(taskId), tomorrowMillis, isAllDay = true)
+                    val tomorrow = today.plusDays(1)
+                    val baseDueAt = existingTask?.dueAt ?: dueAt
+                    val baseIsAllDay = if (baseDueAt == null) true else (existingTask?.isAllDay ?: isAllDay)
+                    val tomorrowMillis = if (baseDueAt != null && !baseIsAllDay) {
+                        val hm = DateTimeUtil.timeFromMillis(baseDueAt)
+                        tomorrow.toMillisAt(hm.hour, hm.minute)
+                    } else {
+                        tomorrow.toMillisAt(9, 0)
+                    }
+                    vm.repo.batchPostponeTasksToTomorrow(setOf(taskId), tomorrow)
                     dueAt = tomorrowMillis
-                    isAllDay = true
-                    existingTask = existingTask?.copy(dueAt = tomorrowMillis, isAllDay = true)
+                    isAllDay = baseIsAllDay
+                    existingTask = existingTask?.copy(dueAt = tomorrowMillis, isAllDay = baseIsAllDay)
                     if (!hadUnsavedBefore) syncFingerprintAfterDirectPersist = true
                     vm.showMessage("🪫 已温柔顺延至明天，今晚好好休息充电")
                 }
@@ -1760,7 +1768,8 @@ fun TaskEditorScreen(
                         notes = com.example.core.TimeboxEventUtil.formatNotes(taskId),
                         reminderOffsetsCsv = "5"
                     )
-                    vm.repo.saveEvent(ev)
+                    val savedId = vm.repo.saveEvent(ev)
+                    vm.repo.getEventById(savedId)?.let { vm.systemCalendarSync.writeBackIfEnabled(it) }
                     val slotLabel = com.example.core.TimeboxSlot(startMin, endMin).formatRange()
                     vm.showMessage("已将「${effectiveTitle.ifBlank { "任务" }}」排入 ${date.month}/${date.day} $slotLabel")
                 }

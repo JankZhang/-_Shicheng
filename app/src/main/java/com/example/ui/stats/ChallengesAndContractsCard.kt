@@ -204,7 +204,7 @@ fun DisciplineContractCard(
     completedContracts: List<DisciplineContract>,
     today: DateYmd,
     onCreateContract: (title: String, pledge: String, reward: String, durationDays: Int) -> Unit,
-    onCompleteContract: (DisciplineContract) -> Unit,
+    onCompleteContract: (DisciplineContract, Int) -> Unit,
     onAbandonContract: () -> Unit,
     onShareCertificate: (DisciplineContract, Int) -> Unit,
     modifier: Modifier = Modifier
@@ -416,7 +416,7 @@ fun DisciplineContractCard(
                                     onClick = {
                                         if (claimingContractId == c.id) return@Button
                                         claimingContractId = c.id
-                                        onCompleteContract(c)
+                                        onCompleteContract(c, activeProgress.litDaysCount)
                                     },
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = BrandAmber,
@@ -501,7 +501,9 @@ fun DisciplineContractCard(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "起于 ${done.startDateIso}" + if (done.rewardText.isNotBlank()) " · 奖励：${done.rewardText}" else "",
+                                    text = "起于 ${done.startDateIso}" +
+                                        (done.completedLitDays?.let { " · 点亮 $it/${done.durationDays} 天" } ?: "") +
+                                        if (done.rewardText.isNotBlank()) " · 奖励：${done.rewardText}" else "",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -509,7 +511,7 @@ fun DisciplineContractCard(
                                 )
                             }
                             IconButton(
-                                onClick = { onShareCertificate(done, done.durationDays) }
+                                onClick = { onShareCertificate(done, done.completedLitDays ?: done.durationDays) }
                             ) {
                                 Icon(
                                     Icons.Default.Share,

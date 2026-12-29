@@ -1207,14 +1207,30 @@ fun ShichengRootScaffold(
                         val currentLabel = activeState.boundTaskTitle?.takeIf { it.isNotBlank() }
                             ?: activeState.phase.label
                         val nextLabel = targetLaunch.displayTitle?.takeIf { it.isNotBlank() } ?: "新专注任务"
+                        val willSaveCompleted = when (activeState.phase) {
+                            com.example.system.FocusPhase.FLOW_OVERTIME -> true
+                            com.example.system.FocusPhase.STOPWATCH -> elapsedSecs >= 5
+                            com.example.system.FocusPhase.COUNTDOWN -> activeState.activeStakeBeans <= 0 && elapsedSecs >= 60
+                            else -> false
+                        }
+                        val stakeWarning = if (
+                            activeState.activeStakeBeans > 0 &&
+                            (activeState.phase == com.example.system.FocusPhase.FOCUSING ||
+                                activeState.phase == com.example.system.FocusPhase.COUNTDOWN)
+                        ) {
+                            "\n\n⚠️ 注意：当前会话已押注 ${activeState.activeStakeBeans} 颗拾光豆，中途切换将暂存至「待赎回池」（需完成一轮 10 分钟以上专注后领回）。"
+                        } else {
+                            ""
+                        }
+                        val switchBody = if (willSaveCompleted) {
+                            "「$currentLabel」已专注 $elapsedText。\n\n是否保存当前已专注时长，并切换开始「$nextLabel」？"
+                        } else {
+                            "「$currentLabel」已专注 $elapsedText。现在切换将按中断处理，不计入已完成专注时长。$stakeWarning\n\n确定结束当前专注并切换开始「$nextLabel」吗？"
+                        }
                         AlertDialog(
                             onDismissRequest = { vm.cancelPendingFocusSwitch() },
                             title = { Text("当前已有专注在进行中") },
-                            text = {
-                                Text(
-                                    text = "「$currentLabel」已专注 $elapsedText。\n\n是否保存当前已专注时长，并切换开始「$nextLabel」？"
-                                )
-                            },
+                            text = { Text(text = switchBody) },
                             confirmButton = {
                                 TextButton(
                                     onClick = {
@@ -1224,7 +1240,7 @@ fun ShichengRootScaffold(
                                     },
                                     modifier = Modifier.testTag("focus_switch_confirm_btn")
                                 ) {
-                                    Text("保存并切换")
+                                    Text(if (willSaveCompleted) "保存并切换" else "中断并切换")
                                 }
                             },
                             dismissButton = {

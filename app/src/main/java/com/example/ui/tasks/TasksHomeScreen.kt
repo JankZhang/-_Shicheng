@@ -1541,8 +1541,25 @@ fun TasksHomeScreen(
                             weekRangeLabel = weekRangeLabel,
                             items = weeklyBig3,
                             onToggleItem = { item ->
-                                scope.launch {
-                                    vm.prefs.toggleWeeklyBig3Item(currentWeekIso, item.id)
+                                val linkedId = item.linkedTaskId
+                                val linkedTask = linkedId?.let { id ->
+                                    tasks.firstOrNull {
+                                        it.id == id &&
+                                            !it.isNote &&
+                                            it.status != TaskStatus.TRASHED &&
+                                            it.status != TaskStatus.PURGED_HIDDEN &&
+                                            it.status != TaskStatus.ARCHIVED
+                                    }
+                                }
+                                if (linkedTask != null &&
+                                    ((!item.isDone && linkedTask.status == TaskStatus.TODO) ||
+                                        (item.isDone && linkedTask.status == TaskStatus.DONE))
+                                ) {
+                                    vm.toggleTaskCompletion(linkedTask.id)
+                                } else {
+                                    scope.launch {
+                                        vm.prefs.toggleWeeklyBig3Item(currentWeekIso, item.id)
+                                    }
                                 }
                             },
                             onOpenWeeklyPlan = { showWeeklyPlanningSheet = true }
@@ -2861,10 +2878,9 @@ fun TasksHomeScreen(
                                 .clickable {
                                     taskActionSheetTarget = null
                                     scope.launch {
-                                        vm.repo.batchRescheduleTasks(
+                                        vm.repo.batchPostponeTasksToTomorrow(
                                             ids = setOf(target.id),
-                                            targetDueAt = today.plusDays(1).toMillisAt(9, 0),
-                                            isAllDay = true
+                                            tomorrow = today.plusDays(1)
                                         )
                                         vm.prefs.incrementTaskPostponeCounts(listOf(target.id))
                                         vm.showMessage("已将「${target.title.ifBlank { "任务" }}」顺延到明天")
@@ -3620,7 +3636,8 @@ fun TasksHomeScreen(
                         notes = com.example.core.TimeboxEventUtil.formatNotes(target.id),
                         reminderOffsetsCsv = "5"
                     )
-                    vm.repo.saveEvent(ev)
+                    val savedId = vm.repo.saveEvent(ev)
+                    vm.repo.getEventById(savedId)?.let { vm.systemCalendarSync.writeBackIfEnabled(it) }
                     val slotLabel = com.example.core.TimeboxSlot(startMin, endMin).formatRange()
                     vm.showMessage("已将「${target.title.ifBlank { "任务" }}」排入 ${date.month}/${date.day} $slotLabel")
                 }
@@ -3670,7 +3687,8 @@ fun TasksHomeScreen(
                     !it.isNote &&
                         (it.status == TaskStatus.TODO || it.id in mitHighlightTaskIdsToday) &&
                         it.status != TaskStatus.ARCHIVED &&
-                        it.status != TaskStatus.TRASHED
+                        it.status != TaskStatus.TRASHED &&
+                        it.status != TaskStatus.PURGED_HIDDEN
                 }
                 .sortedWith(
                     compareByDescending<TaskEntity> { it.id in mitHighlightTaskIdsToday }
@@ -3714,7 +3732,7 @@ fun TasksHomeScreen(
             onMoveAllToToday = {
                 showOverdueReliefSheet = false
                 scope.launch {
-                    val n = vm.repo.batchRescheduleTasks(overdueIds, today.toMillisAt(18, 0), isAllDay = true)
+                    val n = vm.repo.batchRescheduleTasksPreservingTime(overdueIds, today, defaultAllDayHour = 18)
                     vm.prefs.incrementTaskPostponeCounts(overdueIds)
                     vm.showMessage("已将 $n 项逾期任务轻装顺延至今天")
                 }
@@ -3722,7 +3740,7 @@ fun TasksHomeScreen(
             onMoveAllToTomorrow = {
                 showOverdueReliefSheet = false
                 scope.launch {
-                    val n = vm.repo.batchRescheduleTasks(overdueIds, today.plusDays(1).toMillisAt(9, 0), isAllDay = true)
+                    val n = vm.repo.batchPostponeTasksToTomorrow(overdueIds, today.plusDays(1))
                     vm.prefs.incrementTaskPostponeCounts(overdueIds)
                     vm.showMessage("已将 $n 项逾期任务顺延至明天")
                 }
@@ -3803,7 +3821,7 @@ fun TasksHomeScreen(
                 val ids = windDownSummary.unfinishedTodayTasks.map { it.id }.toSet()
                 if (ids.isNotEmpty()) {
                     scope.launch {
-                        val n = vm.repo.batchRescheduleTasks(ids, today.plusDays(1).toMillisAt(9, 0), isAllDay = true)
+                        val n = vm.repo.batchPostponeTasksToTomorrow(ids, today.plusDays(1))
                         vm.prefs.incrementTaskPostponeCounts(ids)
                         vm.showMessage("已将 $n 项未完成任务顺延到明天，安心休息吧")
                     }
@@ -3979,7 +3997,7 @@ fun TasksHomeScreen(
             unscheduledTasks = unscheduledOpenTasks,
             onPostponeTaskToDate = { task, targetDate ->
                 scope.launch {
-                    vm.repo.batchRescheduleTasks(setOf(task.id), targetDate.toMillisAt(18, 0), isAllDay = true)
+                    vm.repo.batchRescheduleTasksPreservingTime(setOf(task.id), targetDate, defaultAllDayHour = 18)
                     vm.showMessage("已将「${task.title}」排入 ${targetDate.month}/${targetDate.day}")
                 }
             },
@@ -4045,7 +4063,7 @@ fun TasksHomeScreen(
             },
             onDeferToTomorrow = {
                 scope.launch {
-                    vm.repo.batchRescheduleTasks(setOf(target.id), today.plusDays(1).toMillisAt(9, 0), isAllDay = true)
+                    vm.repo.batchPostponeTasksToTomorrow(setOf(target.id), today.plusDays(1))
                     vm.showMessage("🪫 已温柔顺延至明天，今晚好好休息充电")
                 }
             },
@@ -4155,7 +4173,7 @@ fun TasksHomeScreen(
                 val ids = overdueTodoTasks.map { it.id }.toSet()
                 if (ids.isNotEmpty()) {
                     scope.launch {
-                        vm.repo.batchRescheduleTasks(ids, today.plusDays(1).toMillisAt(9, 0), isAllDay = true)
+                        vm.repo.batchPostponeTasksToTomorrow(ids, today.plusDays(1))
                     }
                 }
             },

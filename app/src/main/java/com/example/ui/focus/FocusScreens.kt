@@ -96,6 +96,26 @@ fun FocusScreen(
     val focusState by remember(vm.focusState) {
         vm.focusState.map { it.copy(displaySeconds = 0) }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = vm.focusState.value.copy(displaySeconds = 0))
+    val canRecordStop by remember(vm.focusState) {
+        vm.focusState.map { st ->
+            when (st.phase) {
+                FocusPhase.COUNTDOWN -> st.activeStakeBeans <= 0 &&
+                    (st.totalPhaseSeconds - st.displaySeconds).coerceAtLeast(0) >= 60
+                FocusPhase.STOPWATCH -> st.displaySeconds >= 5
+                else -> false
+            }
+        }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = run {
+            val st = vm.focusState.value
+            when (st.phase) {
+                FocusPhase.COUNTDOWN -> st.activeStakeBeans <= 0 &&
+                    (st.totalPhaseSeconds - st.displaySeconds).coerceAtLeast(0) >= 60
+                FocusPhase.STOPWATCH -> st.displaySeconds >= 5
+                else -> false
+            }
+        }
+    )
     val pendingFocusPrelude by vm.pendingFocusPrelude.collectAsStateWithLifecycle()
     val isFocusFullscreen by vm.isFocusFullscreen.collectAsStateWithLifecycle()
     val prefs by vm.appPrefs.collectAsStateWithLifecycle()
@@ -1238,12 +1258,6 @@ fun FocusScreen(
                                         shape = RoundedCornerShape(16.dp),
                                         modifier = Modifier.testTag("focus_finish_button")
                                     ) {
-                                        val canRecordStop = when (focusState.phase) {
-                                            FocusPhase.COUNTDOWN -> !isStakedCountdown &&
-                                                (focusState.totalPhaseSeconds - focusState.displaySeconds).coerceAtLeast(0) >= 60
-                                            FocusPhase.STOPWATCH -> focusState.displaySeconds >= 5
-                                            else -> false
-                                        }
                                         Text(
                                             when {
                                                 focusState.phase == FocusPhase.FOCUSING || isStakedCountdown -> "结束"
@@ -1651,6 +1665,8 @@ fun FocusScreen(
             elapsedSeconds = elapsedSecs,
             calmCountdownEnabled = prefs.focusCalmAbortEnabled,
             woopObstaclePlan = boundWoop,
+            stakedBeans = liveFocusState.activeStakeBeans,
+            isCountdown = liveFocusState.phase == FocusPhase.COUNTDOWN,
             onKeepFocusing = { showCalmAbortDialog = false },
             onCompleteEarly = {
                 showCalmAbortDialog = false

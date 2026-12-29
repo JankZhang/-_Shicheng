@@ -1350,12 +1350,13 @@ fun StatsScreen(
                                             vm.showMessage("📜 已签下 ${days} 天自律契约，今天就开始点亮！")
                                         }
                                     },
-                                    onCompleteContract = { contract ->
+                                    onCompleteContract = { contract, litDays ->
                                         scope.launch {
                                             val completedNow = vm.prefs.completeDisciplineContract(
                                                 contractId = contract.id,
                                                 completedAt = System.currentTimeMillis(),
-                                                rewardBeans = 50
+                                                rewardBeans = 50,
+                                                completedLitDays = litDays
                                             )
                                             if (completedNow) {
                                                 vm.showMessage("🏆 自律契约达成！奖励 +50 拾光豆，已收录纪念墙")

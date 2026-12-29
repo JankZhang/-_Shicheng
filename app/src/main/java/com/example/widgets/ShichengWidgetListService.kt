@@ -531,8 +531,8 @@ internal object WidgetListQueries {
                 compareBy(
                     { (_, st) ->
                         when {
-                            !st.isTodayChecked && !st.isTodayFrozen -> 0
-                            st.isTodayFrozen -> 1
+                            !st.isTodayChecked && !st.isTodayFrozen && !st.isTodaySkipped -> 0
+                            st.isTodayFrozen || st.isTodaySkipped -> 1
                             else -> 2
                         }
                     },
@@ -544,7 +544,7 @@ internal object WidgetListQueries {
 
         val checkedCount = evaluated.count { it.second.isTodayChecked }
         val filtered = if (pendingOnly) {
-            evaluated.filter { !it.second.isTodayChecked && !it.second.isTodayFrozen }
+            evaluated.filter { !it.second.isTodayChecked && !it.second.isTodayFrozen && !it.second.isTodaySkipped }
         } else {
             evaluated
         }
@@ -554,15 +554,18 @@ internal object WidgetListQueries {
         val rows = visible.map { (h, st) ->
             val mark = when {
                 st.isTodayFrozen -> "❄"
+                st.isTodaySkipped -> "⏭"
                 st.isTodayChecked -> "✓"
                 else -> "☐"
             }
             val markColor = when {
                 st.isTodayFrozen -> palette.accentText
+                st.isTodaySkipped -> palette.mutedText
                 st.isTodayChecked -> palette.secondaryAccent
                 else -> palette.primaryText
             }
             val meta = when {
+                st.isTodaySkipped -> "已跳过"
                 h.isNumeric -> "${st.todayValue}/${h.targetValue}${h.unit}"
                 st.currentStreak > 0 -> "🔥${st.currentStreak}天"
                 else -> null
@@ -579,15 +582,21 @@ internal object WidgetListQueries {
                 actionColor = markColor,
                 actionIntent = actionFillIn(WidgetActionReceiver.ACTION_CHECKIN_HABIT, h.id),
                 bodyText = body,
-                bodyColor = if (st.isTodayChecked) palette.mutedText else palette.primaryText,
+                bodyColor = if (st.isTodayChecked || st.isTodaySkipped) palette.mutedText else palette.primaryText,
                 bodyIntent = openRouteFillIn(DeepLinkRouter.ROUTE_HABIT_DETAIL, h.id),
                 metaText = meta,
-                metaColor = if (st.isTodayChecked) palette.secondaryAccent else palette.secondaryText
+                metaColor = when {
+                    st.isTodayChecked -> palette.secondaryAccent
+                    st.isTodaySkipped -> palette.mutedText
+                    else -> palette.secondaryText
+                }
             )
         }
         val hint = when {
             allActive.isNotEmpty() && scheduled.isEmpty() -> "今天是习惯休息日 🌿"
-            pendingOnly && evaluated.isNotEmpty() && rows.isEmpty() -> "今日习惯已全部打卡 🎉"
+            pendingOnly && evaluated.isNotEmpty() && rows.isEmpty() -> {
+                if (checkedCount == evaluated.size) "今日习惯已全部打卡 🎉" else "今日待办习惯已全部处理 🎉"
+            }
             else -> null
         }
         return Triple(

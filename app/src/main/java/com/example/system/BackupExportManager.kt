@@ -385,6 +385,7 @@ class BackupExportManager(
                     return@runCatching DeletedTaskRecoveryResult(0, 0, 0)
                 }
                 val liveTasksById = db.taskDao().getAllTasksOnce().associateBy { it.id }
+                val liveSubtasksById = db.taskDao().getAllSubtasksOnce().associateBy { it.id }
                 val existingRecordIds = db.taskDao().getAllCompletedTaskRecordsOnce().map { it.taskId }.toMutableSet()
                 val pref = prefs.getSnapshot()
                 val today = DateTimeUtil.today()
@@ -402,7 +403,8 @@ class BackupExportManager(
                     val parsed = runCatching { readRecoveryDataStreaming(info.file) }.getOrNull() ?: return@forEach
                     parsed.completedRecords.forEach { rec ->
                         val tid = rec.taskId
-                        val isRecurringRecord = com.example.core.CompletedTaskLedger.isRecurringOccurrenceRecordId(tid)
+                        val isRecurringRecord = com.example.core.CompletedTaskLedger.isRecurringOccurrenceRecordId(tid) ||
+                            com.example.core.CompletedTaskLedger.isRecurringSubtaskOccurrenceRecordId(tid)
                         if (tid <= 0L && !isRecurringRecord) return@forEach
                         val live = if (!isRecurringRecord) liveTasksById[tid] else null
                         if (live != null && live.status == TaskStatus.TODO) return@forEach
@@ -437,11 +439,31 @@ class BackupExportManager(
                 }
 
                 if (recoveredMitDonePairs.isNotEmpty() && pref.dailyMitDateIso == todayIso) {
-                    val allDoneIds = existingMitSnapIds + recoveredMitDonePairs.keys +
-                        liveTasksById.values.filter { it.id in todayMitIds && it.status == TaskStatus.DONE }.map { it.id }
+                    val liveDoneMitIds = todayMitIds.filter { id ->
+                        val subId = com.example.core.MitTargetId.subtaskIdOrNull(id)
+                        if (subId != null) {
+                            val sub = liveSubtasksById[subId]
+                            val parent = sub?.let { liveTasksById[it.taskId] }
+                            sub != null && sub.isDone && parent != null &&
+                                parent.status != TaskStatus.TRASHED &&
+                                parent.status != TaskStatus.PURGED_HIDDEN &&
+                                parent.status != TaskStatus.ARCHIVED
+                        } else {
+                            liveTasksById[id]?.status == TaskStatus.DONE
+                        }
+                    }
+                    val allDoneIds = existingMitSnapIds + recoveredMitDonePairs.keys + liveDoneMitIds
                     val hasUndoneLiveMit = todayMitIds.any { id ->
-                        val t = liveTasksById[id]
-                        t != null && t.status == TaskStatus.TODO
+                        val subId = com.example.core.MitTargetId.subtaskIdOrNull(id)
+                        if (subId != null) {
+                            val sub = liveSubtasksById[subId]
+                            val parent = sub?.let { liveTasksById[it.taskId] }
+                            sub != null && !sub.isDone && parent != null &&
+                                parent.status == TaskStatus.TODO
+                        } else {
+                            val t = liveTasksById[id]
+                            t != null && t.status == TaskStatus.TODO
+                        }
                     }
                     val markAllCleared = !hasUndoneLiveMit && allDoneIds.isNotEmpty()
                     prefs.recordDailyMitDoneSnapshots(
@@ -1519,7 +1541,7 @@ class BackupExportManager(
                     }
                     if (ev.location.isNotBlank()) sb.appendLine("LOCATION:${escapeIcs(ev.location)}")
                     if (ev.notes.isNotBlank()) sb.appendLine("DESCRIPTION:${escapeIcs(ev.notes)}")
-                    if (!ev.recurrenceRule.isNullOrBlank() && !ev.recurrenceRule.startsWith("LUNAR:")) {
+                    if (!ev.recurrenceRule.isNullOrBlank() && !ev.recurrenceRule.trim().startsWith("LUNAR:", ignoreCase = true)) {
                         val ruleBody = normalizeRruleBody(ev.recurrenceRule)
                         if (ruleBody.isNotEmpty()) sb.appendLine("RRULE:$ruleBody")
                     }
@@ -1531,7 +1553,8 @@ class BackupExportManager(
                 }
                 tasks.forEach { t ->
                     val due = t.dueAt ?: return@forEach
-                    val isSolarRecurring = !t.recurrenceRule.isNullOrBlank() && !t.recurrenceRule.startsWith("LUNAR:")
+                    val isSolarRecurring = !t.recurrenceRule.isNullOrBlank() &&
+                        !t.recurrenceRule.trim().startsWith("LUNAR:", ignoreCase = true)
                     val anchorDate = if (isSolarRecurring) t.recurrenceAnchorDate?.let { com.example.core.DateYmd.parse(it) } else null
                     val dtStartDate = anchorDate ?: DateTimeUtil.fromMillis(due)
                     val dtStartMillis = if (anchorDate != null && !t.isAllDay) {
@@ -1598,6 +1621,7 @@ class BackupExportManager(
                 var summary = ""
                 var dtStartRaw = ""
                 var dtEndRaw = ""
+                var durationRaw = ""
                 var location = ""
                 var desc = ""
                 var rrule: String? = null
@@ -1620,17 +1644,29 @@ class BackupExportManager(
                         return
                     }
                     val endParsed = parseIcsDateTime(dtEndRaw)
+                    val parsedDurationMs = if (endParsed == null) {
+                        SystemCalendarSyncManager.parseIsoDurationMillis(durationRaw)
+                    } else {
+                        null
+                    }
                     val endMs = if (startParsed.second) {
-                        // RFC 5545 all-day DTEND is exclusive; convert back to inclusive local end-of-day
+                        // RFC 5545 all-day DTEND is exclusive; DURATION specifies inclusive span length
                         val startDay = DateTimeUtil.fromMillis(startParsed.first)
-                        val inclusiveEndDay = if (endParsed != null && endParsed.first > startParsed.first) {
-                            DateTimeUtil.fromMillis(endParsed.first).plusDays(-1).let { if (it < startDay) startDay else it }
-                        } else {
-                            startDay
+                        val inclusiveEndDay = when {
+                            endParsed != null && endParsed.first > startParsed.first -> {
+                                DateTimeUtil.fromMillis(endParsed.first).plusDays(-1).let { if (it < startDay) startDay else it }
+                            }
+                            parsedDurationMs != null -> {
+                                val spanDays = ((parsedDurationMs + 86_399_999L) / 86_400_000L).toInt().coerceAtLeast(1)
+                                startDay.plusDays(spanDays - 1)
+                            }
+                            else -> startDay
                         }
                         inclusiveEndDay.toEndOfDayMillis()
                     } else {
-                        endParsed?.first?.coerceAtLeast(startParsed.first) ?: (startParsed.first + 3_600_000L)
+                        endParsed?.first?.coerceAtLeast(startParsed.first)
+                            ?: parsedDurationMs?.let { startParsed.first + it }
+                            ?: (startParsed.first + 3_600_000L)
                     }
                     knownUids.add(finalUid)
                     toInsert.add(
@@ -1654,7 +1690,7 @@ class BackupExportManager(
                         trimmedUpper == "BEGIN:VEVENT" -> {
                             inEvent = true
                             subComponentDepth = 0
-                            uid = ""; summary = ""; dtStartRaw = ""; dtEndRaw = ""; location = ""; desc = ""; rrule = null
+                            uid = ""; summary = ""; dtStartRaw = ""; dtEndRaw = ""; durationRaw = ""; location = ""; desc = ""; rrule = null
                             exDates.clear()
                         }
                         trimmedUpper == "END:VEVENT" && inEvent -> {
@@ -1680,6 +1716,7 @@ class BackupExportManager(
                                     "SUMMARY" -> summary = unescapeIcs(rawValue)
                                     "DTSTART" -> dtStartRaw = "$rawKey:$rawValue"
                                     "DTEND" -> dtEndRaw = "$rawKey:$rawValue"
+                                    "DURATION" -> durationRaw = rawValue.trim()
                                     "LOCATION" -> location = unescapeIcs(rawValue)
                                     "DESCRIPTION" -> desc = unescapeIcs(rawValue)
                                     "RRULE" -> rrule = rawValue.trim().takeIf { it.isNotEmpty() }

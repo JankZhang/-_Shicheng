@@ -102,6 +102,8 @@ fun FocusCalmAbortDialog(
     elapsedSeconds: Int = elapsedMinutes * 60,
     calmCountdownEnabled: Boolean = true,
     woopObstaclePlan: String = "",
+    stakedBeans: Int = 0,
+    isCountdown: Boolean = false,
     onKeepFocusing: () -> Unit,
     onCompleteEarly: (() -> Unit)? = null,
     onConfirmAbort: (reason: String?, disableFuturePrompt: Boolean) -> Unit
@@ -111,6 +113,7 @@ fun FocusCalmAbortDialog(
     var disablePrompt by remember { mutableStateOf(false) }
     val canCompleteEarly = onCompleteEarly != null && elapsedSeconds >= 60
     val displayElapsedMinutes = (elapsedSeconds / 60).coerceAtLeast(elapsedMinutes)
+    val sessionLabel = if (isCountdown) "倒计时" else "番茄钟"
 
     LaunchedEffect(calmCountdownEnabled) {
         while (secondsLeft > 0) {
@@ -130,12 +133,47 @@ fun FocusCalmAbortDialog(
         },
         title = {
             Text(
-                text = if (canCompleteEarly) "结束本轮番茄钟" else "先深呼吸 5 秒再决定？",
+                text = when {
+                    canCompleteEarly -> "结束本轮$sessionLabel"
+                    calmCountdownEnabled -> "先深呼吸 5 秒再决定？"
+                    else -> "确认放弃本轮$sessionLabel？"
+                },
                 fontWeight = FontWeight.Bold
             )
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (stakedBeans > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("focus_calm_abort_stake_warning")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = "⚠️ 本轮已押注 $stakedBeans 颗拾光豆",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            Text(
+                                text = if (canCompleteEarly) {
+                                    "选择「放弃（不计入）」会将押注暂存至待赎回池；若任务确实提前完成，可点「提前完成并记录」原额退回押注（不派发额外奖励）。"
+                                } else {
+                                    "此时放弃会将押注的 $stakedBeans 颗拾光豆暂存至「待赎回池」，需完成下一轮 10 分钟以上专注方可领回。"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.9f)
+                            )
+                        }
+                    }
+                }
+
                 if (woopObstaclePlan.isNotBlank()) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),

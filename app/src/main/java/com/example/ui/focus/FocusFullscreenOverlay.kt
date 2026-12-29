@@ -897,6 +897,8 @@ fun FocusFullscreenOverlay(
                 elapsedSeconds = elapsedSecs,
                 calmCountdownEnabled = prefs.focusCalmAbortEnabled,
                 woopObstaclePlan = boundWoop,
+                stakedBeans = focusState.activeStakeBeans,
+                isCountdown = focusState.phase == FocusPhase.COUNTDOWN,
                 onKeepFocusing = { showCalmAbortDialog = false },
                 onCompleteEarly = {
                     showCalmAbortDialog = false

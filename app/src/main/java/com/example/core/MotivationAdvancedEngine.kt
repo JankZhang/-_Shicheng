@@ -418,6 +418,7 @@ object MotivationAdvancedEngine {
         freezes: List<HabitFreezeEntity>,
         today: DateYmd = DateTimeUtil.today()
     ): Boolean {
+        if (!HabitStatsEngine.isScheduledDay(habit, today)) return false
         val yesterday = today.plusDays(-1)
         val created = DateYmd.parse(habit.createdDateIso) ?: today
         if (created > yesterday) return false
@@ -429,6 +430,7 @@ object MotivationAdvancedEngine {
         val tIso = today.toIsoString()
         val logMap = logs.associateBy { it.dateIso }
         val tLog = logMap[tIso]
+        if (tLog?.isSkipped == true) return false
         val todayDone = tLog != null && !tLog.isSkipped &&
             (if (habit.isNumeric) tLog.value >= habit.targetValue.coerceAtLeast(1) else tLog.value > 0)
         if (todayDone) return false

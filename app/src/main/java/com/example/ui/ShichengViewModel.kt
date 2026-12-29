@@ -480,12 +480,20 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
     fun confirmPendingFocusSwitch(): Boolean {
         val pending = _pendingFocusSwitchConfirm.value ?: return false
         _pendingFocusSwitchConfirm.value = null
-        val savedSecs = focusEngine.archiveCurrentSessionBeforeSwitch()
-        if (savedSecs >= 5) {
-            val mins = savedSecs / 60
-            val secs = savedSecs % 60
-            val durLabel = if (mins > 0) "${mins}分${if (secs > 0) "${secs}秒" else ""}" else "${secs}秒"
-            showMessage("已保存上一轮 $durLabel 专注记录")
+        val archived = focusEngine.archiveCurrentSessionBeforeSwitch()
+        val mins = archived.elapsedSeconds / 60
+        val secs = archived.elapsedSeconds % 60
+        val durLabel = if (mins > 0) "${mins}分${if (secs > 0) "${secs}秒" else ""}" else "${secs}秒"
+        when {
+            archived.recordedAsCompleted && archived.elapsedSeconds >= 5 -> {
+                showMessage("已保存上一轮 $durLabel 专注记录")
+            }
+            archived.forfeitedStakeBeans > 0 -> {
+                showMessage("已中断上一轮专注，押注的 ${archived.forfeitedStakeBeans} 颗拾光豆已暂存至待赎回池")
+            }
+            archived.recordedAsInterrupted -> {
+                showMessage("已中断上一轮专注（未计入完成时长）")
+            }
         }
         dispatchFocusLaunchWithPrelude(pending)
         return true

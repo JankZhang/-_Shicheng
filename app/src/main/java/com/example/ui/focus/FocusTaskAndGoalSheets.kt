@@ -641,7 +641,12 @@ fun FocusGoalExclusionSheet(
     val candidateTasks = remember(tasks, taskSearch, excludedTaskIds) {
         val q = taskSearch.trim()
         tasks
-            .filter { !it.isNote && it.status != TaskStatus.TRASHED }
+            .filter {
+                !it.isNote &&
+                    it.status != TaskStatus.TRASHED &&
+                    it.status != TaskStatus.PURGED_HIDDEN &&
+                    it.status != TaskStatus.ARCHIVED
+            }
             .filter { q.isEmpty() || it.title.contains(q, ignoreCase = true) || it.tagsCsv.contains(q, ignoreCase = true) }
             .sortedWith(
                 compareByDescending<TaskEntity> { it.id in excludedTaskIds }

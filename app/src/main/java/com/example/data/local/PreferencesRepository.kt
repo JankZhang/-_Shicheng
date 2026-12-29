@@ -1273,6 +1273,28 @@ class PreferencesRepository(private val context: Context) {
         p[Keys.WEEKLY_BIG3_JSON] = com.example.core.RetentionAndRitualEngine.serializeWeeklyBig3(updated)
     }
 
+    suspend fun setWeeklyBig3LinkedTaskDone(weekIso: String, taskId: Long, isDone: Boolean) = ds.edit { p ->
+        val storedWeek = p[Keys.WEEKLY_PLAN_WEEK_ISO].orEmpty()
+        val current = com.example.core.RetentionAndRitualEngine.parseWeeklyBig3(
+            storedWeekIso = storedWeek,
+            json = p[Keys.WEEKLY_BIG3_JSON].orEmpty(),
+            currentWeekIso = weekIso
+        )
+        if (current.isEmpty()) return@edit
+        var changed = false
+        val updated = current.map { item ->
+            if (item.linkedTaskId == taskId && item.isDone != isDone) {
+                changed = true
+                item.copy(isDone = isDone)
+            } else {
+                item
+            }
+        }
+        if (!changed) return@edit
+        p[Keys.WEEKLY_PLAN_WEEK_ISO] = weekIso
+        p[Keys.WEEKLY_BIG3_JSON] = com.example.core.RetentionAndRitualEngine.serializeWeeklyBig3(updated)
+    }
+
     suspend fun incrementTaskPostponeCounts(taskIds: Collection<Long>) = ds.edit { p ->
         if (taskIds.isEmpty()) return@edit
         val obj = runCatching { org.json.JSONObject(p[Keys.TASK_POSTPONE_COUNTS_JSON] ?: "{}") }
@@ -1494,7 +1516,8 @@ class PreferencesRepository(private val context: Context) {
     suspend fun completeDisciplineContract(
         contractId: String,
         completedAt: Long = System.currentTimeMillis(),
-        rewardBeans: Int = 50
+        rewardBeans: Int = 50,
+        completedLitDays: Int? = null
     ): Boolean {
         var completedNow = false
         ds.edit { p ->
@@ -1509,7 +1532,11 @@ class PreferencesRepository(private val context: Context) {
                 p[Keys.ACTIVE_DISCIPLINE_CONTRACT_JSON] = ""
                 return@edit
             }
-            val archived = active.copy(completedAt = completedAt)
+            val clampedLitDays = completedLitDays?.coerceIn(0, active.durationDays)
+            val archived = active.copy(
+                completedAt = completedAt,
+                completedLitDays = clampedLitDays
+            )
             val updatedList = listOf(archived) + existing
             p[Keys.COMPLETED_CONTRACTS_JSON] =
                 com.example.core.MomentumProEngine.serializeCompletedContracts(updatedList)

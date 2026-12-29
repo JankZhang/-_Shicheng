@@ -241,10 +241,28 @@ object MotivationEngine {
         val totalThisMonth = 2 + bonusThisMonth
         val remainingThisMonth = (totalThisMonth - usedThisMonth).coerceAtLeast(0)
 
+        val yesterdayDate = DateTimeUtil.fromEpochDay(yesterdayEpoch)
+        val remainingForYesterdayMonth = if (yesterdayDate.year == today.year && yesterdayDate.month == today.month) {
+            remainingThisMonth
+        } else {
+            val yMonthStart = DateYmd(yesterdayDate.year, yesterdayDate.month, 1).toEpochDay()
+            val yMonthEnd = DateYmd(
+                yesterdayDate.year,
+                yesterdayDate.month,
+                DateTimeUtil.daysInMonth(yesterdayDate.year, yesterdayDate.month)
+            ).toEpochDay()
+            var yUsed = 0
+            shieldDays.forEach { ep -> if (ep in yMonthStart..yMonthEnd) yUsed++ }
+            var yNatural = 0
+            naturalActiveDays.forEach { ep -> if (ep in yMonthStart..yMonthEnd) yNatural++ }
+            val yTotal = 2 + (yNatural / 7).coerceAtMost(2)
+            (yTotal - yUsed).coerceAtLeast(0)
+        }
+
         val yesterdayMissedAndShieldable =
             yesterdayEpoch !in allQualifiedDays &&
                 dayBeforeYesterdayEpoch in allQualifiedDays &&
-                remainingThisMonth > 0
+                remainingForYesterdayMonth > 0
 
         return DisciplineStreakInfo(
             currentStreakDays = currentStreak,
@@ -256,7 +274,7 @@ object MotivationEngine {
             todayFocusMinutes = todayFocusMinutes,
             todayShielded = todayShielded,
             yesterdayMissedAndShieldable = yesterdayMissedAndShieldable,
-            yesterdayDateIso = DateTimeUtil.fromEpochDay(yesterdayEpoch).toIsoString(),
+            yesterdayDateIso = yesterdayDate.toIsoString(),
             remainingShieldsThisMonth = remainingThisMonth,
             totalShieldsThisMonth = totalThisMonth,
             usedShieldsThisMonth = usedThisMonth,

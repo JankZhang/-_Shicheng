@@ -725,7 +725,8 @@ fun CalendarScreen(
                                                         val splitId = vm.repo.splitRecurringEventInstance(occ.event.id, instanceDate)
                                                         val targetEv = if (splitId != null) vm.repo.getEventById(splitId) else null
                                                         if (targetEv != null) {
-                                                            vm.repo.saveEvent(targetEv.copy(startTime = newStartMs, endTime = newEndMs, isAllDay = false))
+                                                            val savedSplitId = vm.repo.saveEvent(targetEv.copy(startTime = newStartMs, endTime = newEndMs, isAllDay = false))
+                                                            vm.repo.getEventById(savedSplitId)?.let { vm.systemCalendarSync.writeBackIfEnabled(it) }
                                                             vm.showMessage("已拆分并调整该次日程至 $startText–$endText$crossDaySuffix")
                                                         } else {
                                                             vm.showMessage("重复日程例外已达上限，请点开编辑")
@@ -752,7 +753,8 @@ fun CalendarScreen(
                                                         val splitId = vm.repo.splitRecurringEventInstance(occ.event.id, instanceDate)
                                                         val targetEv = if (splitId != null) vm.repo.getEventById(splitId) else null
                                                         if (targetEv != null) {
-                                                            vm.repo.saveEvent(targetEv.copy(endTime = safeEndMs, isAllDay = false))
+                                                            val savedSplitId = vm.repo.saveEvent(targetEv.copy(endTime = safeEndMs, isAllDay = false))
+                                                            vm.repo.getEventById(savedSplitId)?.let { vm.systemCalendarSync.writeBackIfEnabled(it) }
                                                             vm.showMessage("已调整该次日程结束至 $endLabel（${durMins}分钟）")
                                                         } else {
                                                             vm.showMessage("重复日程例外已达上限，请点开编辑")
@@ -791,7 +793,8 @@ fun CalendarScreen(
                                                         notes = TimeboxEventUtil.formatNotes(task.id),
                                                         reminderOffsetsCsv = "5"
                                                     )
-                                                    vm.repo.saveEvent(ev)
+                                                    val savedTimeboxId = vm.repo.saveEvent(ev)
+                                                    vm.repo.getEventById(savedTimeboxId)?.let { vm.systemCalendarSync.writeBackIfEnabled(it) }
                                                     val slotLabel = com.example.core.TimeboxSlot(startMin, endMin).formatRange()
                                                     vm.showMessage("已将「${task.title}」排入 $slotLabel")
                                                 }

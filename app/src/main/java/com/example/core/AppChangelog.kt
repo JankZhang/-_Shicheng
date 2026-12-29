@@ -21,6 +21,39 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.6.5",
+            versionCode = 219,
+            releaseTime = "2026-12-28 21:50",
+            headline = "第二十轮全链路逻辑优化：隐藏保留期任务防泄漏、习惯跳过态串联对齐、定时顺延保时刻、蓝图批处理与契约/胶囊/周主线细节闭环",
+            items = listOf(
+                ChangelogItem("修复", "任务完成状态切换（toggleTaskCompletionInternal）入口拦截 PURGED_HIDDEN 任务防止误复活；同步在日历全局搜索、专注目标排除规则与今日焦点 MIT 选择器中过滤隐藏保留期任务（排除规则同步过滤已归档任务）"),
+                ChangelogItem("修复", "习惯串联连打条（HabitStackRoutineBar）与串联连打流（HabitStackingFlowSheet）排除当日已跳过（isTodaySkipped）的习惯，确保主动跳过后仍可正常通关并领取 +5 拾光豆"),
+                ChangelogItem("优化", "新增保留原时刻与全天属性的通用改期接口 batchRescheduleTasksPreservingTime，任务长按顺延、逾期减负、晚间收尾、周计划排期、首页与详情页拖延急救及久别回归等 8 处顺延/改期入口均完整保留定时任务原本的具体钟点"),
+                ChangelogItem("优化", "倒计时里程碑蓝图计划包（GoalBlueprintSheet）改用 batchCreateTasks 与 setTaskEstimatedPomodorosBatch 单事务批处理落库，消除逐条写库带来的多次闹钟重排与小组件刷新"),
+                ChangelogItem("修复", "时光胶囊写信弹窗改用自动标题追踪机制，修复二次切换拆封日期芯片时自动标题失效的问题，同时避免误覆盖用户手动输入的自定义标题"),
+                ChangelogItem("修复", "自律契约（DisciplineContract）归档时持久化实际点亮天数 completedLitDays，已履约纪念墙展示并重新分享纪念书时保留真实点亮成绩"),
+                ChangelogItem("优化", "周计划弹窗（WeeklyPlanningSheet）点击保存或进入下一步时自动吸纳未点「添加」的输入文本，并打通本周 3 大主线 linkedTaskId 与关联任务完成状态的双向联动")
+            )
+        ),
+        AppReleaseNote(
+            versionName = "2.6.4",
+            versionCode = 218,
+            releaseTime = "2026-12-28 20:45",
+            headline = "第十九轮全链路逻辑优化：专注中断与押注结算对齐、后台休息恢复、小组件跳过态与跨月护盾/ICS/日历同步完善",
+            items = listOf(
+                ChangelogItem("修复", "专注页改为从实时状态流派生去抖的 canRecordStop 标志，修复无押注倒计时 1 秒误显「结束并记录」以及正计时始终只显示「结束」的文案失真问题"),
+                ChangelogItem("修复", "专注中途切换任务（archiveCurrentSessionBeforeSwitch）与提前结束（finishEarly）统一完成/中断判定规则，防止中断番茄钟或带押注倒计时被误记为已完成；同步在任务切换弹窗与冷静放弃弹窗（FocusCalmAbortDialog）补齐押注扣没风险提示及倒计时标题区分"),
+                ChangelogItem("修复", "短休息/长休息在后台进程被回收期间自然到期后，冷启动恢复为休息结束待确认状态并完整保留番茄计数、绑定任务与冲刺队列上下文"),
+                ChangelogItem("修复", "从本地备份恢复已删已完成记录时兼容负数子任务 MIT ID 的完成态判定并纳入重复子任务完成记录，防止误判今日三件大事已清零或遗漏前置依赖记录"),
+                ChangelogItem("修复", "重复父任务完成推进时将同步推进或完结的重复子任务一并纳入下游解锁检测，补齐「🔓 已解锁」提示"),
+                ChangelogItem("优化", "桌面「今日习惯」小组件完整支持今日跳过（isTodaySkipped）状态，将其归入已处理分组、从「仅看未打卡」筛选中排除并展示跳过标识与文案"),
+                ChangelogItem("修复", "「昨日漏卡」提示在今日非打卡休息日或今日已跳过后自动隐藏，不再干扰休息日与主动跳过场景"),
+                ChangelogItem("修复", "自律连胜保护盾在每月 1 号挽回上月末尾（昨日）连胜时改按昨日所属月份剩余额度校验，消除跨月免费白嫖与绕过月度上限的口径漏洞"),
+                ChangelogItem("优化", "ICS 日历导入支持 RFC 5545 标准 DURATION 属性推算全天与定时日程结束时间，ICS 导出对 LUNAR: 农历规则前缀改为忽略首尾空白与大小写判断"),
+                ChangelogItem("优化", "日历日视图拖拽/缩放拆分重复日程及任务首页、任务编辑页、日视图三处快捷时间盒排程保存后补齐系统日历写回同步（writeBackIfEnabled）")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.6.3",
             versionCode = 217,
             releaseTime = "2026-12-28 18:15",

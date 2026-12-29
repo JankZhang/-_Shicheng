@@ -474,7 +474,9 @@ fun TimeCapsuleLettersCard(
     }
 
     if (showWriteDialog) {
-        var title by remember { mutableStateOf("给 30 天后自己的信") }
+        val initialAutoTitle = "给 30 天后自己的信"
+        var title by remember { mutableStateOf(initialAutoTitle) }
+        var lastAutoTitle by remember { mutableStateOf(initialAutoTitle) }
         var body by remember { mutableStateOf("") }
         val unlockChoices = remember(today, countdowns) {
             buildList {
@@ -510,9 +512,11 @@ fun TimeCapsuleLettersCard(
                                 selected = selectedUnlockIso == iso,
                                 onClick = {
                                     selectedUnlockIso = iso
-                                    if (title.startsWith("给 ")) {
-                                        title = "给${label}的自己"
+                                    val nextAutoTitle = "给${label}的自己"
+                                    if (title.isBlank() || title == lastAutoTitle) {
+                                        title = nextAutoTitle
                                     }
+                                    lastAutoTitle = nextAutoTitle
                                 },
                                 label = { Text(label, style = MaterialTheme.typography.labelSmall) }
                             )

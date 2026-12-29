@@ -953,9 +953,18 @@ class FocusEngine(
      * session's elapsed focus time to the database so either an immediate new focus launch OR cancelling
      * a 10-second breath prelude leaves the engine consistent with zero duplicate DB records.
      */
-    fun archiveCurrentSessionBeforeSwitch(): Int {
+    data class FocusSwitchArchiveResult(
+        val elapsedSeconds: Int,
+        val recordedAsCompleted: Boolean,
+        val recordedAsInterrupted: Boolean,
+        val forfeitedStakeBeans: Int
+    )
+
+    fun archiveCurrentSessionBeforeSwitch(): FocusSwitchArchiveResult {
         val cur = _state.value
-        if (!hasActiveSessionInProgress()) return 0
+        if (!hasActiveSessionInProgress()) {
+            return FocusSwitchArchiveResult(0, recordedAsCompleted = false, recordedAsInterrupted = false, forfeitedStakeBeans = 0)
+        }
         val switchGen = sessionGeneration.incrementAndGet()
         phaseCompleting = false
         val activeMs = if (cur.isPaused) accumulatedActiveMs
@@ -1041,16 +1050,33 @@ class FocusEngine(
             } else {
                 scope.launch { syncIdleDurationIfUnchanged(switchGen) }
             }
-            return totalSecs
+            return FocusSwitchArchiveResult(
+                elapsedSeconds = totalSecs,
+                recordedAsCompleted = true,
+                recordedAsInterrupted = false,
+                forfeitedStakeBeans = 0
+            )
         }
 
+        // Align switch-archive rules with finishEarly():
+        // - STOPWATCH >= 5s -> completed = true
+        // - Unstaked COUNTDOWN >= 60s -> completed = true
+        // - Interrupted FOCUSING or staked / <60s COUNTDOWN >= 30s -> completed = false (trace only, not inflated as completed)
+        val shouldRecordCompleted = when (cur.phase) {
+            FocusPhase.STOPWATCH -> activeSecs >= 5
+            FocusPhase.COUNTDOWN -> activeStake <= 0 && activeSecs >= 60
+            else -> false
+        }
+        val shouldRecordInterrupted = !shouldRecordCompleted &&
+            (cur.phase == FocusPhase.FOCUSING || cur.phase == FocusPhase.COUNTDOWN) &&
+            activeSecs >= 30
         val modeInt = when (cur.phase) {
             FocusPhase.STOPWATCH -> 1
             FocusPhase.COUNTDOWN -> 2
             else -> 0
         }
         scope.launch {
-            if (activeSecs >= 5) {
+            if (shouldRecordCompleted) {
                 repository.recordFocusSession(
                     FocusSessionEntity(
                         mode = modeInt,
@@ -1062,10 +1088,28 @@ class FocusEngine(
                         completed = true
                     )
                 )
+            } else if (shouldRecordInterrupted) {
+                repository.recordFocusSession(
+                    FocusSessionEntity(
+                        mode = modeInt,
+                        taskId = cur.boundTaskId,
+                        taskTitleSnapshot = cur.boundTaskTitle,
+                        startedAt = startedWall,
+                        finishedAt = now,
+                        effectiveSeconds = activeSecs,
+                        completed = false
+                    )
+                )
             }
             syncIdleDurationIfUnchanged(switchGen)
         }
-        return activeSecs
+        val forfeitedStake = if (activeStake > 0 && (cur.phase == FocusPhase.FOCUSING || cur.phase == FocusPhase.COUNTDOWN)) activeStake else 0
+        return FocusSwitchArchiveResult(
+            elapsedSeconds = activeSecs,
+            recordedAsCompleted = shouldRecordCompleted,
+            recordedAsInterrupted = shouldRecordInterrupted,
+            forfeitedStakeBeans = forfeitedStake
+        )
     }
 
     private suspend fun syncIdleDurationIfUnchanged(expectedGen: Long) {
@@ -2047,6 +2091,42 @@ class FocusEngine(
                         enterPendingCompletion(
                             cur = restoredCur.copy(lastStakeOutcomeMessage = stakeMsg),
                             completion = completion
+                        )
+                    }
+                    onWidgetTick()
+                }
+            } else if (phase == FocusPhase.SHORT_BREAK || phase == FocusPhase.LONG_BREAK) {
+                val finishedWall = (savedStartedWall + savedTargetMs).coerceAtMost(nowWall)
+                val restoredCur = FocusUiState(
+                    phase = phase,
+                    isPaused = false,
+                    displaySeconds = 0,
+                    totalPhaseSeconds = savedTotalSecs,
+                    sessionPomodoros = savedPomodoros,
+                    boundTaskId = savedTaskId,
+                    boundTaskTitle = savedTaskTitle,
+                    isMicroStart = false,
+                    sessionMicroGoal = savedMicroGoal,
+                    sprintQueue = savedSprintQueue,
+                    sprintIndex = savedSprintIndex,
+                    flowBaseSeconds = 0,
+                    activeStakeBeans = 0,
+                    soundTrack = loadSavedSoundTrack(),
+                    soundVolume = loadSavedSoundVolume(),
+                    continueSoundOutsideFullscreen = loadSavedContinueOutside()
+                )
+                val restoreGen = sessionGeneration.get()
+                scope.launch {
+                    val p = prefs.getSnapshot()
+                    if (sessionGeneration.get() == restoreGen) {
+                        enterPendingCompletion(
+                            cur = restoredCur.copy(breakKeepBlocking = p.breakKeepBlockingEnabled),
+                            completion = FocusPhaseCompletion(
+                                completedPhase = phase,
+                                suggestedNextPhase = FocusPhase.FOCUSING,
+                                suggestedNextDurationSeconds = p.focusPomodoroMinutes * 60,
+                                completedAtMillis = finishedWall
+                            )
                         )
                     }
                     onWidgetTick()

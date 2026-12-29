@@ -267,7 +267,12 @@ object CalendarSearchEngine {
 
         if (scope == CalendarSearchScope.ALL || scope == CalendarSearchScope.TASKS) {
             tasks.asSequence()
-                .filter { it.status != TaskStatus.TRASHED && it.status != TaskStatus.ARCHIVED && !it.isNote }
+                .filter {
+                    it.status != TaskStatus.TRASHED &&
+                        it.status != TaskStatus.PURGED_HIDDEN &&
+                        it.status != TaskStatus.ARCHIVED &&
+                        !it.isNote
+                }
                 .forEach { task ->
                     if (nonDateTextTokens.isNotEmpty()) {
                         var allNonDateMatched = true

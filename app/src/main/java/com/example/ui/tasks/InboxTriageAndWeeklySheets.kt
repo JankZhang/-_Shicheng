@@ -777,20 +777,35 @@ fun WeeklyPlanningSheet(
                         }
                     }
 
+                    val commitPendingBig3: () -> List<WeeklyBig3Item> = {
+                        val pending = newGoalText.trim()
+                        if (pending.isNotEmpty() && big3.size < 3) {
+                            val merged = big3 + WeeklyBig3Item(
+                                id = "wb_${System.currentTimeMillis()}",
+                                title = pending
+                            )
+                            big3 = merged
+                            newGoalText = ""
+                            merged
+                        } else {
+                            big3
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         OutlinedButton(
                             onClick = {
-                                onSaveBig3(big3)
+                                onSaveBig3(commitPendingBig3())
                                 onDismiss()
                             },
                             modifier = Modifier.weight(1f)
                         ) { Text("保存完成") }
                         Button(
                             onClick = {
-                                onSaveBig3(big3)
+                                onSaveBig3(commitPendingBig3())
                                 step = 2
                             },
                             modifier = Modifier
