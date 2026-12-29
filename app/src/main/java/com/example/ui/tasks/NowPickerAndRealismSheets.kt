@@ -53,6 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.DateYmd
+import com.example.data.local.TaskStatus
 import com.example.core.DayPlanRealismInfo
 import com.example.core.MomentumProEngine
 import com.example.core.NowEnergyOption
@@ -214,6 +215,7 @@ fun NowPickerSheet(
     onOpenTask: (Long) -> Unit,
     onStartTwoMinKill: ((TaskEntity) -> Unit)? = null,
     onOpenProcrastinationDetox: ((TaskEntity) -> Unit)? = null,
+    lockedNodeIds: Set<Long> = emptySet(),
     onDismiss: () -> Unit
 ) {
     var availableMins by remember { mutableIntStateOf(25) }
@@ -228,9 +230,14 @@ fun NowPickerSheet(
     }
     var skippedIds by remember { mutableStateOf(emptySet<Long>()) }
 
+    val lockedTodoCount = remember(tasks, lockedNodeIds) {
+        if (lockedNodeIds.isEmpty()) 0
+        else tasks.count { !it.isNote && it.status == TaskStatus.TODO && it.id in lockedNodeIds }
+    }
+
     val recommendation = remember(
         tasks, subtasksByTask, mitIdsToday, estimatedPomos, postponeCounts,
-        availableMins, energy, pomodoroMinutes, skippedIds, today
+        availableMins, energy, pomodoroMinutes, skippedIds, today, lockedNodeIds
     ) {
         MomentumProEngine.pickBestTaskForNow(
             tasks = tasks,
@@ -242,7 +249,8 @@ fun NowPickerSheet(
             energy = energy,
             pomodoroMinutes = pomodoroMinutes,
             excludedIds = skippedIds,
-            today = today
+            today = today,
+            lockedNodeIds = lockedNodeIds
         )
     }
 
@@ -568,10 +576,21 @@ fun NowPickerSheet(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = if (skippedIds.isNotEmpty()) "候选待办已全部看过一遍啦" else "太棒了，当前没有未完成待办！",
+                            text = when {
+                                skippedIds.isNotEmpty() -> "候选待办已全部看过一遍啦"
+                                lockedTodoCount > 0 -> "当前 $lockedTodoCount 项待办均被前置任务锁定"
+                                else -> "太棒了，当前没有未完成待办！"
+                            },
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold
                         )
+                        if (skippedIds.isEmpty() && lockedTodoCount > 0) {
+                            Text(
+                                text = "请先完成对应前置任务或解除依赖锁后，再回来获取推荐。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         if (skippedIds.isNotEmpty()) {
                             TextButton(onClick = { skippedIds = emptySet() }) {
                                 Text("重新从第一条看起")

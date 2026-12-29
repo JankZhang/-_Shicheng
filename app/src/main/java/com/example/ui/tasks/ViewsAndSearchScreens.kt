@@ -999,6 +999,25 @@ fun SearchScreen(
     var onlyIncompleteTasks by rememberSaveable { mutableStateOf(false) }
     var onlySubtaskHits by rememberSaveable { mutableStateOf(false) }
     var results by remember { mutableStateOf(SearchResultBundle()) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var resumeRefreshNonce by remember { mutableIntStateOf(0) }
+    var hasPausedOnce by remember { mutableStateOf(false) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> hasPausedOnce = true
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
+                    if (hasPausedOnce) {
+                        resumeRefreshNonce++
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(Unit) {
         delay(80L)
@@ -1014,6 +1033,11 @@ fun SearchScreen(
         }
         delay(220L)
         results = vm.performSearch(trimmedQuery, recordHistory = false)
+    }
+    LaunchedEffect(resumeRefreshNonce) {
+        if (resumeRefreshNonce > 0 && trimmedQuery.isNotEmpty()) {
+            results = vm.performSearch(trimmedQuery, recordHistory = false)
+        }
     }
 
     val filteredTasks = remember(results, onlyIncompleteTasks, onlySubtaskHits) {
@@ -1386,11 +1410,17 @@ fun SearchScreen(
                                                                     verticalAlignment = Alignment.CenterVertically,
                                                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                                                 ) {
+                                                                    val isArchivedParent = t.status == TaskStatus.ARCHIVED
                                                                     Box(
                                                                         modifier = Modifier
-                                                                            .size(24.dp)
+                                                                            .minimumInteractiveComponentSize()
+                                                                            .size(28.dp)
                                                                             .clip(CircleShape)
                                                                             .clickable {
+                                                                                if (isArchivedParent) {
+                                                                                    vm.showMessage("该任务已归档，请先恢复后再操作子任务")
+                                                                                    return@clickable
+                                                                                }
                                                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                                                 val targetDone = !sub.isDone
                                                                                 if (targetDone && !vm.checkTaskUnlockedOrPrompt(com.example.core.FocusGoalFilter.encodeSubtaskFocusId(sub.id), "完成此子任务")) {
@@ -1399,12 +1429,9 @@ fun SearchScreen(
                                                                                 val toggled = sub.copy(isDone = targetDone)
                                                                                 scope.launch {
                                                                                     val msg = vm.repo.updateSubtask(toggled)
-                                                                                    val latest = vm.repo.getSubtaskById(sub.id) ?: toggled
-                                                                                    val updatedMap = results.matchedSubtasksByTaskId.toMutableMap()
-                                                                                    updatedMap[t.id] = updatedMap[t.id].orEmpty().map {
-                                                                                        if (it.id == sub.id) latest else it
+                                                                                    if (trimmedQuery.isNotEmpty()) {
+                                                                                        results = vm.performSearch(trimmedQuery, recordHistory = false)
                                                                                     }
-                                                                                    results = results.copy(matchedSubtasksByTaskId = updatedMap)
                                                                                     if (msg != null) vm.showMessage(msg)
                                                                                 }
                                                                             }
@@ -1414,7 +1441,8 @@ fun SearchScreen(
                                                                         Icon(
                                                                             imageVector = if (sub.isDone) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
                                                                             contentDescription = if (sub.isDone) "标为未完成" else "标为已完成",
-                                                                            tint = if (sub.isDone) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                                                                            tint = (if (sub.isDone) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary)
+                                                                                .copy(alpha = if (isArchivedParent) 0.4f else 1f),
                                                                             modifier = Modifier.size(16.dp)
                                                                         )
                                                                     }

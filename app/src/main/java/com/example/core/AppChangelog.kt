@@ -21,6 +21,22 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.7.1",
+            versionCode = 225,
+            releaseTime = "2026-12-29 04:05",
+            headline = "第二十六轮全链路逻辑优化：搜索联动刷新与归档保护、决策指南前置过滤、专注记录无损编辑、扣屏专注防误触、时间块保留期闭环及 ICS/时光胶囊精准同步",
+            items = listOf(
+                ChangelogItem("修复", "全局搜索页拦截已归档父任务的子任务快捷勾选并补齐触控热区；从搜索结果跳转编辑任务、子任务、日程、习惯、倒计时或课程后返回，以及勾选子任务触发父任务状态变化时，自动刷新搜索列表"),
+                ChangelogItem("优化", "「现在做什么？」决策引擎（pickBestTaskForNow）接入前置依赖过滤，同时排除被前置任务锁定的任务与子任务；当剩余待办均处于前置锁定状态时给出明确解锁提示"),
+                ChangelogItem("修复", "批量清除任务截止时间（「移入待定」）时同步清空遗留的重复例外日期（exceptionDatesCsv）；周计划弹窗中将逾期任务推迟到后续日期时同步计入「拖延雷达」推迟次数"),
+                ChangelogItem("优化", "专注历史记录编辑弹窗仅在用户确实修改时长时才重算 effectiveSeconds 与开始时间，避免仅改绑任务时截断真实秒数或丢失暂停间隙；编辑弹窗与手动补录弹窗均新增近期已完成任务及子任务关联选项"),
+                ChangelogItem("修复", "「扣屏专注（Flip-to-Focus）」在打开专注弹窗/底部表单或存在待确认专注前奏引导时暂停自动触发，防止配置时误开计时；扣屏启动前自动校验已绑定任务/子任务是否失效，失效时自动解绑并提示"),
+                ChangelogItem("修复", "任务归档、移入回收站及永久删除路径全面补齐关联时间块日程的闹钟/通知失效清理；开启回收站清除后隐藏保留期（trashPurgeDelayDays > 0）或软删除时保留关联时间块状态，从回收站或保留期找回任务时同步恢复时间块，且清空日程回收站不误删任务时间块"),
+                ChangelogItem("修复", "ICS 日历导入支持解析 RFC 5545 STATUS:CANCELLED：带 RECURRENCE-ID 的单次取消仅记入主日程例外日期而不生成幽灵日程，独立已取消日程自动跳过并在导入结果弹窗中展示数量"),
+                ChangelogItem("优化", "新增时光胶囊专属深链路由（ROUTE_TIME_CAPSULES），点击「时光胶囊已可拆封」通知后自动切至统计页「复盘画卷 · 月度视图」并展开时光胶囊卡片")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.7.0",
             versionCode = 224,
             releaseTime = "2026-12-29 03:30",

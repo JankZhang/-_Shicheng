@@ -819,6 +819,7 @@ class ShichengRepository(
     suspend fun archiveTask(taskId: Long) {
         val task = taskDao.getTaskById(taskId) ?: return
         val subIds = taskDao.getSubtasksOnce(taskId).map { it.id }
+        var deletedTimeboxIds: List<Long> = emptyList()
         db.withTransaction {
             taskDao.updateTask(task.copy(status = TaskStatus.ARCHIVED, updatedAt = System.currentTimeMillis()))
             val linkedIds = calDao.getTimeboxEventsOnce()
@@ -826,10 +827,12 @@ class ShichengRepository(
                 .map { it.id }
             if (linkedIds.isNotEmpty()) {
                 linkedIds.chunked(500).forEach { calDao.deleteEventsByIds(it) }
+                deletedTimeboxIds = linkedIds
             }
         }
         onSourceInvalidated("task", taskId)
         subIds.forEach { onSourceInvalidated("subtask", it) }
+        deletedTimeboxIds.forEach { onSourceInvalidated("event", it) }
         onDataMutated()
     }
 
@@ -919,12 +922,12 @@ class ShichengRepository(
                     updatedAt = now
                 )
             )
-            // Clean up any linked Day View timebox blocks so orphaned blocks don't linger,
-            // while capturing them in the UndoSnapshot so Undo restores them intact
+            // Soft-trash any linked Day View timebox blocks so they disappear from Calendar
+            // while remaining restorable via Undo, Recycle Bin restore, or hidden retention recovery.
             linkedTimeboxes = calDao.getTimeboxEventsOnce()
-                .filter { TimeboxEventUtil.extractLinkedTaskId(it) == taskId }
-            if (linkedTimeboxes.isNotEmpty()) {
-                linkedTimeboxes.map { it.id }.chunked(500).forEach { calDao.deleteEventsByIds(it) }
+                .filter { !it.isTrashed && TimeboxEventUtil.extractLinkedTaskId(it) == taskId }
+            linkedTimeboxes.forEach { ev ->
+                calDao.updateEvent(ev.copy(isTrashed = true, trashedAt = now, updatedAt = now))
             }
         }
         if (!task.isNote) {
@@ -942,24 +945,41 @@ class ShichengRepository(
         }
         onSourceInvalidated("task", taskId)
         subIds.forEach { onSourceInvalidated("subtask", it) }
+        linkedTimeboxes.forEach { onSourceInvalidated("event", it.id) }
         onDataMutated()
         return UndoSnapshot.TrashedTask(previousTask = task, linkedTimeboxEvents = linkedTimeboxes)
     }
 
     /**
-     * Restore a task from the Recycle Bin back to its prior completion state (DONE if completedAt != null, else TODO).
+     * Restore a task from the Recycle Bin or hidden retention pool back to its prior completion state
+     * (DONE if completedAt != null, else TODO), restoring any soft-trashed/hidden linked timebox blocks too.
      */
     suspend fun restoreTaskFromTrash(taskId: Long): Boolean {
         val task = taskDao.getTaskById(taskId) ?: return false
         if (task.status != TaskStatus.TRASHED && task.status != TaskStatus.PURGED_HIDDEN) return false
         val targetStatus = if (task.completedAt != null) TaskStatus.DONE else TaskStatus.TODO
-        taskDao.updateTask(
-            task.copy(
-                status = targetStatus,
-                purgedAt = null,
-                updatedAt = System.currentTimeMillis()
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            taskDao.updateTask(
+                task.copy(
+                    status = targetStatus,
+                    purgedAt = null,
+                    updatedAt = now
+                )
             )
-        )
+            calDao.getAllTimeboxEventsIncludingHiddenOnce()
+                .filter { (it.isTrashed || it.purgedAt != null) && TimeboxEventUtil.extractLinkedTaskId(it) == taskId }
+                .forEach { ev ->
+                    calDao.updateEvent(
+                        ev.copy(
+                            isTrashed = false,
+                            trashedAt = null,
+                            purgedAt = null,
+                            updatedAt = now
+                        )
+                    )
+                }
+        }
         onDataMutated()
         return true
     }
@@ -1012,6 +1032,7 @@ class ShichengRepository(
         // Fixes B-01: immediately revoke alarm, snooze, and active notification
         onSourceInvalidated("task", taskId)
         subs.forEach { onSourceInvalidated("subtask", it.id) }
+        linkedTimeboxes.forEach { onSourceInvalidated("event", it.id) }
         prefs.removeNodesFromPrerequisites(removedNodeIds)
         onDataMutated()
         return UndoSnapshot.DeletedTask(task, subs, rems, atts, linkedTimeboxes, affectedEdges)
@@ -1052,6 +1073,7 @@ class ShichengRepository(
                 recordMitCompletionsIfApplicable(mitSyncItems, DateTimeUtil.today().toIsoString())
             }
         }
+        val affectedTimeboxIds = mutableListOf<Long>()
         if (delayDays > 0) {
             db.withTransaction {
                 taskDao.updateTask(
@@ -1063,12 +1085,19 @@ class ShichengRepository(
                         updatedAt = now
                     )
                 )
-                val linkedIds = calDao.getTimeboxEventsOnce()
+                calDao.getAllTimeboxEventsIncludingHiddenOnce()
                     .filter { TimeboxEventUtil.extractLinkedTaskId(it) == taskId }
-                    .map { it.id }
-                if (linkedIds.isNotEmpty()) {
-                    linkedIds.chunked(500).forEach { calDao.deleteEventsByIds(it) }
-                }
+                    .forEach { ev ->
+                        calDao.updateEvent(
+                            ev.copy(
+                                isTrashed = true,
+                                trashedAt = ev.trashedAt ?: now,
+                                purgedAt = now,
+                                updatedAt = now
+                            )
+                        )
+                        affectedTimeboxIds.add(ev.id)
+                    }
             }
         } else {
             val atts = taskDao.getAttachmentsForTaskOnce(taskId)
@@ -1077,11 +1106,12 @@ class ShichengRepository(
                 taskDao.deleteRemindersByTaskId(taskId)
                 taskDao.deleteAttachmentsByTaskId(taskId)
                 taskDao.deleteTaskById(taskId)
-                val linkedIds = calDao.getTimeboxEventsOnce()
+                val linkedIds = calDao.getAllTimeboxEventsIncludingHiddenOnce()
                     .filter { TimeboxEventUtil.extractLinkedTaskId(it) == taskId }
                     .map { it.id }
                 if (linkedIds.isNotEmpty()) {
                     linkedIds.chunked(500).forEach { calDao.deleteEventsByIds(it) }
+                    affectedTimeboxIds.addAll(linkedIds)
                 }
             }
             atts.forEach { runCatching { File(it.filePath).delete() } }
@@ -1092,6 +1122,7 @@ class ShichengRepository(
         }
         onSourceInvalidated("task", taskId)
         subIds.forEach { onSourceInvalidated("subtask", it) }
+        affectedTimeboxIds.forEach { onSourceInvalidated("event", it) }
         onDataMutated()
     }
 
@@ -1271,6 +1302,7 @@ class ShichengRepository(
                                 hasRecurrence -> t.recurrenceAnchorDate?.takeIf { it.isNotBlank() } ?: fallbackAnchor
                                 else -> t.recurrenceAnchorDate
                             },
+                            exceptionDatesCsv = if (targetDueAt == null) "" else t.exceptionDatesCsv,
                             updatedAt = now
                         )
                     )
@@ -1490,6 +1522,7 @@ class ShichengRepository(
         val doneTasksToSync = mutableListOf<Pair<Long, String>>()
         val trashedTaskIds = mutableSetOf<Long>()
         val subtaskIdsToInvalidate = mutableListOf<Long>()
+        val timeboxIdsToInvalidate = mutableListOf<Long>()
         db.withTransaction {
             val idChunks = ids.chunked(500)
             val taskMap = idChunks.flatMap { taskDao.getTasksByIds(it) }.associateBy { it.id }
@@ -1522,13 +1555,13 @@ class ShichengRepository(
                 }
             }
             if (trashedTaskIds.isNotEmpty()) {
-                // Clean up any linked Day View timebox blocks for batch-trashed tasks
-                val linkedIds = calDao.getTimeboxEventsOnce()
-                    .filter { TimeboxEventUtil.extractLinkedTaskId(it) in trashedTaskIds }
-                    .map { it.id }
-                if (linkedIds.isNotEmpty()) {
-                    linkedIds.chunked(500).forEach { calDao.deleteEventsByIds(it) }
-                }
+                // Soft-trash linked Day View timebox blocks so restoring from Trash restores them too
+                calDao.getTimeboxEventsOnce()
+                    .filter { !it.isTrashed && TimeboxEventUtil.extractLinkedTaskId(it) in trashedTaskIds }
+                    .forEach { ev ->
+                        calDao.updateEvent(ev.copy(isTrashed = true, trashedAt = now, updatedAt = now))
+                        timeboxIdsToInvalidate.add(ev.id)
+                    }
             }
         }
         if (doneTasksToSync.isNotEmpty()) {
@@ -1536,12 +1569,14 @@ class ShichengRepository(
         }
         ids.forEach { onSourceInvalidated("task", it) }
         subtaskIdsToInvalidate.forEach { onSourceInvalidated("subtask", it) }
+        timeboxIdsToInvalidate.forEach { onSourceInvalidated("event", it) }
         onDataMutated()
     }
 
     suspend fun batchRestoreTasksFromTrash(ids: Set<Long>) {
         if (ids.isEmpty()) return
         val now = System.currentTimeMillis()
+        val restoredTaskIds = mutableSetOf<Long>()
         db.withTransaction {
             val taskMap = ids.chunked(500).flatMap { taskDao.getTasksByIds(it) }.associateBy { it.id }
             ids.forEach { id ->
@@ -1549,7 +1584,22 @@ class ShichengRepository(
                 if (t.status == TaskStatus.TRASHED || t.status == TaskStatus.PURGED_HIDDEN) {
                     val targetStatus = if (t.completedAt != null) TaskStatus.DONE else TaskStatus.TODO
                     taskDao.updateTask(t.copy(status = targetStatus, purgedAt = null, updatedAt = now))
+                    restoredTaskIds.add(id)
                 }
+            }
+            if (restoredTaskIds.isNotEmpty()) {
+                calDao.getAllTimeboxEventsIncludingHiddenOnce()
+                    .filter { (it.isTrashed || it.purgedAt != null) && TimeboxEventUtil.extractLinkedTaskId(it) in restoredTaskIds }
+                    .forEach { ev ->
+                        calDao.updateEvent(
+                            ev.copy(
+                                isTrashed = false,
+                                trashedAt = null,
+                                purgedAt = null,
+                                updatedAt = now
+                            )
+                        )
+                    }
             }
         }
         onDataMutated()
@@ -1568,6 +1618,8 @@ class ShichengRepository(
         val mitCandidates = mutableListOf<Pair<Long, String>>()
         var anyActiveDeleted = false
 
+        val timeboxIdsToInvalidate = mutableListOf<Long>()
+
         db.withTransaction {
             val idChunks = ids.chunked(500)
             val taskMap = idChunks.flatMap { taskDao.getTasksByIds(it) }.associateBy { it.id }
@@ -1577,8 +1629,8 @@ class ShichengRepository(
             } else {
                 emptyMap()
             }
-            val timeboxesByTaskId = calDao.getTimeboxEventsOnce()
-                .mapNotNull { ev -> TimeboxEventUtil.extractLinkedTaskId(ev)?.let { tid -> tid to ev.id } }
+            val timeboxesByTaskId = calDao.getAllTimeboxEventsIncludingHiddenOnce()
+                .mapNotNull { ev -> TimeboxEventUtil.extractLinkedTaskId(ev)?.let { tid -> tid to ev } }
                 .groupBy({ it.first }, { it.second })
             val timeboxIdsToDelete = mutableListOf<Long>()
 
@@ -1623,6 +1675,17 @@ class ShichengRepository(
                             updatedAt = now
                         )
                     )
+                    timeboxesByTaskId[taskId]?.forEach { ev ->
+                        calDao.updateEvent(
+                            ev.copy(
+                                isTrashed = true,
+                                trashedAt = ev.trashedAt ?: now,
+                                purgedAt = now,
+                                updatedAt = now
+                            )
+                        )
+                        timeboxIdsToInvalidate.add(ev.id)
+                    }
                 } else {
                     attachmentsByTaskId[taskId]?.forEach { filesToDelete.add(it.filePath) }
                     taskDao.deleteSubtasksByTaskId(taskId)
@@ -1631,8 +1694,11 @@ class ShichengRepository(
                     taskDao.deleteTaskById(taskId)
                     nodeIdsToPrune.add(taskId)
                     subIds.forEach { nodeIdsToPrune.add(FocusGoalFilter.encodeSubtaskFocusId(it)) }
+                    timeboxesByTaskId[taskId]?.forEach { ev ->
+                        timeboxIdsToDelete.add(ev.id)
+                        timeboxIdsToInvalidate.add(ev.id)
+                    }
                 }
-                timeboxesByTaskId[taskId]?.let { timeboxIdsToDelete.addAll(it) }
                 taskIdsProcessed.add(taskId)
                 subtaskIdsToInvalidate.addAll(subIds)
             }
@@ -1652,6 +1718,7 @@ class ShichengRepository(
         }
         taskIdsProcessed.forEach { onSourceInvalidated("task", it) }
         subtaskIdsToInvalidate.forEach { onSourceInvalidated("subtask", it) }
+        timeboxIdsToInvalidate.forEach { onSourceInvalidated("event", it) }
         if (anyActiveDeleted) onDataMutated() else onDataMutatedNoAlarms()
         return taskIdsProcessed.size
     }
@@ -2567,7 +2634,7 @@ class ShichengRepository(
     }
 
     suspend fun emptyEventTrash(): Int {
-        val trashed = calDao.getTrashedEventsOnce()
+        val trashed = calDao.getTrashedEventsOnce().filterNot { TimeboxEventUtil.isTaskTimeboxEvent(it) }
         if (trashed.isEmpty()) return 0
         val delayDays = prefs.getSnapshot().trashPurgeDelayDays
         val now = System.currentTimeMillis()
@@ -2578,7 +2645,9 @@ class ShichengRepository(
                 }
             }
         } else {
-            calDao.deleteAllTrashedEvents()
+            db.withTransaction {
+                trashed.map { it.id }.chunked(500).forEach { calDao.deleteEventsByIds(it) }
+            }
         }
         trashed.forEach { onSourceInvalidated("event", it.id) }
         onDataMutatedNoAlarms()
@@ -3517,8 +3586,10 @@ class ShichengRepository(
         val hiddenTasks = taskDao.getHiddenPurgedTasksOnce().filter { (it.purgedAt ?: 0L) <= cutoff }
         val removedPrereqNodeIds = mutableListOf<Long>()
         val attachmentPathsToDelete = mutableListOf<String>()
+        val deletedLinkedTimeboxIds = mutableSetOf<Long>()
         if (hiddenTasks.isNotEmpty()) {
             db.withTransaction {
+                val purgedTaskIds = hiddenTasks.mapTo(HashSet(hiddenTasks.size)) { it.id }
                 val idChunks = hiddenTasks.map { it.id }.chunked(500)
                 val subtasksByTaskId = idChunks.flatMap { taskDao.getSubtasksByTaskIds(it) }.groupBy { it.taskId }
                 val attachmentsByTaskId = idChunks.flatMap { taskDao.getAttachmentsByTaskIds(it) }.groupBy { it.taskId }
@@ -3544,6 +3615,13 @@ class ShichengRepository(
                     taskDao.deleteTaskById(t.id)
                     removed++
                 }
+                val linkedTimeboxIds = calDao.getAllTimeboxEventsIncludingHiddenOnce()
+                    .filter { TimeboxEventUtil.extractLinkedTaskId(it) in purgedTaskIds }
+                    .map { it.id }
+                if (linkedTimeboxIds.isNotEmpty()) {
+                    linkedTimeboxIds.chunked(500).forEach { calDao.deleteEventsByIds(it) }
+                    deletedLinkedTimeboxIds.addAll(linkedTimeboxIds)
+                }
             }
             attachmentPathsToDelete.forEach { path -> runCatching { File(path).delete() } }
         }
@@ -3553,7 +3631,8 @@ class ShichengRepository(
             prefs.pruneDeletedTaskPreferences(purgedTaskIds, purgedSubNodeIds)
         }
 
-        val hiddenEvents = calDao.getHiddenPurgedEventsOnce().filter { (it.purgedAt ?: 0L) <= cutoff }
+        val hiddenEvents = calDao.getHiddenPurgedEventsOnce()
+            .filter { (it.purgedAt ?: 0L) <= cutoff && it.id !in deletedLinkedTimeboxIds }
         val hiddenHabits = habitDao.getHiddenPurgedHabitsOnce().filter { (it.purgedAt ?: 0L) <= cutoff }
         val hiddenCountdowns = utilDao.getHiddenPurgedCountdownsOnce().filter { (it.purgedAt ?: 0L) <= cutoff }
         val hiddenCourses = utilDao.getHiddenPurgedCoursesOnce().filter { (it.purgedAt ?: 0L) <= cutoff }
@@ -3562,7 +3641,7 @@ class ShichengRepository(
             db.withTransaction {
                 if (hiddenEvents.isNotEmpty()) {
                     hiddenEvents.map { it.id }.chunked(500).forEach { calDao.deleteEventsByIds(it) }
-                    removed += hiddenEvents.size
+                    removed += hiddenEvents.count { !TimeboxEventUtil.isTaskTimeboxEvent(it) }
                 }
                 if (hiddenHabits.isNotEmpty()) {
                     hiddenHabits.forEach { h ->

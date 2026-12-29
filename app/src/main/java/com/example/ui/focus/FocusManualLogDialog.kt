@@ -41,6 +41,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.DateTimeUtil
+import com.example.core.FocusGoalFilter
+import com.example.data.local.SubtaskEntity
 import com.example.data.local.TaskEntity
 import com.example.data.local.TaskStatus
 import com.example.ui.components.WheelDateTimePickerDialog
@@ -51,11 +53,33 @@ import com.example.ui.theme.shichengTonalFilterChipColors
 @Composable
 fun FocusManualLogDialog(
     tasks: List<TaskEntity>,
+    subtasks: List<SubtaskEntity> = emptyList(),
     onDismiss: () -> Unit,
     onConfirm: (durationMinutes: Int, taskId: Long?, taskTitle: String?, finishedAtMillis: Long) -> Unit
 ) {
-    val activeTasks = remember(tasks) {
-        tasks.filter { !it.isNote && it.status == TaskStatus.TODO }.take(20)
+    val tasksById = remember(tasks) { tasks.associateBy { it.id } }
+    val selectableTasks = remember(tasks) {
+        val recentTodo = tasks.filter { !it.isNote && it.status == TaskStatus.TODO }
+            .sortedByDescending { it.updatedAt }
+            .take(18)
+        val recentDone = tasks.filter { !it.isNote && it.status == TaskStatus.DONE }
+            .sortedByDescending { it.completedAt ?: it.updatedAt }
+            .take(10)
+        recentTodo + recentDone
+    }
+    val selectableSubtasks = remember(subtasks, tasksById) {
+        subtasks.filter { sub ->
+            val parent = tasksById[sub.taskId] ?: return@filter false
+            !parent.isNote && (parent.status == TaskStatus.TODO || parent.status == TaskStatus.DONE)
+        }
+            .sortedWith(compareBy<SubtaskEntity> { it.isDone }.thenByDescending { it.updatedAt })
+            .take(14)
+    }
+    val titleByBindId = remember(selectableTasks, selectableSubtasks) {
+        buildMap<Long, String> {
+            selectableTasks.forEach { put(it.id, it.title) }
+            selectableSubtasks.forEach { put(FocusGoalFilter.encodeSubtaskFocusId(it.id), it.title) }
+        }
     }
     var minutesInput by remember { mutableStateOf("25") }
     var selectedTaskId by remember { mutableStateOf<Long?>(null) }
@@ -136,7 +160,7 @@ fun FocusManualLogDialog(
                 }
 
                 Text("关联任务或专注内容（可选）", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                if (activeTasks.isNotEmpty()) {
+                if (selectableTasks.isNotEmpty()) {
                     Row(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -148,14 +172,36 @@ fun FocusManualLogDialog(
                             border = null,
                             colors = shichengTonalFilterChipColors()
                         )
-                        activeTasks.forEach { t ->
+                        selectableTasks.forEach { t ->
+                            val chipLabel = if (t.status == TaskStatus.DONE) "✓ ${t.title}" else t.title
                             FilterChip(
                                 selected = selectedTaskId == t.id,
                                 onClick = {
                                     selectedTaskId = t.id
                                     customTitle = t.title
                                 },
-                                label = { Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                label = { Text(chipLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                border = null,
+                                colors = shichengTonalFilterChipColors()
+                            )
+                        }
+                    }
+                }
+                if (selectableSubtasks.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        selectableSubtasks.forEach { sub ->
+                            val encodedId = FocusGoalFilter.encodeSubtaskFocusId(sub.id)
+                            val chipLabel = if (sub.isDone) "✓ 子任务 · ${sub.title}" else "子任务 · ${sub.title}"
+                            FilterChip(
+                                selected = selectedTaskId == encodedId,
+                                onClick = {
+                                    selectedTaskId = encodedId
+                                    customTitle = sub.title
+                                },
+                                label = { Text(chipLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 border = null,
                                 colors = shichengTonalFilterChipColors()
                             )
@@ -167,8 +213,8 @@ fun FocusManualLogDialog(
                     onValueChange = {
                         customTitle = it
                         if (selectedTaskId != null) {
-                            val linked = activeTasks.firstOrNull { t -> t.id == selectedTaskId }
-                            if (linked?.title != it) selectedTaskId = null
+                            val linkedTitle = titleByBindId[selectedTaskId]
+                            if (linkedTitle != it) selectedTaskId = null
                         }
                     },
                     label = { Text("专注主题（如：阅读、复盘）") },
@@ -185,7 +231,7 @@ fun FocusManualLogDialog(
                     if (isSubmitting) return@Button
                     val mins = parsedMinutes ?: return@Button
                     isSubmitting = true
-                    val linkedTitle = selectedTaskId?.let { id -> activeTasks.firstOrNull { it.id == id }?.title }
+                    val linkedTitle = selectedTaskId?.let { titleByBindId[it] }
                     val finalTitle = customTitle.trim().takeIf { it.isNotEmpty() } ?: linkedTitle
                     val safeFinishedAt = finishedAtMillis.coerceAtMost(System.currentTimeMillis())
                     onConfirm(mins, selectedTaskId, finalTitle, safeFinishedAt)

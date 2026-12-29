@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -1846,6 +1847,7 @@ fun FocusSessionEditSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val initialMins = (session.effectiveSeconds / 60).coerceIn(1, 600)
     var minsText by remember(session.id) { mutableStateOf(initialMins.toString()) }
+    var durationEdited by remember(session.id) { mutableStateOf(false) }
     var selectedTaskId by remember(session.id) { mutableStateOf(session.taskId) }
     var selectedTaskTitle by remember(session.id) { mutableStateOf(session.taskTitleSnapshot) }
 
@@ -1868,15 +1870,29 @@ fun FocusSessionEditSheet(
         rawId != null && originalSubtaskId == null && rawId > 0L && originalTaskRecord == null &&
             !session.taskTitleSnapshot.isNullOrBlank()
     }
+    val tasksById = remember(tasks) { tasks.associateBy { it.id } }
     val selectableTasks = remember(tasks, session.taskId, originalTaskRecord) {
         val recentTodo = tasks.filter { !it.isNote && it.status == TaskStatus.TODO && it.id != session.taskId }
             .sortedByDescending { it.updatedAt }
-            .take(24)
-        if (originalTaskRecord != null) {
-            listOf(originalTaskRecord) + recentTodo
-        } else {
-            recentTodo
+            .take(20)
+        val recentDone = tasks.filter { !it.isNote && it.status == TaskStatus.DONE && it.id != session.taskId }
+            .sortedByDescending { it.completedAt ?: it.updatedAt }
+            .take(12)
+        buildList {
+            if (originalTaskRecord != null) add(originalTaskRecord)
+            addAll(recentTodo)
+            addAll(recentDone)
         }
+    }
+    val selectableSubtasks = remember(subtasksById, tasksById, originalSubtaskId) {
+        subtasksById.values
+            .filter { sub ->
+                if (sub.id == originalSubtaskId) return@filter false
+                val parent = tasksById[sub.taskId] ?: return@filter false
+                !parent.isNote && (parent.status == TaskStatus.TODO || parent.status == TaskStatus.DONE)
+            }
+            .sortedWith(compareBy<SubtaskEntity> { it.isDone }.thenByDescending { it.updatedAt })
+            .take(16)
     }
     var isSubmitting by remember(session.id) { mutableStateOf(false) }
     val parsedMins = minsText.toIntOrNull()?.takeIf { it in 1..600 }
@@ -1898,6 +1914,7 @@ fun FocusSessionEditSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 6.dp)
                 .testTag("focus_session_edit_sheet"),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -1937,6 +1954,7 @@ fun FocusSessionEditSheet(
                             .clickable(enabled = !isSubmitting) {
                                 val next = ((parsedMins ?: initialMins) - 5).coerceAtLeast(1)
                                 minsText = next.toString()
+                                durationEdited = true
                             }
                             .testTag("focus_session_edit_minus_btn")
                     ) {
@@ -1947,7 +1965,13 @@ fun FocusSessionEditSheet(
 
                     OutlinedTextField(
                         value = minsText,
-                        onValueChange = { raw -> minsText = raw.filter(Char::isDigit).take(3) },
+                        onValueChange = { raw ->
+                            val filtered = raw.filter(Char::isDigit).take(3)
+                            if (filtered != minsText) {
+                                minsText = filtered
+                                durationEdited = true
+                            }
+                        },
                         singleLine = true,
                         isError = isMinsOutOfRange,
                         supportingText = if (isMinsOutOfRange) {
@@ -1970,6 +1994,7 @@ fun FocusSessionEditSheet(
                             .clickable(enabled = !isSubmitting) {
                                 val next = ((parsedMins ?: initialMins) + 5).coerceAtMost(600)
                                 minsText = next.toString()
+                                durationEdited = true
                             }
                             .testTag("focus_session_edit_plus_btn")
                     ) {
@@ -2040,6 +2065,8 @@ fun FocusSessionEditSheet(
                         )
                     }
                     selectableTasks.forEach { task ->
+                        val titleLabel = task.title.ifBlank { "(无标题)" }
+                        val chipLabel = if (task.status == TaskStatus.DONE) "✓ $titleLabel" else titleLabel
                         FilterChip(
                             selected = selectedTaskId == task.id,
                             onClick = {
@@ -2048,7 +2075,7 @@ fun FocusSessionEditSheet(
                             },
                             label = {
                                 Text(
-                                    text = task.title.ifBlank { "(无标题)" },
+                                    text = chipLabel,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -2056,6 +2083,41 @@ fun FocusSessionEditSheet(
                             colors = shichengTonalFilterChipColors(),
                             border = null
                         )
+                    }
+                }
+                if (selectableSubtasks.isNotEmpty()) {
+                    Text(
+                        text = "或改绑子任务",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        selectableSubtasks.forEach { sub ->
+                            val encodedId = FocusGoalFilter.encodeSubtaskFocusId(sub.id)
+                            val subTitle = sub.title.ifBlank { "(无标题子任务)" }
+                            val chipLabel = if (sub.isDone) "✓ 子任务 · $subTitle" else "子任务 · $subTitle"
+                            FilterChip(
+                                selected = selectedTaskId == encodedId,
+                                onClick = {
+                                    selectedTaskId = encodedId
+                                    selectedTaskTitle = sub.title
+                                },
+                                label = {
+                                    Text(
+                                        text = chipLabel,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                colors = shichengTonalFilterChipColors(),
+                                border = null
+                            )
+                        }
                     }
                 }
             }
@@ -2099,8 +2161,13 @@ fun FocusSessionEditSheet(
                         if (isSubmitting) return@Button
                         val mins = parsedMins ?: return@Button
                         isSubmitting = true
-                        val newSecs = mins * 60
-                        val newStartedAt = (session.finishedAt - newSecs * 1000L).coerceAtLeast(0L)
+                        val durationChanged = durationEdited && mins != initialMins
+                        val newSecs = if (durationChanged) mins * 60 else session.effectiveSeconds
+                        val newStartedAt = if (durationChanged) {
+                            (session.finishedAt - newSecs * 1000L).coerceAtLeast(0L)
+                        } else {
+                            session.startedAt
+                        }
                         onSave(
                             session.copy(
                                 effectiveSeconds = newSecs,

@@ -333,6 +333,9 @@ interface CalendarDao {
     @Query("SELECT * FROM calendar_events WHERE purgedAt IS NULL AND notes LIKE '%时间盒任务%'")
     suspend fun getTimeboxEventsOnce(): List<CalendarEventEntity>
 
+    @Query("SELECT * FROM calendar_events WHERE notes LIKE '%时间盒任务%'")
+    suspend fun getAllTimeboxEventsIncludingHiddenOnce(): List<CalendarEventEntity>
+
     @Query("SELECT * FROM calendar_events WHERE purgedAt IS NOT NULL ORDER BY purgedAt DESC")
     fun observeHiddenPurgedEvents(): Flow<List<CalendarEventEntity>>
 

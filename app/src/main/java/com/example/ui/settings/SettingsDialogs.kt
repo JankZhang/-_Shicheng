@@ -300,6 +300,9 @@ fun IcsImportResultDialog(
             ) {
                 Text("成功导入：${summary.importedCount} 条", style = MaterialTheme.typography.bodyMedium)
                 Text("跳过重复：${summary.skippedDuplicateCount} 条", style = MaterialTheme.typography.bodyMedium)
+                if (summary.skippedCancelledCount > 0) {
+                    Text("跳过已取消：${summary.skippedCancelledCount} 条", style = MaterialTheme.typography.bodyMedium)
+                }
                 if (summary.failedReasons.isNotEmpty()) {
                     HorizontalDivider()
                     Text("失败明细（${summary.failedReasons.size} 条）：", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.error)

@@ -150,15 +150,21 @@ object MomentumProEngine {
         pomodoroMinutes: Int,
         excludedIds: Set<Long>,
         today: DateYmd = DateTimeUtil.today(),
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        lockedNodeIds: Set<Long> = emptySet()
     ): NowPickerRecommendation? {
         val todayEndMs = today.toEndOfDayMillis()
         val todayStartMs = today.toStartOfDayMillis()
-        val candidates = tasks.filter { !it.isNote && it.status == TaskStatus.TODO && it.id !in excludedIds }
+        val candidates = tasks.filter {
+            !it.isNote && it.status == TaskStatus.TODO && it.id !in excludedIds && it.id !in lockedNodeIds
+        }
         if (candidates.isEmpty()) return null
 
         val pomoMin = pomodoroMinutes.coerceIn(10, 60)
         val mitSet = mitIdsToday.toHashSet()
+
+        fun isSubtaskActionable(sub: SubtaskEntity): Boolean =
+            !sub.isDone && FocusGoalFilter.encodeSubtaskFocusId(sub.id) !in lockedNodeIds
 
         fun score(t: TaskEntity): Pair<Int, String> {
             var pts = 0
@@ -169,7 +175,7 @@ object MomentumProEngine {
             val isOverdue = TaskScheduleEngine.isTaskOverdue(t, today, nowMillis)
             val isDueToday = t.dueAt != null && t.dueAt in todayStartMs..todayEndMs
             val postpones = postponeCounts[t.id] ?: 0
-            val hasPendingSub = subtasksByTask[t.id]?.any { !it.isDone } == true
+            val hasPendingSub = subtasksByTask[t.id]?.any(::isSubtaskActionable) == true
 
             if (isMit) {
                 pts += 42
@@ -251,7 +257,7 @@ object MomentumProEngine {
             }
         }
         val winner = best ?: return null
-        val firstSub = subtasksByTask[winner.id].orEmpty().firstOrNull { !it.isDone }?.title
+        val firstSub = subtasksByTask[winner.id].orEmpty().firstOrNull(::isSubtaskActionable)?.title
         val suggestedMins = when {
             energy == NowEnergyOption.TIRED -> 5
             availableMinutes <= 15 -> availableMinutes.coerceIn(5, 15)

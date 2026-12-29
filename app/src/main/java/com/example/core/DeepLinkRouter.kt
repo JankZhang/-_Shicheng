@@ -32,6 +32,7 @@ object DeepLinkRouter {
     const val ROUTE_MORNING_START = "morning_start"
     const val ROUTE_EVENING_WINDDOWN = "evening_winddown"
     const val ROUTE_WEEKLY_REVIEW = "weekly_review"
+    const val ROUTE_TIME_CAPSULES = "time_capsules"
     const val ROUTE_FOCUS_FIVE_MIN = "focus_five_min"
 
     data class DeepLinkTarget(

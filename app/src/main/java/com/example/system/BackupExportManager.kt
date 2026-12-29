@@ -38,7 +38,8 @@ data class LocalBackupFileInfo(
 data class IcsImportSummary(
     val importedCount: Int,
     val skippedDuplicateCount: Int,
-    val failedReasons: List<String>
+    val failedReasons: List<String>,
+    val skippedCancelledCount: Int = 0
 )
 
 data class DeletedTaskRecoveryResult(
@@ -1645,22 +1646,31 @@ class BackupExportManager(
                 var recurrenceIdRaw = ""
                 var location = ""
                 var desc = ""
+                var statusRaw = ""
                 var rrule: String? = null
                 val exDates = linkedSetOf<String>()
 
                 var duplicates = 0
+                var cancelled = 0
                 val failures = mutableListOf<String>()
                 var blockIndex = 0
 
                 fun flushBlock() {
                     blockIndex++
+                    val recIdParsed = if (recurrenceIdRaw.isNotBlank()) parseIcsDateTime(recurrenceIdRaw) else null
+                    val overrideDateIso = recIdParsed?.let { DateTimeUtil.fromMillis(it.first).toIsoString() }
+                    if (statusRaw == "CANCELLED") {
+                        if (overrideDateIso != null && uid.isNotBlank()) {
+                            overrideDatesByMasterUid.getOrPut(uid) { linkedSetOf() }.add(overrideDateIso)
+                        }
+                        cancelled++
+                        return
+                    }
                     val startParsed = parseIcsDateTime(dtStartRaw)
                     if (startParsed == null) {
                         failures.add("第 $blockIndex 条（${summary.ifBlank { "无标题" }}）：缺少或无法解析开始时间")
                         return
                     }
-                    val recIdParsed = if (recurrenceIdRaw.isNotBlank()) parseIcsDateTime(recurrenceIdRaw) else null
-                    val overrideDateIso = recIdParsed?.let { DateTimeUtil.fromMillis(it.first).toIsoString() }
                     val baseUid = uid.ifBlank { "ics-${summary.hashCode()}-${startParsed.first}" }
                     val finalUid = if (overrideDateIso != null) "$baseUid#recid-$overrideDateIso" else baseUid
                     if (finalUid in knownUids) {
@@ -1717,7 +1727,7 @@ class BackupExportManager(
                         trimmedUpper == "BEGIN:VEVENT" -> {
                             inEvent = true
                             subComponentDepth = 0
-                            uid = ""; summary = ""; dtStartRaw = ""; dtEndRaw = ""; durationRaw = ""; recurrenceIdRaw = ""; location = ""; desc = ""; rrule = null
+                            uid = ""; summary = ""; dtStartRaw = ""; dtEndRaw = ""; durationRaw = ""; recurrenceIdRaw = ""; location = ""; desc = ""; statusRaw = ""; rrule = null
                             exDates.clear()
                         }
                         trimmedUpper == "END:VEVENT" && inEvent -> {
@@ -1747,6 +1757,7 @@ class BackupExportManager(
                                     "RECURRENCE-ID" -> recurrenceIdRaw = "$rawKey:$rawValue"
                                     "LOCATION" -> location = unescapeIcs(rawValue)
                                     "DESCRIPTION" -> desc = unescapeIcs(rawValue)
+                                    "STATUS" -> statusRaw = rawValue.trim().uppercase(Locale.US)
                                     "RRULE" -> rrule = rawValue.trim().takeIf { it.isNotEmpty() }
                                     "EXDATE" -> {
                                         rawValue.split(',').forEach { token ->
@@ -1801,7 +1812,7 @@ class BackupExportManager(
                     }
                     onRestored()
                 }
-                Result.success(IcsImportSummary(toInsert.size, duplicates, failures))
+                Result.success(IcsImportSummary(toInsert.size, duplicates, failures, skippedCancelledCount = cancelled))
             } catch (t: Throwable) {
                 Result.failure(t)
             }

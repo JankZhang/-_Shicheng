@@ -72,6 +72,7 @@ import com.example.core.DateTimeUtil
 import com.example.core.FocusGoalFilter
 import com.example.data.local.FocusDurationRules
 import com.example.data.local.TaskEntity
+import com.example.data.local.TaskStatus
 import com.example.system.FocusPhase
 import com.example.system.OriginOsHelper
 import com.example.ui.ShichengViewModel
@@ -236,10 +237,28 @@ fun FocusScreen(
         onDispose { vm.focusEngine.stopWhiteNoiseOnLeave() }
     }
 
+    val hasOpenFocusOverlay = pendingFocusPrelude != null ||
+        focusState.pendingCompletion != null ||
+        showAddNamedTimer ||
+        showBindTaskSheet ||
+        showGoalExclusionSheet ||
+        showManualLogDialog ||
+        showSoundPicker ||
+        showDistractionDialog ||
+        showCalmAbortDialog ||
+        showMicroGoalDialog ||
+        showSprintQueueSheet ||
+        showStakeSheet ||
+        showFlowtimeSheet ||
+        showGoalPickerSheet ||
+        showQuickPomoDurationDialog ||
+        showQuickCountdownDurationDialog
+
     LaunchedEffect(
         shouldListenFlip,
         isActiveTab,
         isFaceDown,
+        hasOpenFocusOverlay,
         focusState.phase,
         focusState.isPaused,
         focusState.pendingCompletion,
@@ -255,10 +274,29 @@ fun FocusScreen(
             FocusPhase.IDLE -> {
                 flipArmedSession = false
                 liftGraceSeconds = null
-                if (isActiveTab && isFaceDown) {
+                if (isActiveTab && isFaceDown && !hasOpenFocusOverlay) {
                     delay(500L)
-                    val boundId = focusState.boundTaskId
-                    if (boundId != null && !vm.checkTaskUnlockedOrPrompt(boundId, "开启专注")) {
+                    var effectiveBoundId = focusState.boundTaskId
+                    if (effectiveBoundId != null) {
+                        val subId = FocusGoalFilter.decodeSubtaskId(effectiveBoundId)
+                        val isBindingValid = if (subId != null) {
+                            val sub = allSubtasks.firstOrNull { it.id == subId }
+                            val parent = sub?.let { s -> allTasks.firstOrNull { it.id == s.taskId } }
+                            sub != null && !sub.isDone && parent != null && !parent.isNote && parent.status == TaskStatus.TODO
+                        } else {
+                            val t = allTasks.firstOrNull { it.id == effectiveBoundId }
+                            t != null && !t.isNote && t.status == TaskStatus.TODO
+                        }
+                        if (!isBindingValid) {
+                            vm.focusEngine.bindTask(null, null)
+                            effectiveBoundId = null
+                            vm.showMessage(
+                                if (subId != null) "原绑定子任务已失效，已自动切换为自由专注"
+                                else "原绑定任务已失效，已自动切换为自由专注"
+                            )
+                        }
+                    }
+                    if (effectiveBoundId != null && !vm.checkTaskUnlockedOrPrompt(effectiveBoundId, "开启专注")) {
                         return@LaunchedEffect
                     }
                     flipController.pulseFlipConfirm()
@@ -1633,6 +1671,7 @@ fun FocusScreen(
     if (showManualLogDialog) {
         FocusManualLogDialog(
             tasks = allTasks,
+            subtasks = allSubtasks,
             onDismiss = { showManualLogDialog = false },
             onConfirm = { mins, taskId, title, finishedAt ->
                 showManualLogDialog = false

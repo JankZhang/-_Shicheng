@@ -176,7 +176,9 @@ fun StatsScreen(
     vm: ShichengViewModel,
     onBack: () -> Unit,
     initialExpandWeeklyReview: Boolean = false,
-    onWeeklyReviewExpanded: () -> Unit = {}
+    onWeeklyReviewExpanded: () -> Unit = {},
+    initialExpandTimeCapsules: Boolean = false,
+    onTimeCapsulesExpanded: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -199,7 +201,11 @@ fun StatsScreen(
     var selectedYear by rememberSaveable { mutableIntStateOf(currentYear) }
     var granularityName by rememberSaveable {
         mutableStateOf(
-            if (initialExpandWeeklyReview) StatsPeriodGranularity.WEEK.name else prefs.statsGranularity
+            when {
+                initialExpandTimeCapsules -> StatsPeriodGranularity.MONTH.name
+                initialExpandWeeklyReview -> StatsPeriodGranularity.WEEK.name
+                else -> prefs.statsGranularity
+            }
         )
     }
     var periodOffset by rememberSaveable { mutableIntStateOf(0) }
@@ -220,7 +226,10 @@ fun StatsScreen(
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
     var subTabName by rememberSaveable {
-        mutableStateOf(if (initialExpandWeeklyReview) StatsSubTab.REVIEW.name else prefs.statsSubTab)
+        mutableStateOf(
+            if (initialExpandWeeklyReview || initialExpandTimeCapsules) StatsSubTab.REVIEW.name
+            else prefs.statsSubTab
+        )
     }
     val activeSubTab = remember(subTabName) {
         runCatching { StatsSubTab.valueOf(subTabName) }.getOrDefault(StatsSubTab.OVERVIEW)
@@ -249,6 +258,15 @@ fun StatsScreen(
             subTabName = StatsSubTab.REVIEW.name
             expandedSections[StatsSectionId.WEEKLY_REVIEW] = true
             onWeeklyReviewExpanded()
+        }
+    }
+    LaunchedEffect(initialExpandTimeCapsules) {
+        if (initialExpandTimeCapsules) {
+            granularityName = StatsPeriodGranularity.MONTH.name
+            periodOffset = 0
+            subTabName = StatsSubTab.REVIEW.name
+            expandedSections[StatsSectionId.MONTHLY_JOURNAL_AND_CAPSULES] = true
+            onTimeCapsulesExpanded()
         }
     }
     val allSectionsExpanded by remember(visibleSections, activeSubTab, granularity) {

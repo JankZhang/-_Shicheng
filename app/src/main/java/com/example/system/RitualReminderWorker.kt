@@ -384,7 +384,7 @@ class RitualReminderWorker(
                     notifId = RitualReminderScheduler.NOTIF_ID_CAPSULE,
                     title = capsuleTitle,
                     body = capsuleBody,
-                    route = DeepLinkRouter.ROUTE_STATS,
+                    route = DeepLinkRouter.ROUTE_TIME_CAPSULES,
                     hideContent = prefs.lockScreenHideContent
                 )
                 if (posted) {

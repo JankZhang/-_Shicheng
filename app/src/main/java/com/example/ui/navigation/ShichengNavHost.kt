@@ -244,6 +244,7 @@ fun ShichengRootScaffold(
         var nowPickerGuideNonce by remember { mutableIntStateOf(0) }
         var tasksTodayDeepLinkNonce by remember { mutableIntStateOf(0) }
         var autoExpandWeeklyReview by remember { mutableStateOf(false) }
+        var autoExpandTimeCapsules by remember { mutableStateOf(false) }
 
         fun launchUsageGuide(entry: com.example.core.UsageGuideEntry) {
             vm.exitFocusFullscreen()
@@ -396,10 +397,17 @@ fun ShichengRootScaffold(
                 DeepLinkRouter.ROUTE_COURSES -> navController.navigate("courses") { launchSingleTop = true }
                 DeepLinkRouter.ROUTE_STATS -> {
                     autoExpandWeeklyReview = false
+                    autoExpandTimeCapsules = false
                     navController.navigate("stats") { launchSingleTop = true }
                 }
                 DeepLinkRouter.ROUTE_WEEKLY_REVIEW -> {
+                    autoExpandTimeCapsules = false
                     autoExpandWeeklyReview = true
+                    navController.navigate("stats") { launchSingleTop = true }
+                }
+                DeepLinkRouter.ROUTE_TIME_CAPSULES -> {
+                    autoExpandWeeklyReview = false
+                    autoExpandTimeCapsules = true
                     navController.navigate("stats") { launchSingleTop = true }
                 }
                 DeepLinkRouter.ROUTE_SETTINGS -> selectTopTab(TopTabKey.SETTINGS)
@@ -1034,15 +1042,21 @@ fun ShichengRootScaffold(
 
                             composable("stats") {
                                 DisposableEffect(Unit) {
-                                    onDispose { autoExpandWeeklyReview = false }
+                                    onDispose {
+                                        autoExpandWeeklyReview = false
+                                        autoExpandTimeCapsules = false
+                                    }
                                 }
                                 SubScreenBackdrop {
                                     StatsScreen(
                                         vm = vm,
                                         initialExpandWeeklyReview = autoExpandWeeklyReview,
                                         onWeeklyReviewExpanded = { autoExpandWeeklyReview = false },
+                                        initialExpandTimeCapsules = autoExpandTimeCapsules,
+                                        onTimeCapsulesExpanded = { autoExpandTimeCapsules = false },
                                         onBack = {
                                             autoExpandWeeklyReview = false
+                                            autoExpandTimeCapsules = false
                                             navController.popBackStack()
                                         }
                                     )

@@ -4003,7 +4003,11 @@ fun TasksHomeScreen(
             unscheduledTasks = unscheduledOpenTasks,
             onPostponeTaskToDate = { task, targetDate ->
                 scope.launch {
-                    vm.repo.batchRescheduleTasksPreservingTime(setOf(task.id), targetDate, defaultAllDayHour = 18)
+                    val prevDueDate = task.dueAt?.let { DateTimeUtil.fromMillis(it) }
+                    val updated = vm.repo.batchRescheduleTasksPreservingTime(setOf(task.id), targetDate, defaultAllDayHour = 18)
+                    if (updated > 0 && prevDueDate != null && targetDate > prevDueDate) {
+                        vm.prefs.incrementTaskPostponeCounts(setOf(task.id))
+                    }
                     vm.showMessage("已将「${task.title}」排入 ${targetDate.month}/${targetDate.day}")
                 }
             },
@@ -4209,11 +4213,16 @@ fun TasksHomeScreen(
     }
 
     if (showNowPickerSheet) {
-        val nowPickerCandidates = remember(tasks, lockedTaskIds) {
-            if (lockedTaskIds.isEmpty()) tasks else tasks.filter { it.id !in lockedTaskIds }
+        val nowPickerLockedNodeIds = remember(lockedTaskIds, blockingPrereqTitlesBySubtask) {
+            buildSet {
+                addAll(lockedTaskIds)
+                blockingPrereqTitlesBySubtask.keys.forEach { subId ->
+                    add(FocusGoalFilter.encodeSubtaskFocusId(subId))
+                }
+            }
         }
         NowPickerSheet(
-            tasks = nowPickerCandidates,
+            tasks = tasks,
             subtasksByTask = subtasksByTask,
             mitIdsToday = mitHighlightTaskIdsToday,
             estimatedPomos = estimatedPomosMap,
@@ -4248,6 +4257,7 @@ fun TasksHomeScreen(
                 }
             },
             onOpenProcrastinationDetox = { task -> procrastinationDetoxTarget = task },
+            lockedNodeIds = nowPickerLockedNodeIds,
             onDismiss = { showNowPickerSheet = false }
         )
     }

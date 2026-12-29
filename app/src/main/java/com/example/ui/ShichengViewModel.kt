@@ -185,7 +185,7 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
             tasks.forEach {
                 add(HiddenPurgedEntry("task", if (it.isNote) "笔记" else "任务", it.id, it.title.ifBlank { "(无标题)" }, it.purgedAt ?: it.updatedAt))
             }
-            events.forEach {
+            events.filterNot { com.example.core.TimeboxEventUtil.isTaskTimeboxEvent(it) }.forEach {
                 add(HiddenPurgedEntry("event", "日程", it.id, it.title.ifBlank { "(无标题)" }, it.purgedAt ?: it.updatedAt))
             }
             habits.forEach {
