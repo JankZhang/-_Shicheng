@@ -362,6 +362,39 @@ fun HabitsScreen(
         vm.checkInHabitWithUndo(habit.id, today)
     }
 
+    val triggerHabitFallbackCheckIn: (HabitEntity, HabitComputedStats, String) -> Unit = { habit, st, fallbackText ->
+        val plan = HabitCheckInFeedbackPlanner.planCheckInFeedback(
+            habit = habit,
+            stats = st,
+            activeTodayCheckedCount = activeTodayStats.first,
+            activeTotalCount = activeTodayStats.second,
+            forceFull = true
+        )
+        scope.launch {
+            val snap = vm.repo.checkInHabitWithUndo(
+                habitId = habit.id,
+                date = today,
+                forceFull = true,
+                allowResetWhenDone = false,
+                customLabel = "⚡ 保底完成「${habit.name}」：$fallbackText"
+            )
+            if (snap != null) {
+                val evt = plan.achievementEvent
+                HabitHaptics.triggerHabitComplete(
+                    context = context,
+                    view = view,
+                    isMilestone = evt?.isMilestone == true,
+                    enabled = prefs.habitHapticsEnabled
+                )
+                if (evt != null) {
+                    burstTriggerByHabit[habit.id] = evt.eventId
+                    activeAchievement = evt
+                }
+                vm.showUndo(snap)
+            }
+        }
+    }
+
     val atmosphere = LocalShichengAtmosphere.current
     Box(
         modifier = Modifier
@@ -705,17 +738,7 @@ fun HabitsScreen(
                                     onDragCancel = { dragState.clear() },
                                     onCheckIn = { triggerHabitCheckIn(habit, st) },
                                     onFallbackCheckIn = {
-                                        val fb = cueMeta?.fallback.orEmpty()
-                                        HabitHaptics.triggerHabitComplete(
-                                            context = context,
-                                            view = view,
-                                            isMilestone = false,
-                                            enabled = prefs.habitHapticsEnabled
-                                        )
-                                        scope.launch {
-                                            vm.repo.checkInHabit(habit.id, today, forceFull = true)
-                                            vm.showMessage("⚡ 保底完成「${habit.name}」：$fb")
-                                        }
+                                        triggerHabitFallbackCheckIn(habit, st, cueMeta?.fallback.orEmpty())
                                     },
                                     modifier = Modifier.animateItem(
                                         fadeInSpec = tween(220),
@@ -935,17 +958,7 @@ fun HabitsScreen(
                                                                 onDragCancel = { dragState.clear() },
                                                                 onCheckIn = { triggerHabitCheckIn(habit, st) },
                                                                 onFallbackCheckIn = {
-                                                                    val fb = cueMeta?.fallback.orEmpty()
-                                                                    HabitHaptics.triggerHabitComplete(
-                                                                        context = context,
-                                                                        view = view,
-                                                                        isMilestone = false,
-                                                                        enabled = prefs.habitHapticsEnabled
-                                                                    )
-                                                                    scope.launch {
-                                                                        vm.repo.checkInHabit(habit.id, today, forceFull = true)
-                                                                        vm.showMessage("⚡ 保底完成「${habit.name}」：$fb")
-                                                                    }
+                                                                    triggerHabitFallbackCheckIn(habit, st, cueMeta?.fallback.orEmpty())
                                                                 }
                                                             )
                                                         }
@@ -1056,17 +1069,7 @@ fun HabitsScreen(
                                     onDragCancel = { dragState.clear() },
                                     onCheckIn = { triggerHabitCheckIn(habit, st) },
                                     onFallbackCheckIn = {
-                                        val fb = cueMeta?.fallback.orEmpty()
-                                        HabitHaptics.triggerHabitComplete(
-                                            context = context,
-                                            view = view,
-                                            isMilestone = false,
-                                            enabled = prefs.habitHapticsEnabled
-                                        )
-                                        scope.launch {
-                                            vm.repo.checkInHabit(habit.id, today, forceFull = true)
-                                            vm.showMessage("⚡ 保底完成「${habit.name}」：$fb")
-                                        }
+                                        triggerHabitFallbackCheckIn(habit, st, cueMeta?.fallback.orEmpty())
                                     },
                                     modifier = Modifier.animateItem(
                                         fadeInSpec = tween(220),
@@ -1124,17 +1127,7 @@ fun HabitsScreen(
                                     },
                                     onCheckIn = { triggerHabitCheckIn(habit, st) },
                                     onFallbackCheckIn = {
-                                        val fb = cueMeta?.fallback.orEmpty()
-                                        HabitHaptics.triggerHabitComplete(
-                                            context = context,
-                                            view = view,
-                                            isMilestone = false,
-                                            enabled = prefs.habitHapticsEnabled
-                                        )
-                                        scope.launch {
-                                            vm.repo.checkInHabit(habit.id, today, forceFull = true)
-                                            vm.showMessage("⚡ 保底完成「${habit.name}」：$fb")
-                                        }
+                                        triggerHabitFallbackCheckIn(habit, st, cueMeta?.fallback.orEmpty())
                                     },
                                     modifier = Modifier.animateItem(
                                         fadeInSpec = tween(220),
@@ -1438,26 +1431,58 @@ fun HabitsScreen(
             cueMap = habitCueMap,
             bonusAlreadyClaimedToday = bonusAlreadyClaimedToday,
             onCheckInFull = { habit ->
+                val st = habitStatsById[habit.id]
+                    ?: HabitStatsEngine.computeStats(habit, logsByHabit[habit.id].orEmpty(), freezesByHabit[habit.id].orEmpty(), today)
+                val plan = HabitCheckInFeedbackPlanner.planCheckInFeedback(
+                    habit = habit,
+                    stats = st,
+                    activeTodayCheckedCount = activeTodayStats.first,
+                    activeTotalCount = activeTodayStats.second,
+                    forceFull = true
+                )
                 scope.launch {
-                    vm.repo.checkInHabit(habit.id, today, forceFull = true)
-                    HabitHaptics.triggerHabitComplete(
-                        context = context,
-                        view = view,
-                        isMilestone = false,
-                        enabled = prefs.habitHapticsEnabled
-                    )
+                    val res = vm.repo.checkInHabit(habit.id, today, forceFull = true, allowResetWhenDone = false)
+                    if (res == com.example.data.repository.ShichengRepository.HabitCheckInResult.CHECKED_IN) {
+                        val evt = plan.achievementEvent
+                        HabitHaptics.triggerHabitComplete(
+                            context = context,
+                            view = view,
+                            isMilestone = evt?.isMilestone == true,
+                            enabled = prefs.habitHapticsEnabled
+                        )
+                        if (evt != null) {
+                            burstTriggerByHabit[habit.id] = evt.eventId
+                            activeAchievement = evt
+                        }
+                    }
                 }
             },
             onCheckInFallback = { habit, fbText ->
+                val st = habitStatsById[habit.id]
+                    ?: HabitStatsEngine.computeStats(habit, logsByHabit[habit.id].orEmpty(), freezesByHabit[habit.id].orEmpty(), today)
+                val plan = HabitCheckInFeedbackPlanner.planCheckInFeedback(
+                    habit = habit,
+                    stats = st,
+                    activeTodayCheckedCount = activeTodayStats.first,
+                    activeTotalCount = activeTodayStats.second,
+                    forceFull = true
+                )
                 scope.launch {
-                    vm.repo.checkInHabit(habit.id, today, forceFull = true)
-                    HabitHaptics.triggerHabitComplete(
-                        context = context,
-                        view = view,
-                        isMilestone = false,
-                        enabled = prefs.habitHapticsEnabled
-                    )
-                    vm.showMessage("⚡ 保底完成「${habit.name}」：$fbText")
+                    val res = vm.repo.checkInHabit(habit.id, today, forceFull = true, allowResetWhenDone = false)
+                    if (res == com.example.data.repository.ShichengRepository.HabitCheckInResult.CHECKED_IN) {
+                        val evt = plan.achievementEvent
+                        HabitHaptics.triggerHabitComplete(
+                            context = context,
+                            view = view,
+                            isMilestone = evt?.isMilestone == true,
+                            enabled = prefs.habitHapticsEnabled
+                        )
+                        if (evt != null) {
+                            burstTriggerByHabit[habit.id] = evt.eventId
+                            activeAchievement = evt
+                        }
+                        vm.showMessage("⚡ 保底完成「${habit.name}」：$fbText")
+                    }
                 }
             },
             onRoutineCompleteBonus = {
@@ -2162,7 +2187,7 @@ private fun HabitListRowCard(
                         )
                     }
                 }
-                if (!cueAndFallback?.fallback.isNullOrBlank() && !st.isTodayChecked && !st.isTodayFrozen && onFallbackCheckIn != null) {
+                if (!cueAndFallback?.fallback.isNullOrBlank() && !st.isTodayChecked && !st.isTodayFrozen && !st.isTodaySkipped && onFallbackCheckIn != null) {
                     Spacer(Modifier.height(5.dp))
                     Surface(
                         shape = RoundedCornerShape(8.dp),
@@ -3357,9 +3382,11 @@ fun HabitDetailScreen(
                             }
                         }
                     }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = { scope.launch { vm.repo.toggleSkipHabit(h.id, today) } }) {
-                            Text(if (stats.isTodaySkipped) "取消今日跳过" else "标记今日为跳过（不中断连续）")
+                    if (!stats.isTodayFrozen) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = { scope.launch { vm.repo.toggleSkipHabit(h.id, today) } }) {
+                                Text(if (stats.isTodaySkipped) "取消今日跳过" else "标记今日为跳过（不中断连续）")
+                            }
                         }
                     }
                 }

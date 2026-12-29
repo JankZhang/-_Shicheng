@@ -1076,8 +1076,13 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
             val allTasksRaw = db.taskDao().getAllTasksOnce()
             val completedRecords = db.taskDao().getAllCompletedTaskRecordsOnce()
             val nonNotes = allTasksRaw.filter { !it.isNote && it.status != TaskStatus.TRASHED }
-            val dueToday = nonNotes.count { it.status == TaskStatus.TODO && it.dueAt != null && it.dueAt in todayStart..todayEnd }
             val nowMs = System.currentTimeMillis()
+            val dueToday = nonNotes.count {
+                it.status == TaskStatus.TODO &&
+                    it.dueAt != null &&
+                    it.dueAt in todayStart..todayEnd &&
+                    !TaskScheduleEngine.isTaskOverdue(it, today, nowMs)
+            }
             val overdue = nonNotes.count { it.status == TaskStatus.TODO && TaskScheduleEngine.isTaskOverdue(it, today, nowMs) }
             val doneToday = com.example.core.CompletedTaskLedger.mergeCompletedTasks(allTasksRaw, completedRecords)
                 .count { it.completedAt != null && it.completedAt in todayStart..todayEnd }

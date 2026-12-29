@@ -76,6 +76,7 @@ fun KanbanScreen(
     val scope = rememberCoroutineScope()
     val columns by vm.kanbanColumns.collectAsStateWithLifecycle()
     val tasks by vm.tasks.collectAsStateWithLifecycle()
+    val lists by vm.lists.collectAsStateWithLifecycle()
     val prefs by vm.appPrefs.collectAsStateWithLifecycle()
     val activeTasks = remember(tasks) { tasks.filter { it.status == TaskStatus.TODO && !it.isNote } }
 
@@ -368,12 +369,24 @@ fun KanbanScreen(
             onConfirm = { title ->
                 quickAddColumnTarget = null
                 scope.launch {
+                    val defaultListId = prefs.defaultListId.takeIf { id -> id > 0L && lists.any { it.id == id } }
+                    val defaultDue = vm.defaultDueForNewTask(prefs)
+                    val defaultQuad = TaskQuadrant.fromPriority(prefs.defaultPriority)
+                    val defaultReminders = if (defaultDue != null && prefs.defaultReminderOffsetMinutes >= 0) {
+                        listOf(TaskReminderEntity(taskId = 0, offsetMinutes = prefs.defaultReminderOffsetMinutes))
+                    } else {
+                        emptyList()
+                    }
                     val newId = vm.repo.saveTask(
                         TaskEntity(
                             title = title.trim(),
-                            dueAt = vm.defaultDueForNewTask(prefs),
+                            listId = defaultListId,
+                            dueAt = defaultDue,
+                            priority = TaskQuadrant.toPriority(defaultQuad),
+                            quadrant = defaultQuad,
                             kanbanColumnId = colId
-                        )
+                        ),
+                        reminders = defaultReminders
                     )
                     if (newId > 0) vm.showMessage("已添加到「$colName」")
                 }

@@ -1144,9 +1144,19 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
         _activeUsageGuideHint.value = null
     }
 
-    fun checkInHabitWithUndo(habitId: Long, date: DateYmd = DateTimeUtil.today()) {
+    fun checkInHabitWithUndo(
+        habitId: Long,
+        date: DateYmd = DateTimeUtil.today(),
+        forceFull: Boolean = false,
+        customLabel: String? = null
+    ) {
         viewModelScope.launch {
-            val snap = repo.checkInHabitWithUndo(habitId, date)
+            val snap = repo.checkInHabitWithUndo(
+                habitId = habitId,
+                date = date,
+                forceFull = forceFull,
+                customLabel = customLabel
+            )
             if (snap != null) showUndo(snap)
         }
     }

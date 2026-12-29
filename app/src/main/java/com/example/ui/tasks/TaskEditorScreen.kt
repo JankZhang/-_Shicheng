@@ -1605,7 +1605,7 @@ fun TaskEditorScreen(
             onCreateBatch = { drafts, targetListId ->
                 scope.launch {
                     val savedIds = vm.repo.batchCreateTasks(
-                        drafts.map { d ->
+                        tasks = drafts.map { d ->
                             TaskEntity(
                                 title = d.title,
                                 listId = targetListId,
@@ -1614,7 +1614,8 @@ fun TaskEditorScreen(
                                 priority = d.priority,
                                 tagsCsv = d.tagsCsv
                             )
-                        }
+                        },
+                        defaultReminderOffsetMinutes = prefs.defaultReminderOffsetMinutes.takeIf { it >= 0 }
                     )
                     val estEntries = buildMap<Long, Int> {
                         savedIds.forEachIndexed { idx, savedId ->
@@ -2276,6 +2277,7 @@ fun TaskEditorScreen(
                         modifier = Modifier.clickable {
                             subtaskActionTarget = null
                             val tomorrow = today.plusDays(1)
+                            val targetIsAllDay = if (sub.dueAt == null) true else sub.isAllDay
                             val targetMs = if (sub.dueAt != null && !sub.isAllDay) {
                                 val hm = DateTimeUtil.timeFromMillis(sub.dueAt)
                                 tomorrow.toMillisAt(hm.hour, hm.minute)
@@ -2283,7 +2285,7 @@ fun TaskEditorScreen(
                                 tomorrow.toMillisAt(9, 0)
                             }
                             scope.launch {
-                                vm.repo.updateSubtask(sub.copy(dueAt = targetMs))
+                                vm.repo.updateSubtask(sub.copy(dueAt = targetMs, isAllDay = targetIsAllDay))
                                 vm.showMessage("已推迟至明天：${sub.title}")
                             }
                         }

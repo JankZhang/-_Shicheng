@@ -832,11 +832,14 @@ class ShichengRepository(
 
     suspend fun restoreArchivedTask(taskId: Long) {
         val task = taskDao.getTaskById(taskId) ?: return
+        val today = DateTimeUtil.today()
         db.withTransaction {
             taskDao.updateTask(task.copy(status = TaskStatus.TODO, completedAt = null, updatedAt = System.currentTimeMillis()))
             taskDao.deleteCompletedTaskRecord(taskId)
         }
-        prefs.removeDailyMitDoneSnapshot(DateTimeUtil.today().toIsoString(), taskId)
+        prefs.removeDailyMitDoneSnapshot(today.toIsoString(), taskId)
+        syncWeeklyBig3LinkedTaskIfApplicable(taskId, isDone = false, today = today)
+        evaluateAndLockAchievements()
         onDataMutated()
     }
 
@@ -1323,7 +1326,10 @@ class ShichengRepository(
     suspend fun batchPostponeTasksToTomorrow(ids: Collection<Long>, tomorrow: DateYmd): Int =
         batchRescheduleTasksPreservingTime(ids = ids, targetDate = tomorrow, defaultAllDayHour = 9)
 
-    suspend fun batchCreateTasks(tasks: List<TaskEntity>): List<Long> {
+    suspend fun batchCreateTasks(
+        tasks: List<TaskEntity>,
+        defaultReminderOffsetMinutes: Int? = null
+    ): List<Long> {
         if (tasks.isEmpty()) return emptyList()
         val now = System.currentTimeMillis()
         val insertedIds = mutableListOf<Long>()
@@ -1362,10 +1368,16 @@ class ShichengRepository(
                     createdAt = now,
                     updatedAt = now
                 )
+                val insertedId = taskDao.insertTask(toSave)
                 if (!toSave.isNote && toSave.status == TaskStatus.TODO && toSave.dueAt != null) {
                     anyAlarmRelevant = true
+                    if (defaultReminderOffsetMinutes != null && defaultReminderOffsetMinutes >= 0) {
+                        taskDao.insertReminder(
+                            TaskReminderEntity(taskId = insertedId, offsetMinutes = defaultReminderOffsetMinutes)
+                        )
+                    }
                 }
-                insertedIds.add(taskDao.insertTask(toSave))
+                insertedIds.add(insertedId)
             }
         }
         if (insertedIds.isNotEmpty()) {
@@ -2647,6 +2659,7 @@ class ShichengRepository(
                 editedEvent.copy(
                     id = 0,
                     endTime = maxOf(editedEvent.endTime, editedEvent.startTime),
+                    recurrenceRule = null,
                     exceptionDatesCsv = "",
                     systemEventId = null,
                     systemCalendarId = null,
@@ -2996,17 +3009,24 @@ class ShichengRepository(
 
     suspend fun checkInHabitWithUndo(
         habitId: Long,
-        date: DateYmd = DateTimeUtil.today()
+        date: DateYmd = DateTimeUtil.today(),
+        forceFull: Boolean = false,
+        allowResetWhenDone: Boolean = !forceFull,
+        customLabel: String? = null
     ): UndoSnapshot.HabitCheckInChange? {
         val habit = habitDao.getHabitById(habitId) ?: return null
+        if (habit.isTrashed || habit.isArchived) return null
         val freezes = habitDao.getFreezesForHabitOnce(habitId)
         if (HabitStatsEngine.isFrozenOn(freezes, date) != null) return null
         val iso = date.toIsoString()
         val prevLog = habitDao.getLogForDate(habitId, iso)
-        checkInHabit(habitId, date)
+        val res = checkInHabit(habitId, date, forceFull = forceFull, allowResetWhenDone = allowResetWhenDone)
+        if (res != HabitCheckInResult.CHECKED_IN && res != HabitCheckInResult.RESET) return null
         val afterLog = habitDao.getLogForDate(habitId, iso)
         if (afterLog == prevLog) return null
-        val label = if (habit.isNumeric) {
+        val defaultLabel = if (res == HabitCheckInResult.RESET) {
+            "已取消「${habit.name}」今日打卡"
+        } else if (habit.isNumeric) {
             "「${habit.name}」已记录 ${afterLog?.value ?: 0}/${habit.targetValue}${habit.unit}"
         } else {
             "已完成「${habit.name}」打卡"
@@ -3016,7 +3036,7 @@ class ShichengRepository(
             dateIso = iso,
             previousLog = prevLog,
             previousHabit = habit,
-            label = label
+            label = customLabel?.takeIf { it.isNotBlank() } ?: defaultLabel
         )
     }
 
@@ -3045,25 +3065,31 @@ class ShichengRepository(
         onDataMutatedNoAlarms()
     }
 
-    suspend fun toggleSkipHabit(habitId: Long, date: DateYmd) {
+    suspend fun toggleSkipHabit(habitId: Long, date: DateYmd): Boolean {
         val iso = date.toIsoString()
         val today = DateTimeUtil.today()
-        db.withTransaction {
-            val habit = habitDao.getHabitById(habitId)
+        val toggled = db.withTransaction {
+            val habit = habitDao.getHabitById(habitId) ?: return@withTransaction false
+            if (habit.isTrashed || habit.isArchived) return@withTransaction false
+            val freezes = habitDao.getFreezesForHabitOnce(habitId)
+            if (HabitStatsEngine.isFrozenOn(freezes, date) != null) return@withTransaction false
             val existing = habitDao.getLogForDate(habitId, iso)
-            val wasCompleted = habit != null && HabitStatsEngine.isLogCompleted(habit, existing)
+            val wasCompleted = HabitStatsEngine.isLogCompleted(habit, existing)
             if (existing != null && existing.isSkipped) {
                 habitDao.deleteLogForDate(habitId, iso)
             } else {
                 habitDao.insertLog(HabitLogEntity(id = existing?.id ?: 0, habitId = habitId, dateIso = iso, value = 0, isSkipped = true))
-                if (habit != null && wasCompleted) {
-                    val freezes = habitDao.getFreezesForHabitOnce(habitId)
+                if (wasCompleted) {
                     val rolledBack = rollbackHabitCycleIfNeeded(habit, date)
                     advanceHabitCycleIfCompleted(rolledBack, date, freezes, today)
                 }
             }
+            true
         }
-        onDataMutatedNoAlarms()
+        if (toggled) {
+            onDataMutatedNoAlarms()
+        }
+        return toggled
     }
 
     suspend fun freezeHabit(habitId: Long, durationDays: Int?) {

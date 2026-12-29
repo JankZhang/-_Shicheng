@@ -1341,7 +1341,11 @@ fun FocusScreen(
                         if (focusState.isBlockingEligible && prefs.appBlockerEnabled && perms.isBlockerPermissionReady) {
                             Text(
                                 if (perms.isBlockerDirectJumpReady) {
-                                    "🛡️ 专注强力屏蔽已生效（暂停或休息时自动放行）"
+                                    if (prefs.breakKeepBlockingEnabled) {
+                                        "🛡️ 专注强力屏蔽已生效（休息期间继续屏蔽，暂停时放行）"
+                                    } else {
+                                        "🛡️ 专注强力屏蔽已生效（暂停或休息时自动放行）"
+                                    }
                                 } else {
                                     "🛡️ 专注提醒屏蔽已生效（开启悬浮窗可直跳返回页）"
                                 },
@@ -1461,10 +1465,17 @@ fun FocusScreen(
                                                 return@TextButton
                                             }
                                             val boundId = focusState.boundTaskId
-                                            if (boundId == null || vm.checkTaskUnlockedOrPrompt(boundId, "开启专注")) {
-                                                scope.launch { vm.prefs.setFocusCountdownMinutes(nt.durationMinutes) }
-                                                vm.focusEngine.startCountdown(nt.durationMinutes)
-                                            }
+                                            val launchTitle = focusState.boundTaskTitle?.takeIf { it.isNotBlank() } ?: nt.name
+                                            vm.requestFocusLaunchWithPrelude(
+                                                com.example.ui.PendingFocusPreludeLaunch.TaskLaunch(
+                                                    com.example.system.TaskFocusLaunchRequest(
+                                                        taskId = boundId,
+                                                        taskTitle = launchTitle,
+                                                        mode = com.example.system.TaskFocusLaunchMode.COUNTDOWN,
+                                                        countdownMinutes = nt.durationMinutes
+                                                    )
+                                                )
+                                            )
                                         }
                                     ) { Text(if (canStartNamed) "启动" else "专注中") }
                                     IconButton(onClick = { scope.launch { vm.repo.deleteNamedTimer(nt.id) } }) {

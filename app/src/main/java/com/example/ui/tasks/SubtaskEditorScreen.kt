@@ -292,7 +292,7 @@ fun SubtaskEditorScreen(
                                         leadingIcon = { Icon(Icons.Default.Timer, contentDescription = null) },
                                         onClick = {
                                             showMoreMenu = false
-                                            guardAction("开启专注") { showFocusModePicker = true }
+                                            guardAction("开启专注", syncDraftPrerequisitesFirst = true) { showFocusModePicker = true }
                                         }
                                     )
                                 }

@@ -21,6 +21,21 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.6.8",
+            versionCode = 222,
+            releaseTime = "2026-12-29 02:25",
+            headline = "第二十三轮全链路逻辑优化：摘要去重统计、重复日程拆分闭环、习惯保底撤销与冻结保护、看板/批量创建默认配置对齐及专注体验细节完善",
+            items = listOf(
+                ChangelogItem("修复", "每日提醒摘要（Daily Digest）在统计「今日待办」时剔除今日已过期的定时任务，避免同一任务在「今日待办」与「已逾期」中被重复计数"),
+                ChangelogItem("修复", "编辑单个重复日程实例时自动隐藏重复规则设置并在界面与仓库层强制剥离 recurrenceRule，防止拆出嵌套重复序列；重复日程按范围删除后依据实际结果精准提示并跳过已移入回收站父日程的写回"),
+                ChangelogItem("修复", "从归档恢复任务（restoreArchivedTask）同步回滚「本周三件事（Weekly Big 3）」关联状态并重算成就，与取消完成链路保持完全一致"),
+                ChangelogItem("优化", "习惯「保底打卡」纳入可撤销链路（UndoSnackbar）并接入里程碑祝贺与礼花震动反馈，习惯串联弹窗按实际打卡结果触发反馈；今日已跳过习惯隐藏保底按钮，详情页与仓库层补齐冻结期间禁止标记跳过保护"),
+                ChangelogItem("优化", "看板快捷新建任务完整套用默认清单、默认优先级/四象限与默认提醒偏移；批量新建任务（BatchTaskQuickAddSheet）同步为带截止日期的任务自动写入默认提醒"),
+                ChangelogItem("修复", "子任务编辑页右上角菜单点击「开始专注」前先同步草稿前置依赖；长按子任务「推迟至明天」在原无截止日期时正确保持全天语义（isAllDay = true）"),
+                ChangelogItem("优化", "常用命名计时器启动改为走统一专注前奏链路（支持静心呼吸前奏并记录计时器名称），不再覆盖全局默认倒计时时长；专注页强力屏蔽状态提示随「休息期间继续屏蔽」开关实时同步")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.6.7",
             versionCode = 221,
             releaseTime = "2026-12-29 00:55",

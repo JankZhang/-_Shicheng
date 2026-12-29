@@ -338,7 +338,7 @@ fun EventEditorScreen(
                                         isAllDay = isAllDay,
                                         location = location.trim(),
                                         notes = notes.trim(),
-                                        recurrenceRule = recurrenceRule,
+                                        recurrenceRule = if (isSplittingInstance) null else recurrenceRule,
                                         reminderOffsetsCsv = reminderOffsets.sorted().joinToString(","),
                                         customRemindersCsv = customReminderTokens.distinct().sorted().joinToString(","),
                                         colorArgb = colorArgb
@@ -462,15 +462,17 @@ fun EventEditorScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    FilterChip(
-                        selected = !recurrenceRule.isNullOrBlank(),
-                        onClick = { showRecurrence = true },
-                        border = null,
-                        colors = shichengTonalFilterChipColors(),
-                        leadingIcon = { Icon(Icons.Default.Repeat, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        label = { Text(recurrencePillLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        modifier = Modifier.testTag("event_attr_recurrence_btn")
-                    )
+                    if (!isSplittingInstance) {
+                        FilterChip(
+                            selected = !recurrenceRule.isNullOrBlank(),
+                            onClick = { showRecurrence = true },
+                            border = null,
+                            colors = shichengTonalFilterChipColors(),
+                            leadingIcon = { Icon(Icons.Default.Repeat, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text(recurrencePillLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            modifier = Modifier.testTag("event_attr_recurrence_btn")
+                        )
+                    }
                     FilterChip(
                         selected = totalReminderCount > 0,
                         onClick = { showReminderSheet = true },
