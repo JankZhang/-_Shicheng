@@ -945,7 +945,9 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
                         val subtaskId = intent.getLongExtra(EXTRA_SOURCE_ID, -1L)
                         if (subtaskId > 0L) {
                             val sub = app.container.repository.getSubtaskById(subtaskId)
-                            if (sub != null && !sub.isDone) {
+                            val parent = sub?.let { app.container.db.taskDao().getTaskById(it.taskId) }
+                            val parentActive = parent != null && !parent.isNote && parent.status == TaskStatus.TODO
+                            if (sub != null && !sub.isDone && parentActive) {
                                 val lockMsg = app.container.repository.getBlockingPrerequisitesMessage(
                                     FocusGoalFilter.encodeSubtaskFocusId(subtaskId)
                                 )
@@ -978,22 +980,46 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
                         val habitId = intent.getLongExtra(EXTRA_SOURCE_ID, -1L)
                         if (habitId > 0L) {
                             val pref = app.container.prefs.getSnapshot()
-                            if (pref.habitHapticsEnabled) {
-                                com.example.ui.habits.HabitHaptics.triggerHabitComplete(
-                                    context = context.applicationContext,
-                                    view = null,
-                                    isMilestone = false,
-                                    enabled = true
-                                )
-                            }
-                            app.container.repository.checkInHabit(habitId, DateTimeUtil.today(), forceFull = true, allowResetWhenDone = false)
+                            val checkInResult = app.container.repository.checkInHabit(
+                                habitId = habitId,
+                                date = DateTimeUtil.today(),
+                                forceFull = true,
+                                allowResetWhenDone = false
+                            )
                             val notifId = ReminderScheduler.stableNotificationId("habit", habitId)
                             (context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.cancel(notifId)
-                            app.container.widgetUpdateBus.refreshHabitsWidgetNow()
-                            app.container.widgetUpdateBus.refreshQuadHubNow()
-                            app.container.widgetUpdateBus.refreshTasksWidgetNow()
-                            if (pref.habitHapticsEnabled) {
-                                kotlinx.coroutines.delay(420L)
+                            when (checkInResult) {
+                                com.example.data.repository.ShichengRepository.HabitCheckInResult.CHECKED_IN -> {
+                                    if (pref.habitHapticsEnabled) {
+                                        com.example.ui.habits.HabitHaptics.triggerHabitComplete(
+                                            context = context.applicationContext,
+                                            view = null,
+                                            isMilestone = false,
+                                            enabled = true
+                                        )
+                                    }
+                                    app.container.widgetUpdateBus.refreshHabitsWidgetNow()
+                                    app.container.widgetUpdateBus.refreshQuadHubNow()
+                                    app.container.widgetUpdateBus.refreshTasksWidgetNow()
+                                    if (pref.habitHapticsEnabled) {
+                                        kotlinx.coroutines.delay(420L)
+                                    }
+                                }
+                                com.example.data.repository.ShichengRepository.HabitCheckInResult.BLOCKED_FROZEN -> {
+                                    Handler(Looper.getMainLooper()).post {
+                                        Toast.makeText(
+                                            context.applicationContext,
+                                            "该习惯当前处于假期冻结中，无需打卡",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                    app.container.widgetUpdateBus.refreshHabitsWidgetNow()
+                                    app.container.widgetUpdateBus.refreshQuadHubNow()
+                                }
+                                else -> {
+                                    app.container.widgetUpdateBus.refreshHabitsWidgetNow()
+                                    app.container.widgetUpdateBus.refreshQuadHubNow()
+                                }
                             }
                         }
                     }

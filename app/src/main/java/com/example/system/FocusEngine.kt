@@ -648,7 +648,29 @@ class FocusEngine(
             val p = prefs.getSnapshot()
             if (sessionGeneration.get() != skipGen) return@launch
             if (p.focusAutoStartPomodoro) {
-                startTimedPhase(FocusPhase.FOCUSING, p.focusPomodoroMinutes * 60, cur.boundTaskId, cur.boundTaskTitle, false)
+                val latest = _state.value
+                val nextSprint = latest.nextSprintItem
+                if (nextSprint != null) {
+                    _state.value = latest.copy(
+                        sprintIndex = latest.sprintIndex + 1,
+                        sessionMicroGoal = ""
+                    )
+                    startTimedPhase(
+                        FocusPhase.FOCUSING,
+                        p.focusPomodoroMinutes * 60,
+                        nextSprint.taskId,
+                        nextSprint.taskTitle,
+                        false
+                    )
+                } else {
+                    startTimedPhase(
+                        FocusPhase.FOCUSING,
+                        p.focusPomodoroMinutes * 60,
+                        latest.boundTaskId,
+                        latest.boundTaskTitle,
+                        false
+                    )
+                }
             } else {
                 stopAndReset(recordAsCompleted = false)
             }
@@ -664,13 +686,29 @@ class FocusEngine(
             stopAndReset(recordAsCompleted = false)
             return
         }
-        startTimedPhase(
-            phase = nextPhase,
-            durationSeconds = comp.suggestedNextDurationSeconds,
-            taskId = cur.boundTaskId,
-            taskTitle = cur.boundTaskTitle,
-            resetSessionCount = false
-        )
+        val nextSprint = if (nextPhase == FocusPhase.FOCUSING) cur.nextSprintItem else null
+        if (nextSprint != null) {
+            _state.value = cur.copy(
+                sprintIndex = cur.sprintIndex + 1,
+                sessionMicroGoal = "",
+                pendingCompletion = null
+            )
+            startTimedPhase(
+                phase = nextPhase,
+                durationSeconds = comp.suggestedNextDurationSeconds,
+                taskId = nextSprint.taskId,
+                taskTitle = nextSprint.taskTitle,
+                resetSessionCount = false
+            )
+        } else {
+            startTimedPhase(
+                phase = nextPhase,
+                durationSeconds = comp.suggestedNextDurationSeconds,
+                taskId = cur.boundTaskId,
+                taskTitle = cur.boundTaskTitle,
+                resetSessionCount = false
+            )
+        }
     }
 
     fun dismissCompletionAndReset() {
@@ -1543,7 +1581,8 @@ class FocusEngine(
                             cur.hasNextSprintItem -> "辛苦了，点击继续连跑下一项或进入${nextBreakPhase.label}"
                             else -> "辛苦了，点击开始${nextBreakPhase.label}（${nextBreakMins} 分钟）"
                         },
-                        suggestedNextPhaseLabel = if (willAutoStartBreak) null else nextBreakPhase.label
+                        suggestedNextPhaseLabel = if (willAutoStartBreak) null else nextBreakPhase.label,
+                        hasNextSprintTask = !willAutoStartBreak && cur.hasNextSprintItem
                     )
 
                     if (willAutoStartBreak) {
@@ -1575,18 +1614,38 @@ class FocusEngine(
                 }
                 FocusPhase.SHORT_BREAK, FocusPhase.LONG_BREAK -> {
                     val nextFocusDur = p.focusPomodoroMinutes * 60
+                    val nextSprint = cur.nextSprintItem
+                    val nextSprintTitle = nextSprint?.taskTitle?.takeIf { it.isNotBlank() }
                     postCompletionNotification(
                         title = "${cur.phase.label}已结束",
-                        body = if (p.focusAutoStartPomodoro) {
-                            "已自动开始下一轮专注（${p.focusPomodoroMinutes} 分钟）"
-                        } else {
-                            "休息好了吗？点击开始下一轮专注（${p.focusPomodoroMinutes} 分钟）"
+                        body = when {
+                            p.focusAutoStartPomodoro && nextSprintTitle != null ->
+                                "已自动连跑下一项：$nextSprintTitle（${p.focusPomodoroMinutes} 分钟）"
+                            p.focusAutoStartPomodoro ->
+                                "已自动开始下一轮专注（${p.focusPomodoroMinutes} 分钟）"
+                            nextSprintTitle != null ->
+                                "休息好了吗？点击连跑下一项：$nextSprintTitle（${p.focusPomodoroMinutes} 分钟）"
+                            else ->
+                                "休息好了吗？点击开始下一轮专注（${p.focusPomodoroMinutes} 分钟）"
                         },
-                        suggestedNextPhaseLabel = if (p.focusAutoStartPomodoro) null else "下一轮专注"
+                        suggestedNextPhaseLabel = when {
+                            p.focusAutoStartPomodoro -> null
+                            nextSprint != null -> "连跑下一项"
+                            else -> "下一轮专注"
+                        }
                     )
 
                     if (p.focusAutoStartPomodoro) {
-                        startTimedPhase(FocusPhase.FOCUSING, nextFocusDur, cur.boundTaskId, cur.boundTaskTitle, false)
+                        if (nextSprint != null) {
+                            _state.value = cur.copy(
+                                sprintIndex = cur.sprintIndex + 1,
+                                sessionMicroGoal = "",
+                                pendingCompletion = null
+                            )
+                            startTimedPhase(FocusPhase.FOCUSING, nextFocusDur, nextSprint.taskId, nextSprint.taskTitle, false)
+                        } else {
+                            startTimedPhase(FocusPhase.FOCUSING, nextFocusDur, cur.boundTaskId, cur.boundTaskTitle, false)
+                        }
                     } else {
                         enterPendingCompletion(
                             cur = cur,
@@ -1594,6 +1653,8 @@ class FocusEngine(
                                 completedPhase = cur.phase,
                                 suggestedNextPhase = FocusPhase.FOCUSING,
                                 suggestedNextDurationSeconds = nextFocusDur,
+                                hasNextSprintTask = cur.hasNextSprintItem,
+                                nextSprintTaskTitle = nextSprint?.taskTitle,
                                 completedAtMillis = now
                             )
                         )
@@ -1738,7 +1799,8 @@ class FocusEngine(
     private fun postCompletionNotification(
         title: String,
         body: String,
-        suggestedNextPhaseLabel: String? = null
+        suggestedNextPhaseLabel: String? = null,
+        hasNextSprintTask: Boolean = false
     ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
@@ -1761,6 +1823,14 @@ class FocusEngine(
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setContentIntent(pi)
 
+        if (hasNextSprintTask) {
+            val sprintPi = buildFocusActionPendingIntent(
+                context = context,
+                action = FocusNotificationActionReceiver.ACTION_ADVANCE_SPRINT,
+                requestCode = 9017
+            )
+            builder.addAction(0, "连跑下一项", sprintPi)
+        }
         if (!suggestedNextPhaseLabel.isNullOrBlank()) {
             val nextPi = buildFocusActionPendingIntent(
                 context = context,
@@ -1772,7 +1842,12 @@ class FocusEngine(
                 action = FocusNotificationActionReceiver.ACTION_DISMISS_COMPLETION,
                 requestCode = 9015
             )
-            builder.addAction(0, "开始$suggestedNextPhaseLabel", nextPi)
+            val actionLabel = if (suggestedNextPhaseLabel.startsWith("连跑") || suggestedNextPhaseLabel.startsWith("继续")) {
+                suggestedNextPhaseLabel
+            } else {
+                "开始$suggestedNextPhaseLabel"
+            }
+            builder.addAction(0, actionLabel, nextPi)
             builder.addAction(0, "结束本轮", dismissPi)
         }
 
@@ -2125,6 +2200,8 @@ class FocusEngine(
                                 completedPhase = phase,
                                 suggestedNextPhase = FocusPhase.FOCUSING,
                                 suggestedNextDurationSeconds = p.focusPomodoroMinutes * 60,
+                                hasNextSprintTask = restoredCur.hasNextSprintItem,
+                                nextSprintTaskTitle = restoredCur.nextSprintItem?.taskTitle,
                                 completedAtMillis = finishedWall
                             )
                         )
@@ -2414,6 +2491,7 @@ class FocusNotificationActionReceiver : android.content.BroadcastReceiver() {
             ACTION_COMPLETE_EARLY -> engine.completePomodoroEarly()
             ACTION_FINISH -> engine.finishEarly()
             ACTION_START_NEXT -> engine.confirmStartNextPhase()
+            ACTION_ADVANCE_SPRINT -> engine.advanceSprintToNext()
             ACTION_DISMISS_COMPLETION -> engine.dismissCompletionAndReset()
         }
     }
@@ -2424,6 +2502,7 @@ class FocusNotificationActionReceiver : android.content.BroadcastReceiver() {
         const val ACTION_COMPLETE_EARLY = "com.example.shicheng.ACTION_FOCUS_COMPLETE_EARLY"
         const val ACTION_FINISH = "com.example.shicheng.ACTION_FOCUS_FINISH"
         const val ACTION_START_NEXT = "com.example.shicheng.ACTION_FOCUS_START_NEXT"
+        const val ACTION_ADVANCE_SPRINT = "com.example.shicheng.ACTION_FOCUS_ADVANCE_SPRINT"
         const val ACTION_DISMISS_COMPLETION = "com.example.shicheng.ACTION_FOCUS_DISMISS_COMPLETION"
     }
 }

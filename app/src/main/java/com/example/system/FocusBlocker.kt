@@ -235,7 +235,9 @@ object FocusBlockerFilter {
 object FocusOverlayShield {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var overlayView: View? = null
+    private var titleView: TextView? = null
     private var appLabelView: TextView? = null
+    private var hintView: TextView? = null
     private var currentWindowManager: WindowManager? = null
     private var typefacesLoaded = false
     private var cachedKaitiBase: Typeface? = null
@@ -261,9 +263,19 @@ object FocusOverlayShield {
         if (!Settings.canDrawOverlays(context)) return
         val appCtx = context.applicationContext
         mainHandler.post {
+            val focusState = (appCtx as? ShichengApp)?.container?.focusEngine?.state?.value
+            val isBreakPhase = focusState?.phase == FocusPhase.SHORT_BREAK || focusState?.phase == FocusPhase.LONG_BREAK
+            val titleText = if (isBreakPhase) "正在休息防干扰中" else "正在专注中"
             val labelText = if (!appLabel.isNullOrBlank()) "「$appLabel」已被屏蔽" else "该应用已被屏蔽"
+            val hintText = if (focusState?.breakKeepBlocking == true) {
+                "专注暂停或整轮结束后自动解除（已开启休息仍防干扰）；白名单应用不受影响"
+            } else {
+                "专注暂停、休息或结束后自动解除；白名单应用不受影响"
+            }
             if (overlayView != null) {
+                titleView?.text = titleText
                 appLabelView?.text = labelText
+                hintView?.text = hintText
                 return@post
             }
 
@@ -289,7 +301,7 @@ object FocusOverlayShield {
             val (kaitiBase, kaitiBold) = resolveKaitiTypefaces(appCtx)
 
             val title = TextView(appCtx).apply {
-                text = "正在专注中"
+                text = titleText
                 setTextColor(AndroidColor.WHITE)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
                 typeface = kaitiBold
@@ -304,7 +316,7 @@ object FocusOverlayShield {
                 gravity = Gravity.CENTER
             }
             val hint = TextView(appCtx).apply {
-                text = "专注暂停、休息或结束后自动解除；白名单应用不受影响"
+                text = hintText
                 setTextColor(AndroidColor.parseColor("#B8FFFFFF"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                 if (kaitiBase != null) typeface = kaitiBase
@@ -361,7 +373,9 @@ object FocusOverlayShield {
             runCatching {
                 wm.addView(root, params)
                 overlayView = root
+                titleView = title
                 appLabelView = subtitle
+                hintView = hint
                 currentWindowManager = wm
                 isShowing = true
             }
@@ -374,7 +388,9 @@ object FocusOverlayShield {
             val v = overlayView ?: return@post
             runCatching { currentWindowManager?.removeViewImmediate(v) }
             overlayView = null
+            titleView = null
             appLabelView = null
+            hintView = null
             currentWindowManager = null
         }
     }
@@ -842,8 +858,39 @@ class FocusBlockedActivity : ComponentActivity() {
                 dynamicColor = prefs.dynamicColor
             ) {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    val expectedMins = (focusState.totalPhaseSeconds / 60).coerceAtLeast(1)
-                    val expectedBeans = 5 + (expectedMins / 5)
+                    val isBreakPhase = focusState.phase == FocusPhase.SHORT_BREAK || focusState.phase == FocusPhase.LONG_BREAK
+                    val isStopwatch = focusState.phase == FocusPhase.STOPWATCH
+                    val isFlowOvertime = focusState.phase == FocusPhase.FLOW_OVERTIME
+                    val rewardOrPhaseLine = when {
+                        isBreakPhase ->
+                            "☕ 当前处于${focusState.phase.label}（已开启休息仍防干扰），先远离干扰应用放松片刻"
+                        isFlowOvertime -> {
+                            val totalMins = ((focusState.flowBaseSeconds + focusState.displaySeconds) / 60).coerceAtLeast(1)
+                            val projectedBeans = 5 + (totalMins / 5)
+                            "🌊 心流顺延中 · 已累计专注 $totalMins 分钟（本轮基础预计 +$projectedBeans 拾光豆）"
+                        }
+                        isStopwatch -> {
+                            val elapsedMins = (focusState.displaySeconds / 60).coerceAtLeast(0)
+                            if (elapsedMins >= 1) {
+                                val projectedBeans = 5 + (elapsedMins / 5)
+                                "⏱ 正计时已专注 $elapsedMins 分钟 · 结束结算基础预计 +$projectedBeans 拾光豆"
+                            } else {
+                                "⏱ 正计时专注中 · 满 1 分钟后结束结算基础预计 +5 拾光豆起"
+                            }
+                        }
+                        focusState.activeStakeBeans > 0 ->
+                            "🪙 本轮押注 ${focusState.activeStakeBeans} 豆 · 坚持完成额外奖 +${(focusState.activeStakeBeans + 1) / 2} 豆"
+                        else -> {
+                            val expectedMins = (focusState.totalPhaseSeconds / 60).coerceAtLeast(1)
+                            val expectedBeans = 5 + (expectedMins / 5)
+                            "🪙 坚持完成本轮基础预计 +$expectedBeans 拾光豆（当日连续专注另享连击加成）"
+                        }
+                    }
+                    val unlockHintText = if (focusState.breakKeepBlocking) {
+                        "专注暂停或整轮结束后自动解除（已开启休息仍防干扰）；白名单应用不受影响"
+                    } else {
+                        "专注暂停、休息或结束后自动解除；白名单应用不受影响"
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -907,11 +954,7 @@ class FocusBlockedActivity : ComponentActivity() {
                                     }
                                 }
                                 Text(
-                                    text = if (focusState.activeStakeBeans > 0) {
-                                        "🪙 本轮押注 ${focusState.activeStakeBeans} 豆 · 坚持完成额外奖 +${(focusState.activeStakeBeans + 1) / 2} 豆"
-                                    } else {
-                                        "🪙 坚持完成本轮基础预计 +$expectedBeans 拾光豆（当日连续专注另享连击加成）"
-                                    },
+                                    text = rewardOrPhaseLine,
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.secondary,
@@ -927,7 +970,7 @@ class FocusBlockedActivity : ComponentActivity() {
                         }
                         Spacer(Modifier.height(12.dp))
                         Text(
-                            text = "专注暂停、休息或结束后自动解除；白名单应用不受影响",
+                            text = unlockHintText,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center

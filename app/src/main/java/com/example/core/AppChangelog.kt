@@ -21,6 +21,20 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.6.6",
+            versionCode = 220,
+            releaseTime = "2026-12-28 23:10",
+            headline = "第二十一轮全链路逻辑优化：连跑冲刺跨休息自动推进、防干扰护盾多阶段文案校准、小组件与通知栏动作闭环",
+            items = listOf(
+                ChangelogItem("修复", "连跑冲刺（Sprint Queue）在休息自然结束、跳过休息、待确认开启下一轮及后台冷启动恢复休息后自动推进至队列下一项并更新绑定任务，不再重复上一项已跑任务；完成通知、桌面专注小组件与系统快捷磁贴同步支持「连跑下一项」动作"),
+                ChangelogItem("修复", "专注防干扰全屏拦截页（FocusBlockedActivity）与悬浮护盾（FocusOverlayShield）改为按当前阶段及「休息仍防干扰」设置动态展示解除提示，并在休息、正计时与心流顺延阶段准确展示放松提示或实时累计专注的预计拾光豆"),
+                ChangelogItem("修复", "桌面小组件撤销任务完成（restoreTaskSnapshotForUndo）与任务编辑页直接切换完成状态保存（saveTask）同步更新/回滚「本周三件事（Weekly Big 3）」关联项及今日焦点 MIT 完成快照"),
+                ChangelogItem("修复", "四合一总览小组件（QuadHubWidgetProvider）纳入今日焦点 MIT 关联任务（含子任务所属父任务），与「今日任务」小组件今日待办计数口径完全一致"),
+                ChangelogItem("优化", "桌面「专注控制」小组件点击「⚡ 先做5分」时保留当前已绑定任务并补齐前置任务依赖锁校验，倒计时启动动作（ACTION_FOCUS_START_COUNTDOWN）改为读取专用的 focusCountdownMinutes 偏好时长"),
+                ChangelogItem("修复", "通知栏习惯「一键打卡」先执行 checkInHabit 并依据返回结果决定是否触发完成震动，处于假期冻结期时给出轻提示；子任务通知「标记完成」补齐父任务未完成状态校验，避免误改已移入回收站或归档父任务下的子任务")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.6.5",
             versionCode = 219,
             releaseTime = "2026-12-28 21:50",

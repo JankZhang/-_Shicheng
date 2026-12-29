@@ -101,7 +101,14 @@ class FocusQuickTileService : TileService() {
                 engine.startPomodoro(onStarted = { renderTile(engine.state.value) })
                 return
             }
-            st.pendingCompletion != null -> engine.confirmStartNextPhase()
+            st.pendingCompletion != null -> {
+                val pending = st.pendingCompletion
+                if (pending.hasNextSprintTask && pending.suggestedNextPhase != FocusPhase.FOCUSING) {
+                    engine.advanceSprintToNext(pending.completedAtMillis)
+                } else {
+                    engine.confirmStartNextPhase()
+                }
+            }
             st.isPaused -> engine.resume()
             else -> engine.pause()
         }
@@ -121,7 +128,11 @@ class FocusQuickTileService : TileService() {
             pending != null -> {
                 nextState = Tile.STATE_ACTIVE
                 val nextLabel = pending.suggestedNextPhase?.label
-                nextSubtitle = if (nextLabel != null) "点按开始$nextLabel" else "专注已完成"
+                nextSubtitle = when {
+                    pending.hasNextSprintTask -> "点按连跑下一项"
+                    nextLabel != null -> "点按开始$nextLabel"
+                    else -> "专注已完成"
+                }
             }
             st.isPaused -> {
                 nextState = Tile.STATE_INACTIVE

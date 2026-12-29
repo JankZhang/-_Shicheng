@@ -574,6 +574,8 @@ object WidgetRenderer {
 
             // Bound task or completion hint line
             val taskLine = when {
+                pendingComp != null && pendingComp.hasNextSprintTask ->
+                    "连跑下一项：${pendingComp.nextSprintTaskTitle?.takeIf { it.isNotBlank() } ?: "下一项任务"}"
                 pendingComp != null && pendingComp.suggestedNextPhase != null ->
                     "下一步：${pendingComp.suggestedNextPhase.label}（${pendingComp.suggestedNextDurationSeconds / 60}分钟）"
                 !st.boundTaskTitle.isNullOrBlank() -> "当前任务：${st.boundTaskTitle}"
@@ -641,16 +643,22 @@ object WidgetRenderer {
 
             when {
                 pendingComp != null -> {
-                    val nextLabel = when (pendingComp.suggestedNextPhase) {
-                        FocusPhase.SHORT_BREAK -> "开始短休"
-                        FocusPhase.LONG_BREAK -> "开始长休"
-                        FocusPhase.FOCUSING -> "下一轮专注"
+                    val useSprintAdvance = pendingComp.hasNextSprintTask && pendingComp.suggestedNextPhase != FocusPhase.FOCUSING
+                    val nextLabel = when {
+                        pendingComp.hasNextSprintTask -> "连跑下一项"
+                        pendingComp.suggestedNextPhase == FocusPhase.SHORT_BREAK -> "开始短休"
+                        pendingComp.suggestedNextPhase == FocusPhase.LONG_BREAK -> "开始长休"
+                        pendingComp.suggestedNextPhase == FocusPhase.FOCUSING -> "下一轮专注"
                         else -> "完成确认"
                     }
                     rv.setTextViewText(R.id.widget_focus_primary_btn, nextLabel)
                     rv.setOnClickPendingIntent(
                         R.id.widget_focus_primary_btn,
-                        actionPi(context, 5206, WidgetActionReceiver.ACTION_FOCUS_CONFIRM_NEXT)
+                        if (useSprintAdvance) {
+                            actionPi(context, 5210, WidgetActionReceiver.ACTION_FOCUS_ADVANCE_SPRINT)
+                        } else {
+                            actionPi(context, 5206, WidgetActionReceiver.ACTION_FOCUS_CONFIRM_NEXT)
+                        }
                     )
                     rv.setViewVisibility(R.id.widget_focus_stop_btn, View.VISIBLE)
                     rv.setTextViewText(R.id.widget_focus_stop_btn, "结束")
@@ -943,10 +951,29 @@ object WidgetRenderer {
         val palette = WidgetThemeResolver.resolvePalette(context, pref.widgetThemeMode, pref.themeStyle, pref.widgetBgOpacity)
         val today = DateTimeUtil.today()
 
+        val todayIso = today.toIsoString()
         val allTasks = data.getTasks().filter { !it.isNote }
+        val tasksById = allTasks.associateBy { it.id }
+        val subtasksById = data.getSubtasks().associateBy { it.id }
+        val mitDoneSnaps = com.example.core.CompletedTaskLedger.parseMitDoneSnapshots(
+            pref.dailyMitDoneSnapshotsJson,
+            todayIso
+        )
+        val mitTodayItems = if (pref.dailyMitDateIso == todayIso) {
+            com.example.core.CompletedTaskLedger.resolveMitItems(
+                mitIds = pref.dailyMitTaskIds,
+                tasksById = tasksById,
+                subtasksById = subtasksById,
+                doneSnapshotIds = mitDoneSnaps.map { it.taskId }.toSet()
+            )
+        } else {
+            emptyList()
+        }
+        val mitParentTaskIdsToday = mitTodayItems.filter { !it.isDone }.map { it.taskId }.toSet()
         val todoTasks = allTasks.filter { it.status == TaskStatus.TODO }
         val totalTodoCount = todoTasks.size
         val todayDueTodoCount = todoTasks.count { t ->
+            if (t.id in mitParentTaskIdsToday) return@count true
             val due = t.dueAt ?: return@count false
             DateTimeUtil.fromMillis(due) <= today
         }
@@ -983,8 +1010,6 @@ object WidgetRenderer {
         }
 
         val sessions = data.getFocusSessions()
-        val tasksById = allTasks.associateBy { it.id }
-        val subtasksById = data.getSubtasks().associateBy { it.id }
         val todayFocusMin = FocusGoalFilter.computeDayGoalBreakdown(
             sessions = sessions,
             date = today,
@@ -1033,19 +1058,6 @@ object WidgetRenderer {
             habits = allHabits,
             completedRecords = completedRecords
         ).currentStreakDays
-        val todayIso = today.toIsoString()
-        val mitDoneSnaps = com.example.core.CompletedTaskLedger.parseMitDoneSnapshots(
-            pref.dailyMitDoneSnapshotsJson,
-            todayIso
-        )
-        val mitTodayItems = if (pref.dailyMitDateIso == todayIso) {
-            com.example.core.CompletedTaskLedger.resolveMitItems(
-                mitIds = pref.dailyMitTaskIds,
-                tasksById = tasksById,
-                subtasksById = subtasksById,
-                doneSnapshotIds = mitDoneSnaps.map { it.taskId }.toSet()
-            )
-        } else emptyList()
         val deletedMitDoneCount = mitDoneSnaps.count { snap -> mitTodayItems.none { it.mitId == snap.taskId } }
         val mitDone = mitTodayItems.count { it.isDone } + deletedMitDoneCount
         val mitTotal = mitTodayItems.size + deletedMitDoneCount
@@ -1263,7 +1275,19 @@ class WidgetActionReceiver : BroadcastReceiver() {
                         bus.refreshFocusAndQuickAddNow()
                     }
                     ACTION_FOCUS_START_FIVE_MIN -> {
-                        withContext(Dispatchers.Main) { app.container.focusEngine.startMicroFocus(5, null, "5 分钟破冰启动") }
+                        val cur = app.container.focusEngine.state.value
+                        val boundId = cur.boundTaskId
+                        val lockMsg = boundId?.let { app.container.repository.getBlockingPrerequisitesMessage(it) }
+                        if (lockMsg != null) {
+                            withContext(Dispatchers.Main) {
+                                android.widget.Toast.makeText(context.applicationContext, lockMsg, android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        } else {
+                            val title = cur.boundTaskTitle?.takeIf { it.isNotBlank() } ?: "5 分钟破冰启动"
+                            withContext(Dispatchers.Main) {
+                                app.container.focusEngine.startMicroFocus(5, boundId, title)
+                            }
+                        }
                         bus.refreshFocusAndQuickAddNow()
                     }
                     ACTION_FOCUS_START_STOPWATCH -> {
@@ -1286,7 +1310,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
                                 android.widget.Toast.makeText(context.applicationContext, lockMsg, android.widget.Toast.LENGTH_SHORT).show()
                             }
                         } else {
-                            val mins = app.container.prefs.getSnapshot().focusPomodoroMinutes.coerceAtLeast(1)
+                            val mins = app.container.prefs.getSnapshot().focusCountdownMinutes.coerceAtLeast(1)
                             withContext(Dispatchers.Main) { app.container.focusEngine.startCountdown(mins) }
                         }
                         bus.refreshFocusAndQuickAddNow()
@@ -1310,6 +1334,11 @@ class WidgetActionReceiver : BroadcastReceiver() {
                     }
                     ACTION_FOCUS_CONFIRM_NEXT -> {
                         withContext(Dispatchers.Main) { app.container.focusEngine.confirmStartNextPhase() }
+                        bus.refreshFocusAndQuickAddNow()
+                        bus.refreshQuadHubNow()
+                    }
+                    ACTION_FOCUS_ADVANCE_SPRINT -> {
+                        withContext(Dispatchers.Main) { app.container.focusEngine.advanceSprintToNext() }
                         bus.refreshFocusAndQuickAddNow()
                         bus.refreshQuadHubNow()
                     }
@@ -1431,6 +1460,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
         const val ACTION_FOCUS_STOP = "com.example.shicheng.WIDGET_FOCUS_STOP"
         const val ACTION_FOCUS_SKIP_BREAK = "com.example.shicheng.WIDGET_FOCUS_SKIP_BREAK"
         const val ACTION_FOCUS_CONFIRM_NEXT = "com.example.shicheng.WIDGET_FOCUS_CONFIRM_NEXT"
+        const val ACTION_FOCUS_ADVANCE_SPRINT = "com.example.shicheng.WIDGET_FOCUS_ADVANCE_SPRINT"
         const val ACTION_FOCUS_DISMISS_COMPLETION = "com.example.shicheng.WIDGET_FOCUS_DISMISS_COMPLETION"
         const val ACTION_QUICK_FOCUS = "com.example.shicheng.WIDGET_QUICK_FOCUS"
         const val ACTION_CYCLE_TASK_SCOPE = "com.example.shicheng.WIDGET_CYCLE_TASK_SCOPE"

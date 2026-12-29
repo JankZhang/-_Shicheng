@@ -255,9 +255,17 @@ class ShichengRepository(
                 }
             }
         }
-        val todayIso = DateTimeUtil.today().toIsoString()
-        if (!current.isNote && previousStatus == TaskStatus.TODO && previousCompletedAt == null) {
-            prefs.removeDailyMitDoneSnapshot(todayIso, taskId)
+        val today = DateTimeUtil.today()
+        val todayIso = today.toIsoString()
+        if (!current.isNote) {
+            if (previousStatus == TaskStatus.TODO && previousCompletedAt == null) {
+                prefs.removeDailyMitDoneSnapshot(todayIso, taskId)
+            }
+            syncWeeklyBig3LinkedTaskIfApplicable(
+                taskId = taskId,
+                isDone = previousStatus == TaskStatus.DONE,
+                today = today
+            )
         }
         previousSubtaskStates.forEach { (subId, prev) ->
             if (!prev.first) {
@@ -419,6 +427,17 @@ class ShichengRepository(
                     }
             }
             id
+        }
+        if (!toSave.isNote && existingTask != null && existingTask.status != toSave.status) {
+            val today = DateTimeUtil.today()
+            val todayIso = today.toIsoString()
+            if (toSave.status == TaskStatus.DONE) {
+                recordMitCompletionIfApplicable(savedId, toSave.title, todayIso)
+                syncWeeklyBig3LinkedTaskIfApplicable(savedId, isDone = true, today = today)
+            } else if (existingTask.status == TaskStatus.DONE && toSave.status == TaskStatus.TODO) {
+                prefs.removeDailyMitDoneSnapshot(todayIso, savedId)
+                syncWeeklyBig3LinkedTaskIfApplicable(savedId, isDone = false, today = today)
+            }
         }
         if (toSave.isNote || toSave.status != TaskStatus.TODO) {
             onSourceInvalidated("task", savedId)
@@ -2819,25 +2838,34 @@ class ShichengRepository(
         return nextVal
     }
 
+    enum class HabitCheckInResult {
+        CHECKED_IN,
+        RESET,
+        BLOCKED_FROZEN,
+        ALREADY_DONE,
+        NOT_FOUND
+    }
+
     suspend fun checkInHabit(
         habitId: Long,
         date: DateYmd = DateTimeUtil.today(),
         forceFull: Boolean = false,
         allowResetWhenDone: Boolean = false
-    ) {
+    ): HabitCheckInResult {
         val iso = date.toIsoString()
         val today = DateTimeUtil.today()
-        val mutated = db.withTransaction {
-            val habit = habitDao.getHabitById(habitId) ?: return@withTransaction false
+        val result = db.withTransaction {
+            val habit = habitDao.getHabitById(habitId) ?: return@withTransaction HabitCheckInResult.NOT_FOUND
+            if (habit.isTrashed || habit.isArchived) return@withTransaction HabitCheckInResult.NOT_FOUND
             val freezes = habitDao.getFreezesForHabitOnce(habitId)
-            if (HabitStatsEngine.isFrozenOn(freezes, date) != null) return@withTransaction false
+            if (HabitStatsEngine.isFrozenOn(freezes, date) != null) return@withTransaction HabitCheckInResult.BLOCKED_FROZEN
             val existing = habitDao.getLogForDate(habitId, iso)
             val wasCompletedBefore = HabitStatsEngine.isLogCompleted(habit, existing)
             var logDeleted = false
 
             if (!habit.isNumeric) {
                 if (existing != null && !existing.isSkipped && existing.value > 0) {
-                    if (!allowResetWhenDone) return@withTransaction false
+                    if (!allowResetWhenDone) return@withTransaction HabitCheckInResult.ALREADY_DONE
                     habitDao.deleteLogForDate(habitId, iso)
                     logDeleted = true
                 } else {
@@ -2849,7 +2877,7 @@ class ShichengRepository(
                 val curVal = if (existing != null && !existing.isSkipped) existing.value else 0
                 if (forceFull) {
                     if (curVal >= target) {
-                        if (!allowResetWhenDone) return@withTransaction false
+                        if (!allowResetWhenDone) return@withTransaction HabitCheckInResult.ALREADY_DONE
                         habitDao.deleteLogForDate(habitId, iso)
                         logDeleted = true
                     } else {
@@ -2857,7 +2885,7 @@ class ShichengRepository(
                     }
                 } else {
                     if (curVal >= target) {
-                        if (!allowResetWhenDone) return@withTransaction false
+                        if (!allowResetWhenDone) return@withTransaction HabitCheckInResult.ALREADY_DONE
                         habitDao.deleteLogForDate(habitId, iso)
                         logDeleted = true
                     } else {
@@ -2873,11 +2901,14 @@ class ShichengRepository(
                 habit
             }
             advanceHabitCycleIfCompleted(effectiveHabit, date, freezes, today)
-            true
+            if (logDeleted) HabitCheckInResult.RESET else HabitCheckInResult.CHECKED_IN
         }
-        if (!mutated) return
+        if (result != HabitCheckInResult.CHECKED_IN && result != HabitCheckInResult.RESET) {
+            return result
+        }
         evaluateAndLockAchievements()
         onDataMutatedNoAlarms()
+        return result
     }
 
     /**
