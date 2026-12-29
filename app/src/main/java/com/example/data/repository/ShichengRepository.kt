@@ -11,6 +11,7 @@ import com.example.core.DateYmd
 import com.example.core.DeepLinkRouter
 import com.example.core.FocusGoalFilter
 import com.example.core.HabitStatsEngine
+import com.example.core.MitTargetId
 import com.example.core.RecurrenceEngine
 import com.example.core.StatsAndAchievementEngine
 import com.example.core.TaskDependencyEngine
@@ -218,6 +219,12 @@ class ShichengRepository(
                     val prev = previousSubtaskStates[sub.id]
                     if (prev != null) {
                         taskDao.updateSubtask(sub.copy(isDone = prev.first, dueAt = prev.second, progress = prev.third))
+                        val prevDue = prev.second
+                        if (!prev.first && prevDue != null) {
+                            taskDao.deleteCompletedTaskRecord(
+                                CompletedTaskLedger.recurringSubtaskOccurrenceRecordId(sub.id, DateTimeUtil.fromMillis(prevDue))
+                            )
+                        }
                     }
                 }
             }
@@ -248,8 +255,53 @@ class ShichengRepository(
                 }
             }
         }
+        val todayIso = DateTimeUtil.today().toIsoString()
         if (!current.isNote && previousStatus == TaskStatus.TODO && previousCompletedAt == null) {
-            prefs.removeDailyMitDoneSnapshot(DateTimeUtil.today().toIsoString(), taskId)
+            prefs.removeDailyMitDoneSnapshot(todayIso, taskId)
+        }
+        previousSubtaskStates.forEach { (subId, prev) ->
+            if (!prev.first) {
+                prefs.removeDailyMitDoneSnapshot(todayIso, MitTargetId.forSubtask(subId))
+            }
+        }
+        onDataMutated()
+    }
+
+    suspend fun restoreSubtaskSnapshotForUndo(
+        subtaskId: Long,
+        previousIsDone: Boolean,
+        previousDueAt: Long?,
+        previousProgress: Int,
+        completedRecordIdToDelete: Long? = null
+    ) {
+        val current = taskDao.getSubtaskById(subtaskId) ?: return
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            taskDao.updateSubtask(
+                current.copy(
+                    isDone = previousIsDone,
+                    dueAt = previousDueAt,
+                    progress = previousProgress,
+                    updatedAt = now
+                )
+            )
+            taskDao.touchTaskUpdatedAt(current.taskId, now)
+            if (!previousIsDone) {
+                if (completedRecordIdToDelete != null) {
+                    taskDao.deleteCompletedTaskRecord(completedRecordIdToDelete)
+                }
+                if (previousDueAt != null) {
+                    taskDao.deleteCompletedTaskRecord(
+                        CompletedTaskLedger.recurringSubtaskOccurrenceRecordId(subtaskId, DateTimeUtil.fromMillis(previousDueAt))
+                    )
+                }
+                taskDao.deleteCompletedTaskRecord(
+                    CompletedTaskLedger.recurringSubtaskOccurrenceRecordId(subtaskId, DateTimeUtil.today())
+                )
+            }
+        }
+        if (!previousIsDone) {
+            prefs.removeDailyMitDoneSnapshot(DateTimeUtil.today().toIsoString(), MitTargetId.forSubtask(subtaskId))
         }
         onDataMutated()
     }
@@ -474,6 +526,7 @@ class ShichengRepository(
         var advancedRecurring = false
         var updatedTaskAfterTx: TaskEntity? = null
         val subtaskIdsToInvalidate = mutableListOf<Long>()
+        val completedSubtasksForMit = mutableListOf<Pair<Long, String>>()
 
         db.withTransaction {
             if (task.status == TaskStatus.ARCHIVED || task.status == TaskStatus.TRASHED) {
@@ -513,6 +566,7 @@ class ShichengRepository(
                     val subs = taskDao.getSubtasksOnce(taskId)
                     subs.forEach { sub ->
                         subtaskIdsToInvalidate.add(sub.id)
+                        completedSubtasksForMit.add(MitTargetId.forSubtask(sub.id) to sub.title)
                         if (!sub.recurrenceRule.isNullOrBlank() && sub.dueAt != null) {
                             val subDate = DateTimeUtil.fromMillis(sub.dueAt)
                             val subAnchor = sub.recurrenceAnchorDate?.let { DateYmd.parse(it) } ?: subDate
@@ -557,7 +611,10 @@ class ShichengRepository(
                     val patched = task.copy(status = TaskStatus.DONE, completedAt = now, updatedAt = now)
                     taskDao.updateTask(patched)
                     updatedTaskAfterTx = patched
-                    taskDao.getSubtasksOnce(taskId).forEach { subtaskIdsToInvalidate.add(it.id) }
+                    taskDao.getSubtasksOnce(taskId).forEach { sub ->
+                        subtaskIdsToInvalidate.add(sub.id)
+                        completedSubtasksForMit.add(MitTargetId.forSubtask(sub.id) to sub.title)
+                    }
                     taskDao.setAllSubtasksDone(taskId, true)
                     taskDao.upsertCompletedTaskRecord(
                         CompletedTaskRecordEntity(
@@ -576,7 +633,10 @@ class ShichengRepository(
                 taskDao.updateTask(patched)
                 updatedTaskAfterTx = patched
                 // Confirmed rule: completing parent auto-completes all subtasks!
-                taskDao.getSubtasksOnce(taskId).forEach { subtaskIdsToInvalidate.add(it.id) }
+                taskDao.getSubtasksOnce(taskId).forEach { sub ->
+                    subtaskIdsToInvalidate.add(sub.id)
+                    completedSubtasksForMit.add(MitTargetId.forSubtask(sub.id) to sub.title)
+                }
                 taskDao.setAllSubtasksDone(taskId, true)
                 taskDao.upsertCompletedTaskRecord(
                     CompletedTaskRecordEntity(
@@ -596,7 +656,10 @@ class ShichengRepository(
             }
         }
         if (markedDoneNow) {
-            recordMitCompletionIfApplicable(task.id, task.title, todayIso)
+            recordMitCompletionsIfApplicable(
+                items = listOf(task.id to task.title) + completedSubtasksForMit,
+                todayIso = todayIso
+            )
             if (!skipPostHooks && prereqMap.isNotEmpty()) {
                 val preloadedTasks = cachedTasksById
                 val preloadedSubtasks = cachedSubtasksById
@@ -659,12 +722,22 @@ class ShichengRepository(
     }
 
     private suspend fun recordMitCompletionIfApplicable(rawMitId: Long, title: String, todayIso: String) {
+        recordMitCompletionsIfApplicable(listOf(rawMitId to title), todayIso)
+    }
+
+    private suspend fun recordMitCompletionsIfApplicable(items: List<Pair<Long, String>>, todayIso: String) {
+        if (items.isEmpty()) return
         val pref = prefs.getSnapshot()
-        if (pref.dailyMitDateIso != todayIso || rawMitId !in pref.dailyMitTaskIds) return
+        if (pref.dailyMitDateIso != todayIso) return
+        val matched = items.filter { (rawMitId, _) -> rawMitId in pref.dailyMitTaskIds }
+        if (matched.isEmpty()) return
         val existingSnaps = CompletedTaskLedger.parseMitDoneSnapshots(pref.dailyMitDoneSnapshotsJson, todayIso)
         val donePairs = LinkedHashMap<Long, String>()
         existingSnaps.forEach { donePairs[it.taskId] = it.title }
-        donePairs[rawMitId] = title.ifBlank { "(无标题)" }
+        matched.forEach { (rawMitId, title) ->
+            val fallback = if (rawMitId < 0L) "(无标题子任务)" else "(无标题)"
+            donePairs[rawMitId] = title.ifBlank { fallback }
+        }
 
         var anyUndoneLive = false
         for (id in pref.dailyMitTaskIds) {
@@ -785,7 +858,8 @@ class ShichengRepository(
         val task = taskDao.getTaskById(taskId) ?: return null
         if (task.status == TaskStatus.TRASHED || task.status == TaskStatus.PURGED_HIDDEN) return null
         val now = System.currentTimeMillis()
-        val subIds = taskDao.getSubtasksOnce(taskId).map { it.id }
+        val subs = taskDao.getSubtasksOnce(taskId)
+        val subIds = subs.map { it.id }
         var linkedTimeboxes: List<CalendarEventEntity> = emptyList()
         db.withTransaction {
             if (!task.isNote && task.completedAt != null) {
@@ -815,8 +889,18 @@ class ShichengRepository(
                 linkedTimeboxes.map { it.id }.chunked(500).forEach { calDao.deleteEventsByIds(it) }
             }
         }
-        if (!task.isNote && task.completedAt != null) {
-            recordMitCompletionIfApplicable(task.id, task.title, DateTimeUtil.today().toIsoString())
+        if (!task.isNote) {
+            val mitSyncItems = buildList {
+                if (task.completedAt != null) add(task.id to task.title)
+                subs.forEach { sub ->
+                    if (sub.isDone || task.completedAt != null) {
+                        add(MitTargetId.forSubtask(sub.id) to sub.title)
+                    }
+                }
+            }
+            if (mitSyncItems.isNotEmpty()) {
+                recordMitCompletionsIfApplicable(mitSyncItems, DateTimeUtil.today().toIsoString())
+            }
         }
         onSourceInvalidated("task", taskId)
         subIds.forEach { onSourceInvalidated("subtask", it) }
@@ -902,20 +986,33 @@ class ShichengRepository(
      */
     suspend fun deleteTaskPermanently(taskId: Long, forceImmediate: Boolean = false) {
         val task = taskDao.getTaskById(taskId) ?: return
-        val subIds = taskDao.getSubtasksOnce(taskId).map { it.id }
+        val subs = taskDao.getSubtasksOnce(taskId)
+        val subIds = subs.map { it.id }
         val delayDays = if (forceImmediate) 0 else prefs.getSnapshot().trashPurgeDelayDays
         val now = System.currentTimeMillis()
-        if (!task.isNote && task.completedAt != null) {
-            taskDao.upsertCompletedTaskRecord(
-                CompletedTaskRecordEntity(
-                    taskId = task.id,
-                    title = task.title,
-                    tagsCsv = task.tagsCsv,
-                    createdAt = task.createdAt,
-                    completedAt = task.completedAt
+        if (!task.isNote) {
+            if (task.completedAt != null) {
+                taskDao.upsertCompletedTaskRecord(
+                    CompletedTaskRecordEntity(
+                        taskId = task.id,
+                        title = task.title,
+                        tagsCsv = task.tagsCsv,
+                        createdAt = task.createdAt,
+                        completedAt = task.completedAt
+                    )
                 )
-            )
-            recordMitCompletionIfApplicable(task.id, task.title, DateTimeUtil.today().toIsoString())
+            }
+            val mitSyncItems = buildList {
+                if (task.completedAt != null) add(task.id to task.title)
+                subs.forEach { sub ->
+                    if (sub.isDone || task.completedAt != null) {
+                        add(MitTargetId.forSubtask(sub.id) to sub.title)
+                    }
+                }
+            }
+            if (mitSyncItems.isNotEmpty()) {
+                recordMitCompletionsIfApplicable(mitSyncItems, DateTimeUtil.today().toIsoString())
+            }
         }
         if (delayDays > 0) {
             db.withTransaction {
@@ -985,6 +1082,7 @@ class ShichengRepository(
             exceptions.add(instanceDate)
             val updatedExceptionsCsv = RecurrenceEngine.serializeExceptions(exceptions)
             val currentDueDate = task.dueAt?.let { DateTimeUtil.fromMillis(it) }
+            val subIdsToInvalidate = mutableListOf<Long>()
             if (currentDueDate == null || currentDueDate == instanceDate) {
                 val nextDate = RecurrenceEngine.nextOccurrenceAfter(anchor, instanceDate, rule, exceptions)
                 if (nextDate == null) {
@@ -995,13 +1093,30 @@ class ShichengRepository(
                         val hm = DateTimeUtil.timeFromMillis(task.dueAt)
                         nextDate.toMillisAt(hm.hour, hm.minute)
                     }
-                    taskDao.updateTask(task.copy(dueAt = nextDue, exceptionDatesCsv = updatedExceptionsCsv, updatedAt = now))
+                    db.withTransaction {
+                        taskDao.updateTask(
+                            task.copy(
+                                dueAt = nextDue,
+                                progress = 0,
+                                exceptionDatesCsv = updatedExceptionsCsv,
+                                updatedAt = now
+                            )
+                        )
+                        val subs = taskDao.getSubtasksOnce(taskId)
+                        subs.forEach { sub ->
+                            if (sub.recurrenceRule.isNullOrBlank()) {
+                                taskDao.updateSubtask(sub.copy(isDone = false, progress = 0, updatedAt = now))
+                                subIdsToInvalidate.add(sub.id)
+                            }
+                        }
+                    }
                 }
             } else {
                 // Deleting a future occurrence: record exception without skipping earlier pending occurrences
                 taskDao.updateTask(task.copy(exceptionDatesCsv = updatedExceptionsCsv, updatedAt = now))
             }
             onSourceInvalidated("task", taskId)
+            subIdsToInvalidate.forEach { onSourceInvalidated("subtask", it) }
             onDataMutated()
             val warn = if (exceptions.size >= RecurrenceEngine.EXCEPTION_WARN_THRESHOLD) {
                 "该重复日程的例外已接近上限（${exceptions.size}/200 条），建议后续改用「此实例及以后」"
@@ -1311,17 +1426,24 @@ class ShichengRepository(
             ids.forEach { id ->
                 val t = taskMap[id] ?: return@forEach
                 if (t.status != TaskStatus.TRASHED && t.status != TaskStatus.PURGED_HIDDEN) {
-                    if (!t.isNote && t.completedAt != null) {
-                        taskDao.upsertCompletedTaskRecord(
-                            CompletedTaskRecordEntity(
-                                taskId = t.id,
-                                title = t.title,
-                                tagsCsv = t.tagsCsv,
-                                createdAt = t.createdAt,
-                                completedAt = t.completedAt
+                    if (!t.isNote) {
+                        if (t.completedAt != null) {
+                            taskDao.upsertCompletedTaskRecord(
+                                CompletedTaskRecordEntity(
+                                    taskId = t.id,
+                                    title = t.title,
+                                    tagsCsv = t.tagsCsv,
+                                    createdAt = t.createdAt,
+                                    completedAt = t.completedAt
+                                )
                             )
-                        )
-                        doneTasksToSync.add(t.id to t.title)
+                            doneTasksToSync.add(t.id to t.title)
+                        }
+                        subtasksByTaskId[id]?.forEach { sub ->
+                            if (sub.isDone || t.completedAt != null) {
+                                doneTasksToSync.add(MitTargetId.forSubtask(sub.id) to sub.title)
+                            }
+                        }
                     }
                     taskDao.updateTask(t.copy(status = TaskStatus.TRASHED, isPinned = false, pinnedAt = 0L, updatedAt = now))
                     trashedTaskIds.add(id)
@@ -1339,10 +1461,7 @@ class ShichengRepository(
             }
         }
         if (doneTasksToSync.isNotEmpty()) {
-            val todayIso = DateTimeUtil.today().toIsoString()
-            doneTasksToSync.forEach { (id, title) ->
-                recordMitCompletionIfApplicable(id, title, todayIso)
-            }
+            recordMitCompletionsIfApplicable(doneTasksToSync, DateTimeUtil.today().toIsoString())
         }
         ids.forEach { onSourceInvalidated("task", it) }
         subtaskIdsToInvalidate.forEach { onSourceInvalidated("subtask", it) }
@@ -1397,19 +1516,30 @@ class ShichengRepository(
                 if (task.status != TaskStatus.TRASHED && task.status != TaskStatus.PURGED_HIDDEN) {
                     anyActiveDeleted = true
                 }
-                val subIds = subtasksByTaskId[taskId]?.map { it.id }.orEmpty()
-                if (!task.isNote && task.completedAt != null) {
-                    taskDao.upsertCompletedTaskRecord(
-                        CompletedTaskRecordEntity(
-                            taskId = task.id,
-                            title = task.title,
-                            tagsCsv = task.tagsCsv,
-                            createdAt = task.createdAt,
-                            completedAt = task.completedAt
+                val taskSubs = subtasksByTaskId[taskId].orEmpty()
+                val subIds = taskSubs.map { it.id }
+                if (!task.isNote) {
+                    if (task.completedAt != null) {
+                        taskDao.upsertCompletedTaskRecord(
+                            CompletedTaskRecordEntity(
+                                taskId = task.id,
+                                title = task.title,
+                                tagsCsv = task.tagsCsv,
+                                createdAt = task.createdAt,
+                                completedAt = task.completedAt
+                            )
                         )
-                    )
-                    if (pref.dailyMitDateIso == todayIso && task.id in pref.dailyMitTaskIds) {
-                        mitCandidates.add(task.id to task.title)
+                        if (pref.dailyMitDateIso == todayIso && task.id in pref.dailyMitTaskIds) {
+                            mitCandidates.add(task.id to task.title)
+                        }
+                    }
+                    if (pref.dailyMitDateIso == todayIso) {
+                        taskSubs.forEach { sub ->
+                            val subMitId = MitTargetId.forSubtask(sub.id)
+                            if ((sub.isDone || task.completedAt != null) && subMitId in pref.dailyMitTaskIds) {
+                                mitCandidates.add(subMitId to sub.title)
+                            }
+                        }
                     }
                 }
                 if (delayDays > 0) {
@@ -1440,7 +1570,9 @@ class ShichengRepository(
             }
         }
         if (taskIdsProcessed.isEmpty()) return 0
-        mitCandidates.forEach { (id, title) -> recordMitCompletionIfApplicable(id, title, todayIso) }
+        if (mitCandidates.isNotEmpty()) {
+            recordMitCompletionsIfApplicable(mitCandidates, todayIso)
+        }
         filesToDelete.forEach { path -> runCatching { File(path).delete() } }
         if (nodeIdsToPrune.isNotEmpty()) {
             val deletedTaskIds = nodeIdsToPrune.filter { it > 0L }
@@ -2234,6 +2366,25 @@ class ShichengRepository(
             TaskQuadrant.fromPriority(template.priority)
         }
         val normalizedPriority = TaskQuadrant.toPriority(normalizedQuadrant)
+        val sanitizedRemindersJson = if (template.hasDueTime) {
+            template.remindersJson
+        } else {
+            val kept = JSONArray()
+            runCatching {
+                val arr = JSONArray(template.remindersJson)
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val offset = obj.optInt("offset", 0)
+                    val rawAbs = obj.optString("abs").takeIf { it.isNotBlank() }
+                    if (offset == TaskReminderEngine.OFFSET_CUSTOM_DATETIME &&
+                        TaskReminderEngine.parseDateTimeMillis(rawAbs) != null
+                    ) {
+                        kept.put(obj)
+                    }
+                }
+            }
+            kept.toString()
+        }
         val normalized = template.copy(
             name = cleanName,
             title = cleanTitle,
@@ -2242,7 +2393,7 @@ class ShichengRepository(
             quadrant = normalizedQuadrant,
             tagsCsv = parseTagNames(template.tagsCsv).joinToString(","),
             recurrenceRule = if (template.hasDueTime) template.recurrenceRule else null,
-            remindersJson = if (template.hasDueTime) template.remindersJson else "[]"
+            remindersJson = sanitizedRemindersJson
         )
         val id = if (normalized.id > 0L) {
             orgDao.updateTemplate(normalized)
@@ -2621,9 +2772,12 @@ class ShichengRepository(
 
     suspend fun incrementNumericHabitExtra(habitId: Long, date: DateYmd = DateTimeUtil.today()): Int? {
         val iso = date.toIsoString()
+        val today = DateTimeUtil.today()
         val nextVal = db.withTransaction {
             val habit = habitDao.getHabitById(habitId) ?: return@withTransaction null
             if (!habit.isNumeric) return@withTransaction null
+            val freezes = habitDao.getFreezesForHabitOnce(habitId)
+            if (HabitStatsEngine.isFrozenOn(freezes, date) != null) return@withTransaction null
             val existing = habitDao.getLogForDate(habitId, iso)
             val curVal = if (existing != null && !existing.isSkipped) existing.value else 0
             val computed = curVal + habit.stepValue.coerceAtLeast(1)
@@ -2636,6 +2790,7 @@ class ShichengRepository(
                     isSkipped = false
                 )
             )
+            advanceHabitCycleIfCompleted(habit, date, freezes, today)
             computed
         } ?: return null
         evaluateAndLockAchievements()
@@ -2963,6 +3118,14 @@ class ShichengRepository(
         onDataMutated()
     }
 
+    private suspend fun clearPinnedGoalIfCountdownDeleted(deletedIds: Collection<Long>) {
+        if (deletedIds.isEmpty()) return
+        val pinnedId = prefs.getSnapshot().pinnedGoalCountdownId
+        if (pinnedId > 0L && pinnedId in deletedIds) {
+            prefs.setPinnedGoalCountdown(-1L, "")
+        }
+    }
+
     suspend fun deleteCountdownPermanently(id: Long, forceImmediate: Boolean = false) {
         val item = utilDao.getCountdownById(id) ?: return
         val wasAlarmActive = !item.isTrashed && item.purgedAt == null &&
@@ -2973,6 +3136,7 @@ class ShichengRepository(
             utilDao.updateCountdown(item.copy(isTrashed = true, trashedAt = item.trashedAt ?: now, purgedAt = now))
         } else {
             utilDao.deleteCountdownById(id)
+            clearPinnedGoalIfCountdownDeleted(listOf(id))
         }
         onSourceInvalidated("countdown", id)
         if (wasAlarmActive) onDataMutated() else onDataMutatedNoAlarms()
@@ -2991,6 +3155,7 @@ class ShichengRepository(
             }
         } else {
             utilDao.deleteAllTrashedCountdowns()
+            clearPinnedGoalIfCountdownDeleted(trashed.map { it.id })
         }
         trashed.forEach { onSourceInvalidated("countdown", it.id) }
         onDataMutatedNoAlarms()
@@ -3000,6 +3165,7 @@ class ShichengRepository(
     suspend fun deleteCountdownForUndo(id: Long): UndoSnapshot.DeletedCountdown? {
         val item = utilDao.getCountdownById(id) ?: return null
         utilDao.deleteCountdownById(id)
+        clearPinnedGoalIfCountdownDeleted(listOf(id))
         onSourceInvalidated("countdown", id)
         onDataMutated()
         return UndoSnapshot.DeletedCountdown(item)
@@ -3294,6 +3460,9 @@ class ShichengRepository(
             }
             if (hiddenHabits.isNotEmpty()) {
                 prefs.pruneDeletedHabitPreferences(hiddenHabits.map { it.id })
+            }
+            if (hiddenCountdowns.isNotEmpty()) {
+                clearPinnedGoalIfCountdownDeleted(hiddenCountdowns.map { it.id })
             }
         }
 

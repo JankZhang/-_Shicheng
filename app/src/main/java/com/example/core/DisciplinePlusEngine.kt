@@ -281,6 +281,7 @@ object DisciplinePlusEngine {
         // Date (supports Year / Month / Day, relative year/month/day, and weekdays)
         var parsedDate: DateYmd? = null
         var dateLabel: String? = null
+        var impliedPeriod: String? = null
         val ymdMatch = YEAR_MONTH_DAY_REGEX.find(text)
         val nextYearMdMatch = if (ymdMatch == null) NEXT_YEAR_MD_REGEX.find(text) else null
         val nextYearMMatch = if (ymdMatch == null && nextYearMdMatch == null) NEXT_YEAR_M_REGEX.find(text) else null
@@ -392,11 +393,14 @@ object DisciplinePlusEngine {
             }
             text.contains("明天") || text.contains("明早") || text.contains("明晚") -> {
                 parsedDate = today.plusDays(1); dateLabel = "明天"
-                text = text.replace("明天", " ").replace("明早", "上午 ").replace("明晚", "晚上 ")
+                if (text.contains("明晚")) impliedPeriod = "晚上"
+                else if (text.contains("明早")) impliedPeriod = "上午"
+                text = text.replace("明天", " ").replace("明早", " ").replace("明晚", " ")
             }
             text.contains("今天") || text.contains("今日") || text.contains("今晚") -> {
                 parsedDate = today; dateLabel = "今天"
-                text = text.replace("今天", " ").replace("今日", " ").replace("今晚", "晚上 ")
+                if (text.contains("今晚")) impliedPeriod = "晚上"
+                text = text.replace("今天", " ").replace("今日", " ").replace("今晚", " ")
             }
             text.contains("后年") -> {
                 val y = today.year + 2
@@ -465,7 +469,7 @@ object DisciplinePlusEngine {
         var parsedTime: TimeHm? = null
         val colonMatch = TIME_COLON_REGEX.find(text)
         if (colonMatch != null) {
-            val period = colonMatch.groupValues[1]
+            val period = colonMatch.groupValues[1].ifEmpty { impliedPeriod.orEmpty() }
             var h = colonMatch.groupValues[2].toIntOrNull() ?: -1
             val min = colonMatch.groupValues[3].toIntOrNull() ?: -1
             if (h in 0..23 && min in 0..59) {
@@ -476,7 +480,7 @@ object DisciplinePlusEngine {
         } else {
             val cnMatch = TIME_CN_REGEX.find(text)
             if (cnMatch != null) {
-                val period = cnMatch.groupValues[1]
+                val period = cnMatch.groupValues[1].ifEmpty { impliedPeriod.orEmpty() }
                 var h = cnMatch.groupValues[2].toIntOrNull() ?: -1
                 val isHalf = cnMatch.groupValues[3] == "半"
                 val min = if (isHalf) 30 else (cnMatch.groupValues[4].toIntOrNull() ?: 0)

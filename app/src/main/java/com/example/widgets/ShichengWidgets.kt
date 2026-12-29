@@ -1179,20 +1179,65 @@ class WidgetActionReceiver : BroadcastReceiver() {
                         bus.refreshAgendaWidgetNow()
                         bus.refreshQuadHubNow()
                     }
+                    ACTION_TOGGLE_SUBTASK -> if (id > 0) {
+                        val before = app.container.repository.getSubtaskById(id)
+                        if (before != null) {
+                            val preToggleNow = System.currentTimeMillis()
+                            val expectedRecordId = if (!before.isDone && !before.recurrenceRule.isNullOrBlank()) {
+                                val curDate = DateTimeUtil.fromMillis(before.dueAt ?: preToggleNow)
+                                com.example.core.CompletedTaskLedger.recurringSubtaskOccurrenceRecordId(before.id, curDate)
+                            } else null
+                            val resultMsg = app.container.repository.updateSubtask(before.copy(isDone = !before.isDone))
+                            if (resultMsg != null && resultMsg.startsWith("🔒")) {
+                                withContext(Dispatchers.Main) {
+                                    android.widget.Toast.makeText(context.applicationContext, resultMsg, android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            } else if (!before.isDone) {
+                                WidgetInstanceStore.recordTaskUndo(
+                                    WidgetTaskUndoState(
+                                        taskId = before.id,
+                                        title = before.title.ifBlank { "无标题子任务" },
+                                        previousStatus = TaskStatus.TODO,
+                                        previousDueAt = before.dueAt,
+                                        previousCompletedAt = null,
+                                        previousProgress = before.progress,
+                                        previousSubtaskStates = emptyMap(),
+                                        completedRecordIdToDelete = expectedRecordId,
+                                        expiresAtMs = System.currentTimeMillis() + 6_500L,
+                                        isSubtask = true
+                                    )
+                                )
+                                bus.scheduleTaskUndoAutoDismiss(6_500L)
+                            }
+                        }
+                        bus.refreshTasksWidgetNow()
+                        bus.refreshAgendaWidgetNow()
+                        bus.refreshQuadHubNow()
+                    }
                     ACTION_UNDO_TASK -> {
                         val snap = WidgetInstanceStore.peekActiveTaskUndo()
                         if (snap != null && (id <= 0L || snap.taskId == id)) {
                             bus.cancelTaskUndoAutoDismiss()
                             WidgetInstanceStore.clearTaskUndo()
-                            app.container.repository.restoreTaskSnapshotForUndo(
-                                taskId = snap.taskId,
-                                previousStatus = snap.previousStatus,
-                                previousDueAt = snap.previousDueAt,
-                                previousCompletedAt = snap.previousCompletedAt,
-                                previousProgress = snap.previousProgress,
-                                previousSubtaskStates = snap.previousSubtaskStates,
-                                completedRecordIdToDelete = snap.completedRecordIdToDelete
-                            )
+                            if (snap.isSubtask) {
+                                app.container.repository.restoreSubtaskSnapshotForUndo(
+                                    subtaskId = snap.taskId,
+                                    previousIsDone = false,
+                                    previousDueAt = snap.previousDueAt,
+                                    previousProgress = snap.previousProgress,
+                                    completedRecordIdToDelete = snap.completedRecordIdToDelete
+                                )
+                            } else {
+                                app.container.repository.restoreTaskSnapshotForUndo(
+                                    taskId = snap.taskId,
+                                    previousStatus = snap.previousStatus,
+                                    previousDueAt = snap.previousDueAt,
+                                    previousCompletedAt = snap.previousCompletedAt,
+                                    previousProgress = snap.previousProgress,
+                                    previousSubtaskStates = snap.previousSubtaskStates,
+                                    completedRecordIdToDelete = snap.completedRecordIdToDelete
+                                )
+                            }
                         } else {
                             WidgetInstanceStore.clearTaskUndo()
                         }
@@ -1374,6 +1419,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
         const val EXTRA_WIDGET_ID = "widget_instance_id"
         const val ACTION_OPEN_ROUTE = "com.example.shicheng.WIDGET_OPEN_ROUTE"
         const val ACTION_TOGGLE_TASK = "com.example.shicheng.WIDGET_TOGGLE_TASK"
+        const val ACTION_TOGGLE_SUBTASK = "com.example.shicheng.WIDGET_TOGGLE_SUBTASK"
         const val ACTION_UNDO_TASK = "com.example.shicheng.WIDGET_UNDO_TASK"
         const val ACTION_CHECKIN_HABIT = "com.example.shicheng.WIDGET_CHECKIN_HABIT"
         const val ACTION_FOCUS_START = "com.example.shicheng.WIDGET_FOCUS_START"

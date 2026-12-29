@@ -402,18 +402,20 @@ object MomentumProEngine {
             .groupingBy { it }
             .eachCount()
 
+        val occurrenceCountByTask = LinkedHashMap<Long, Int>()
+        CompletedTaskLedger.mergeCompletedTasks(tasks, completedRecords).forEach { t ->
+            val resolvedTaskId = CompletedTaskLedger.decodeRecurringTaskId(t.id) ?: t.id
+            occurrenceCountByTask[resolvedTaskId] = (occurrenceCountByTask[resolvedTaskId] ?: 0) + 1
+        }
         var samples = 0
         var sumEst = 0
         var sumAct = 0
-        val seenCalibrationTaskIds = HashSet<Long>()
-        CompletedTaskLedger.mergeCompletedTasks(tasks, completedRecords).forEach { t ->
-            val resolvedTaskId = CompletedTaskLedger.decodeRecurringTaskId(t.id) ?: t.id
-            if (!seenCalibrationTaskIds.add(resolvedTaskId)) return@forEach
+        occurrenceCountByTask.forEach { (resolvedTaskId, occurrenceCount) ->
             val est = estimatedPomos[resolvedTaskId] ?: return@forEach
             val act = actualByTask[resolvedTaskId] ?: return@forEach
-            if (est > 0 && act > 0) {
-                samples++
-                sumEst += est
+            if (est > 0 && act > 0 && occurrenceCount > 0) {
+                samples += occurrenceCount
+                sumEst += est * occurrenceCount
                 sumAct += act
             }
         }
@@ -638,8 +640,8 @@ object MomentumProEngine {
         var litCount = 0
         val statuses = List(duration) { offset ->
             val d = start.plusDays(offset)
-            val lit = litDays[offset]
-            if (lit && startEpoch + offset <= todayEpoch) litCount++
+            val lit = litDays[offset] && (startEpoch + offset <= todayEpoch)
+            if (lit) litCount++
             d to lit
         }
         val elapsed = ((todayEpoch - startEpoch).toInt() + 1).coerceIn(1, duration)

@@ -21,6 +21,25 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.6.3",
+            versionCode = 217,
+            releaseTime = "2026-12-28 18:15",
+            headline = "第十八轮全链路逻辑优化：子任务 MIT 联动与小组件勾选、重复任务跳过重置、NLP 标题防污染、习惯提醒与时间校准精度升级",
+            items = listOf(
+                ChangelogItem("修复", "完成、移入回收站或永久删除父任务时同步更新其下今日 MIT 子任务的完成快照，撤销完成时同步清除对应子任务快照，确保今日要事进度与全清状态准确"),
+                ChangelogItem("修复", "跳过或删除当前重复任务单次实例（scope=0）推进到下一次时，同步将任务 progress 与非重复子任务的完成态/进度归零并刷新提醒"),
+                ChangelogItem("修复", "批量速添自然语言解析改用隐含时段标记处理「明早 / 明晚 / 今晚」，未跟具体钟点时不再向任务标题残留「上午 / 晚上」字样"),
+                ChangelogItem("修复", "无截止时间模板保存（saveTemplate）保留合法的自定义日期时间提醒（OFFSET_CUSTOM_DATETIME），与模板套用和由任务另存为模板保持一致"),
+                ChangelogItem("优化", "桌面「今日任务」小组件中由子任务 MIT 驱动的行改为勾选对应子任务并支持 6.5 秒快捷撤销（含重复子任务完成记录回滚），避免误勾直接完结整个父任务"),
+                ChangelogItem("修复", "习惯提醒调度在今日已跳过（isTodaySkipped）时跳过当日剩余时段，并在存在超过 30 天的有限期冻结时自动跨过冻结期定位解冻后的首个提醒，避免提醒链断裂"),
+                ChangelogItem("修复", "数值型习惯额外加一（incrementNumericHabitExtra）补齐冻结期拦截与目标周期达标自动推进校验"),
+                ChangelogItem("修复", "时间感校准统计（computeTimeCalibrationStats）按重复任务实际完成次数乘以单次预估番茄数，消除重复任务累计实际投入与单次预估错配带来的偏差"),
+                ChangelogItem("修复", "自律契约进度（evaluateContractProgress）对未来日期在 dayStatuses 中同步屏蔽点亮状态，确保日历点亮视图与 litDaysCount 口径一致"),
+                ChangelogItem("修复", "重复规则解析（RecurrenceEngine）放行 BYSETPOS 的 -5..-1 负序值，并补齐每月第 N/倒数第 N 个星期几及负序号的中文可读摘要"),
+                ChangelogItem("修复", "永久删除、清空回收站或到期清理倒数日时自动清理悬空的目标牵引绑定（pinnedGoalCountdownId），避免失效倒数日残留")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.6.2",
             versionCode = 216,
             releaseTime = "2026-12-28 04:40",

@@ -144,7 +144,7 @@ object RecurrenceEngine {
                 }
                 "BYMONTH" -> byMonth = v.toIntOrNull()?.takeIf { it in 1..12 } ?: return null
                 "BYMONTHDAY" -> byMonthDay = v.toIntOrNull()?.takeIf { it == -1 || it in 1..31 } ?: return null
-                "BYSETPOS" -> bySetPos = v.toIntOrNull()?.takeIf { it in -1..5 && it != 0 } ?: return null
+                "BYSETPOS" -> bySetPos = v.toIntOrNull()?.takeIf { it in -5..5 && it != 0 } ?: return null
                 "COUNT" -> count = v.toIntOrNull()?.takeIf { it > 0 } ?: return null
                 "UNTIL" -> {
                     until = DateYmd.parse(v) ?: parseCompactDate(v) ?: return null
@@ -320,6 +320,11 @@ object RecurrenceEngine {
                         "每${parsed.interval}周（" + parsed.byDays.joinToString("、") { DateTimeUtil.weekdayShortCn(it) } + "）"
                     }
                     parsed.freq == "WEEKLY" -> "每${parsed.interval}周"
+                    parsed.freq == "MONTHLY" && parsed.bySetPos != null && parsed.byDays.isNotEmpty() -> {
+                        val prefix = if (parsed.interval == 1) "每月" else "每${parsed.interval}个月"
+                        val daysLabel = parsed.byDays.joinToString("、") { DateTimeUtil.weekdayFullCn(it) }
+                        "${prefix}${formatOrdinalCn(parsed.bySetPos)}${daysLabel}"
+                    }
                     parsed.freq == "MONTHLY" && parsed.byMonthDay == -1 && parsed.interval == 1 -> "每月最后一天"
                     parsed.freq == "MONTHLY" && parsed.byMonthDay == -1 -> "每${parsed.interval}个月最后一天"
                     parsed.freq == "MONTHLY" && parsed.interval == 1 -> {
@@ -329,7 +334,7 @@ object RecurrenceEngine {
                         if (parsed.byMonthDay != null) "每${parsed.interval}个月${parsed.byMonthDay}日" else "每${parsed.interval}个月"
                     }
                     parsed.freq == "YEARLY" && parsed.bySetPos != null && parsed.byDays.size == 1 && parsed.byMonth != null -> {
-                        val nthLabel = if (parsed.bySetPos == -1) "最后一个" else "第${parsed.bySetPos}个"
+                        val nthLabel = formatOrdinalCn(parsed.bySetPos)
                         val prefix = if (parsed.interval == 1) "每年" else "每${parsed.interval}年"
                         "${prefix}${parsed.byMonth}月${nthLabel}${DateTimeUtil.weekdayFullCn(parsed.byDays.first())}"
                     }
@@ -351,6 +356,12 @@ object RecurrenceEngine {
                 appendBounds(base, parsed.until, parsed.count)
             }
         }
+    }
+
+    private fun formatOrdinalCn(pos: Int): String = when {
+        pos == -1 -> "最后一个"
+        pos < -1 -> "倒数第${-pos}个"
+        else -> "第${pos}个"
     }
 
     fun truncateUntil(rawRule: String, exclusiveDate: DateYmd): String {

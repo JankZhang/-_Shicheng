@@ -237,8 +237,10 @@ internal object WidgetListQueries {
             val baseTitle = t.title.ifBlank { "(无标题)" }
             val focusSubs = mitSubtasksByParent[t.id].orEmpty()
             val isMit = t.id in mitParentTaskIdsToday
-            val displayTitle = if (t.id !in mitDirectTaskIds && focusSubs.isNotEmpty()) {
-                val subTitle = focusSubs.first().title.ifBlank { "(无标题子任务)" }
+            val targetMitSub = if (t.id !in mitDirectTaskIds && focusSubs.isNotEmpty()) focusSubs.first() else null
+            val targetMitSubId = targetMitSub?.subtaskId
+            val displayTitle = if (targetMitSub != null) {
+                val subTitle = targetMitSub.title.ifBlank { "(无标题子任务)" }
                 if (focusSubs.size > 1) "$subTitle (+${focusSubs.size - 1}) · $baseTitle" else "$subTitle · $baseTitle"
             } else {
                 baseTitle
@@ -248,12 +250,20 @@ internal object WidgetListQueries {
                 t.isPinned -> WidgetThemeResolver.buildPinnedText("", "[置顶] ", displayTitle, palette.pinnedText)
                 else -> displayTitle
             }
-            val prioColor = WidgetThemeResolver.priorityColor(t.effectivePriority(), palette.isDark, palette.secondaryText)
+            val prioColor = if (targetMitSub != null) {
+                WidgetThemeResolver.priorityColor(targetMitSub.priority, palette.isDark, palette.secondaryText)
+            } else {
+                WidgetThemeResolver.priorityColor(t.effectivePriority(), palette.isDark, palette.secondaryText)
+            }
             WidgetListRowModel(
-                stableId = t.id,
+                stableId = targetMitSubId?.let { -it } ?: t.id,
                 actionGlyph = "☐",
                 actionColor = prioColor,
-                actionIntent = actionFillIn(WidgetActionReceiver.ACTION_TOGGLE_TASK, t.id),
+                actionIntent = if (targetMitSubId != null) {
+                    actionFillIn(WidgetActionReceiver.ACTION_TOGGLE_SUBTASK, targetMitSubId)
+                } else {
+                    actionFillIn(WidgetActionReceiver.ACTION_TOGGLE_TASK, t.id)
+                },
                 bodyText = body,
                 bodyColor = palette.primaryText,
                 bodyIntent = openRouteFillIn(DeepLinkRouter.ROUTE_TASK_EDITOR, t.id),

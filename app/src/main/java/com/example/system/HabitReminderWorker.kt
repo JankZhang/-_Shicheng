@@ -122,25 +122,42 @@ object HabitReminderWorkManager {
         }
 
         val startOffset = if (skipToday) 1 else 0
-        for (dOff in startOffset..30) {
-            val curEpoch = todayEpoch + dOff
-            val dow = (((curEpoch + 3L) % 7L + 7L) % 7L).toInt() + 1
-            if ((scheduledMask and (1 shl dow)) == 0) continue
-            var frozen = false
+        var curEpoch = todayEpoch + startOffset
+        var maxFiniteFreezeEnd = todayEpoch
+        for (i in 0 until freezeCount) {
+            if (freezeStarts[i] <= curEpoch && freezeEnds[i] == Long.MAX_VALUE) {
+                return null
+            }
+            if (freezeEnds[i] != Long.MAX_VALUE && freezeEnds[i] > maxFiniteFreezeEnd) {
+                maxFiniteFreezeEnd = freezeEnds[i]
+            }
+        }
+        val maxSearchEpoch = maxOf(todayEpoch + 30L, maxFiniteFreezeEnd + 14L)
+        var iterations = 0
+        while (curEpoch <= maxSearchEpoch && iterations < 400) {
+            iterations++
+            var jumpedFreeze = false
             for (i in 0 until freezeCount) {
                 if (curEpoch >= freezeStarts[i] && curEpoch <= freezeEnds[i]) {
-                    frozen = true
+                    if (freezeEnds[i] == Long.MAX_VALUE) return null
+                    curEpoch = freezeEnds[i] + 1L
+                    jumpedFreeze = true
                     break
                 }
             }
-            if (frozen) continue
-            val d = today.plusDays(dOff)
-            for (hm in times) {
-                val triggerMillis = d.toMillisAt(hm.hour, hm.minute)
-                if (triggerMillis > nowMillis) {
-                    return triggerMillis
+            if (jumpedFreeze) continue
+            val dow = (((curEpoch + 3L) % 7L + 7L) % 7L).toInt() + 1
+            if ((scheduledMask and (1 shl dow)) != 0) {
+                val dOff = (curEpoch - todayEpoch).toInt()
+                val d = today.plusDays(dOff)
+                for (hm in times) {
+                    val triggerMillis = d.toMillisAt(hm.hour, hm.minute)
+                    if (triggerMillis > nowMillis) {
+                        return triggerMillis
+                    }
                 }
             }
+            curEpoch++
         }
         return null
     }
@@ -404,7 +421,7 @@ class HabitReminderWorker(
                 habit = habit,
                 freezes = freezes,
                 nowMillis = nowMs,
-                skipToday = stats.isTodayChecked,
+                skipToday = stats.isTodayChecked || stats.isTodaySkipped,
                 searchAfterMillis = searchAfterMs
             )
         }
