@@ -21,6 +21,22 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.6.9",
+            versionCode = 223,
+            releaseTime = "2026-12-29 02:55",
+            headline = "第二十四轮全链路逻辑优化：欢迎回来冷启动同步、任务与专注链路净化、日历空闲推荐实时化、周规划与模板提醒管理完善",
+            items = listOf(
+                ChangelogItem("修复", "「欢迎回来」弹窗（WelcomeBackSheet）等待任务库首帧数据加载完成后再评估，并实时绑定最新逾期任务数，消除冷启动时逾期数偶发显示为 0 的竞态问题"),
+                ChangelogItem("修复", "任务首页长按无截止日期子任务选择「推迟至明天」时正确补设全天标记（isAllDay = true），与任务编辑页保持一致"),
+                ChangelogItem("修复", "目标牵引关联标签与倒计时目标蓝图在输入、保存及统计引擎全链路统一剥离前导 # 号，避免手输「#标签」导致匹配失效"),
+                ChangelogItem("修复", "「明日第一颗多米诺」自由文本卡片启动专注时传入 null 而非 0L，并在 FocusEngine 统一净化非法绑定任务 ID，避免污染专注记录统计"),
+                ChangelogItem("优化", "日历日视图「待排程任务盒」展开查看今日时按分钟自动刷新当前时间推荐空闲时段，并在点击「排入空闲」时即时重算最新时段，杜绝排入已过时间"),
+                ChangelogItem("优化", "「每周 2 分钟规划仪式」切换步骤或直接完成时自动提交输入框中未点击添加的周目标草稿，同时候选待办补齐按关联任务 ID 去重"),
+                ChangelogItem("优化", "模板编辑器新增已保存的指定时间/每日提醒可视化展示与一键移除，切为「不设截止」时按规则保留独立的指定日期提醒，并将默认收集箱及失效清单 ID 规范化为收集箱"),
+                ChangelogItem("修复", "课程编辑页在编辑已有同组关联课程并清空「教师」字段时，正确同步清空至同组其他课节，同时保留新增课节留空不误清的保护")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.6.8",
             versionCode = 222,
             releaseTime = "2026-12-29 02:25",

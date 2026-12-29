@@ -1252,7 +1252,7 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setPinnedGoalCountdown(countdownId: Long, linkTag: String = "") = ds.edit { p ->
         p[Keys.PINNED_GOAL_COUNTDOWN_ID] = countdownId
-        p[Keys.PINNED_GOAL_LINK_TAG] = linkTag.trim().take(30)
+        p[Keys.PINNED_GOAL_LINK_TAG] = linkTag.trim().trimStart('#').trim().take(30)
     }
 
     suspend fun saveWeeklyBig3(weekIso: String, big3Json: String) = ds.edit { p ->

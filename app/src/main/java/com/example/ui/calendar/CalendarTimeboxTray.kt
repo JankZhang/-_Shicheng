@@ -43,6 +43,7 @@ import com.example.ui.components.EditorialSurfaceCard
 import com.example.ui.components.pressScale
 import com.example.ui.theme.BrandAmber
 import com.example.ui.theme.BrandIndigo
+import kotlinx.coroutines.delay
 
 /**
  * Collapsible Timeboxing Task Tray inside Calendar Day Timeline:
@@ -109,6 +110,20 @@ internal fun DayTimeboxTaskTray(
     }
 
     var expanded by rememberSaveable(date.toIsoString()) { mutableStateOf(false) }
+    var liveNowMinute by remember {
+        mutableIntStateOf(DateTimeUtil.timeFromMillis(System.currentTimeMillis()).totalMinutes())
+    }
+    LaunchedEffect(expanded, date, today) {
+        if (!expanded) return@LaunchedEffect
+        liveNowMinute = DateTimeUtil.timeFromMillis(System.currentTimeMillis()).totalMinutes()
+        if (date != today) return@LaunchedEffect
+        while (true) {
+            val nowMs = System.currentTimeMillis()
+            val waitMs = (60_000L - (nowMs % 60_000L)).coerceAtLeast(1_000L)
+            delay(waitMs)
+            liveNowMinute = DateTimeUtil.timeFromMillis(System.currentTimeMillis()).totalMinutes()
+        }
+    }
     val trayListScrollState = rememberScrollState()
 
     EditorialSurfaceCard(
@@ -180,12 +195,13 @@ internal fun DayTimeboxTaskTray(
                         } else {
                             30
                         }
-                        val slot = remember(date, today, busyIntervals, durationMin) {
+                        val slot = remember(date, today, busyIntervals, durationMin, liveNowMinute) {
                             MotivationAdvancedEngine.findNextFreeTimeboxSlot(
                                 date = date,
                                 durationMinutes = durationMin,
                                 busyIntervals = busyIntervals,
-                                today = today
+                                today = today,
+                                nowMinute = liveNowMinute
                             )
                         }
                         var itemTopLeftInRoot by remember(task.id) { mutableStateOf(Offset.Zero) }
@@ -294,7 +310,15 @@ internal fun DayTimeboxTaskTray(
                                 }
                                 FilledTonalButton(
                                     onClick = {
-                                        onQuickTimeboxTask(task, date, slot.startMinute, slot.endMinute)
+                                        val latestNowMin = DateTimeUtil.timeFromMillis(System.currentTimeMillis()).totalMinutes()
+                                        val freshSlot = MotivationAdvancedEngine.findNextFreeTimeboxSlot(
+                                            date = date,
+                                            durationMinutes = durationMin,
+                                            busyIntervals = busyIntervals,
+                                            today = today,
+                                            nowMinute = latestNowMin
+                                        )
+                                        onQuickTimeboxTask(task, date, freshSlot.startMinute, freshSlot.endMinute)
                                     },
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                     modifier = Modifier

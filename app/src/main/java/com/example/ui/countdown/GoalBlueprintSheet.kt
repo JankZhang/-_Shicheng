@@ -150,7 +150,7 @@ fun GoalBlueprintSheet(
             // Tag input
             OutlinedTextField(
                 value = linkTag,
-                onValueChange = { linkTag = it.take(18).replace(",", "") },
+                onValueChange = { linkTag = it.take(18).replace(",", "").trimStart('#') },
                 label = { Text("统一关联标签（自动打在生成的任务上）") },
                 prefix = { Text("#") },
                 singleLine = true,
@@ -249,7 +249,7 @@ fun GoalBlueprintSheet(
                 onClick = {
                     val chosen = steps.filter { it.selected }
                     if (chosen.isNotEmpty()) {
-                        onCreateBlueprintTasks(chosen, linkTag.trim(), pinAsTraction)
+                        onCreateBlueprintTasks(chosen, linkTag.trim().trimStart('#').trim(), pinAsTraction)
                         onDismiss()
                     }
                 },

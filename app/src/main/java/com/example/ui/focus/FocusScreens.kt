@@ -1893,7 +1893,7 @@ fun FocusScreen(
                         showGoalPickerSheet = false
                         if (selectedCountdownId > 0L) {
                             scope.launch {
-                                vm.prefs.setPinnedGoalCountdown(selectedCountdownId, linkTagInput.trim())
+                                vm.prefs.setPinnedGoalCountdown(selectedCountdownId, linkTagInput.trim().trimStart('#').trim())
                                 val name = activeCountdowns.firstOrNull { it.first.id == selectedCountdownId }?.first?.name ?: "目标"
                                 vm.showMessage("已切换目标牵引：$name 🎯")
                             }

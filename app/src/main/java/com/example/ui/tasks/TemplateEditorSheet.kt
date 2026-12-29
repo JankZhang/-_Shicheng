@@ -14,6 +14,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.TaskReminderEngine
 import com.example.core.TimeHm
 import com.example.data.local.*
 import com.example.data.repository.ShichengRepository
@@ -38,6 +39,28 @@ internal fun encodeTemplateSubtasks(items: List<String>): String {
     return arr.toString()
 }
 
+internal data class TemplateAbsoluteReminder(
+    val offset: Int,
+    val abs: String
+)
+
+internal fun parseTemplateAbsoluteReminders(json: String): List<TemplateAbsoluteReminder> = runCatching {
+    val arr = JSONArray(json)
+    buildList {
+        val seen = HashSet<Pair<Int, String>>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val abs = obj.optString("abs").trim()
+            if (abs.isNotEmpty()) {
+                val offset = obj.optInt("offset", TaskReminderEngine.OFFSET_CUSTOM_DATETIME)
+                if (seen.add(offset to abs)) {
+                    add(TemplateAbsoluteReminder(offset = offset, abs = abs))
+                }
+            }
+        }
+    }
+}.getOrDefault(emptyList())
+
 internal fun parseTemplateReminderOffsets(json: String): Set<Int> = runCatching {
     val arr = JSONArray(json)
     buildSet {
@@ -55,25 +78,42 @@ internal fun countTemplateReminders(json: String): Int = runCatching {
     JSONArray(json).length()
 }.getOrDefault(0)
 
-internal fun encodeTemplateReminders(offsets: Collection<Int>, existingJson: String): String {
+internal fun encodeTemplateReminders(
+    offsets: Collection<Int>,
+    absoluteReminders: List<TemplateAbsoluteReminder>,
+    hasDueTime: Boolean
+): String {
     val arr = JSONArray()
-    // Preserve any existing absolute-time reminders so editing offsets doesn't discard them
-    runCatching {
-        val prev = JSONArray(existingJson)
-        for (i in 0 until prev.length()) {
-            val obj = prev.optJSONObject(i) ?: continue
-            if (obj.optString("abs").isNotBlank()) {
-                arr.put(obj)
-            }
+    val filteredAbs = if (hasDueTime) {
+        absoluteReminders
+    } else {
+        absoluteReminders.filter {
+            it.offset == TaskReminderEngine.OFFSET_CUSTOM_DATETIME &&
+                TaskReminderEngine.parseDateTimeMillis(it.abs) != null
         }
     }
-    offsets.distinct().sorted().forEach { offset ->
+    filteredAbs.distinctBy { it.offset to it.abs }.forEach { item ->
         arr.put(JSONObject().apply {
-            put("offset", offset)
-            put("abs", "")
+            put("offset", item.offset)
+            put("abs", item.abs)
         })
     }
+    if (hasDueTime) {
+        offsets.distinct().sorted().forEach { offset ->
+            arr.put(JSONObject().apply {
+                put("offset", offset)
+                put("abs", "")
+            })
+        }
+    }
     return arr.toString()
+}
+
+private fun normalizeTemplateListId(rawListId: Long?, availableLists: List<TaskListEntity>): Long? {
+    if (rawListId == null || rawListId <= 0L) return null
+    if (availableLists.isEmpty()) return rawListId
+    val matched = availableLists.firstOrNull { it.id == rawListId } ?: return null
+    return if (matched.isDefault) null else matched.id
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -89,7 +129,15 @@ fun TemplateEditorSheet(
     var name by remember(initial) { mutableStateOf(initial?.name.orEmpty()) }
     var title by remember(initial) { mutableStateOf(initial?.title.orEmpty()) }
     var content by remember(initial) { mutableStateOf(initial?.content.orEmpty()) }
-    var selectedListId by remember(initial) { mutableStateOf(initial?.listId) }
+    var selectedListId by remember(initial) {
+        mutableStateOf(normalizeTemplateListId(initial?.listId, lists))
+    }
+    LaunchedEffect(lists, initial?.id) {
+        val normalized = normalizeTemplateListId(selectedListId, lists)
+        if (normalized != selectedListId) {
+            selectedListId = normalized
+        }
+    }
     var quadrant by remember(initial) {
         val initQ = initial?.quadrant ?: TaskQuadrant.UNASSIGNED
         val resolved = if (initQ != TaskQuadrant.UNASSIGNED) initQ else TaskQuadrant.fromPriority(initial?.priority ?: TaskPriority.NONE)
@@ -118,6 +166,9 @@ fun TemplateEditorSheet(
     var newSubtaskText by remember { mutableStateOf("") }
     var selectedOffsets by remember(initial) {
         mutableStateOf(parseTemplateReminderOffsets(initial?.remindersJson ?: "[]"))
+    }
+    var absoluteReminders by remember(initial) {
+        mutableStateOf(parseTemplateAbsoluteReminders(initial?.remindersJson ?: "[]"))
     }
     var isSaving by remember(initial) { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -276,33 +327,84 @@ fun TemplateEditorSheet(
                     }
                 }
 
-                // Reminder offsets (active when due time is enabled)
-                if (dueMode != 0) {
+                // Reminder offsets & preserved absolute-time reminders
+                val visibleAbsoluteReminders = remember(absoluteReminders, dueMode) {
+                    if (dueMode != 0) {
+                        absoluteReminders
+                    } else {
+                        absoluteReminders.filter {
+                            it.offset == TaskReminderEngine.OFFSET_CUSTOM_DATETIME &&
+                                TaskReminderEngine.parseDateTimeMillis(it.abs) != null
+                        }
+                    }
+                }
+                if (dueMode != 0 || visibleAbsoluteReminders.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             "默认提醒",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            listOf(
-                                0 to "准时",
-                                5 to "提前 5 分钟",
-                                15 to "提前 15 分钟",
-                                30 to "提前 30 分钟",
-                                60 to "提前 1 小时"
-                            ).forEach { (mins, label) ->
-                                val active = mins in selectedOffsets
-                                TonalPillChip(
-                                    label = label,
-                                    selected = active,
-                                    onClick = {
-                                        selectedOffsets = if (active) selectedOffsets - mins else selectedOffsets + mins
+                        if (dueMode != 0) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(
+                                    0 to "准时",
+                                    5 to "提前 5 分钟",
+                                    15 to "提前 15 分钟",
+                                    30 to "提前 30 分钟",
+                                    60 to "提前 1 小时"
+                                ).forEach { (mins, label) ->
+                                    val active = mins in selectedOffsets
+                                    TonalPillChip(
+                                        label = label,
+                                        selected = active,
+                                        onClick = {
+                                            selectedOffsets = if (active) selectedOffsets - mins else selectedOffsets + mins
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        if (visibleAbsoluteReminders.isNotEmpty()) {
+                            Text(
+                                text = if (dueMode == 0) {
+                                    "独立指定日期提醒（无截止时仍生效，点 × 移除）"
+                                } else {
+                                    "已保存的指定时间 / 每日提醒（点 × 移除）"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                visibleAbsoluteReminders.forEach { item ->
+                                    val label = remember(item) {
+                                        TaskReminderEngine.formatLabel(
+                                            TaskReminderEntity(
+                                                taskId = 0L,
+                                                offsetMinutes = item.offset,
+                                                absoluteTimeHm = item.abs
+                                            )
+                                        )
                                     }
-                                )
+                                    InputChip(
+                                        selected = true,
+                                        onClick = { absoluteReminders = absoluteReminders - item },
+                                        label = { Text(label) },
+                                        trailingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = "移除提醒 $label",
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
@@ -477,7 +579,7 @@ fun TemplateEditorSheet(
                             name = trimmedName,
                             title = trimmedTitle,
                             content = content.trim(),
-                            listId = selectedListId,
+                            listId = normalizeTemplateListId(selectedListId, lists),
                             priority = TaskQuadrant.toPriority(quadrant),
                             tagsCsv = ShichengRepository.parseTagNames(tagsInput).joinToString(","),
                             quadrant = quadrant,
@@ -486,9 +588,10 @@ fun TemplateEditorSheet(
                             defaultTimeHm = if (dueMode == 2) defaultTime.toHmString() else null,
                             recurrenceRule = if (dueMode == 0) null else initial?.recurrenceRule,
                             subtasksJson = encodeTemplateSubtasks(finalSubtasks),
-                            remindersJson = if (dueMode == 0) "[]" else encodeTemplateReminders(
+                            remindersJson = encodeTemplateReminders(
                                 offsets = selectedOffsets,
-                                existingJson = initial?.remindersJson ?: "[]"
+                                absoluteReminders = absoluteReminders,
+                                hasDueTime = dueMode != 0
                             )
                         )
                         onSave(result)

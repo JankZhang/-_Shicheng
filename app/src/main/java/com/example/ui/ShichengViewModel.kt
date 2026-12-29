@@ -92,7 +92,11 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
         .filterNotNull()
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppPreferences())
 
-    val tasks: StateFlow<List<TaskEntity>> = repo.allTasks
+    val tasksLoaded: StateFlow<List<TaskEntity>?> = repo.allTasks
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val tasks: StateFlow<List<TaskEntity>> = tasksLoaded
+        .filterNotNull()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val subtasks: StateFlow<List<SubtaskEntity>> = repo.allSubtasks

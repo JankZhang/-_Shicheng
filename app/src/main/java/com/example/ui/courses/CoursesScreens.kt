@@ -1502,7 +1502,7 @@ fun CourseEditorScreen(
                         course = cand,
                         targetGroupKey = activeTargetKey,
                         syncName = false,
-                        syncTeacher = syncSharedFields && teacherChanged && cand.teacher.isNotBlank(),
+                        syncTeacher = syncSharedFields && teacherChanged && (activeCourseId != null || cand.teacher.isNotBlank()),
                         syncColor = false,
                         syncReminder = syncSharedFields && reminderChanged
                     )

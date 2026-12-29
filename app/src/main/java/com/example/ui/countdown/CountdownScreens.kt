@@ -527,6 +527,7 @@ fun CountdownScreen(
             today = today,
             onCreateBlueprintTasks = { chosenSteps, linkTag, pinAsTraction ->
                 scope.launch {
+                    val cleanLinkTag = linkTag.trim().trimStart('#').trim()
                     val now = System.currentTimeMillis()
                     val entities = chosenSteps.map { step ->
                         TaskEntity(
@@ -536,7 +537,7 @@ fun CountdownScreen(
                             isAllDay = true,
                             priority = step.priority,
                             quadrant = com.example.data.local.TaskQuadrant.fromPriority(step.priority),
-                            tagsCsv = linkTag,
+                            tagsCsv = cleanLinkTag,
                             createdAt = now,
                             updatedAt = now
                         )
@@ -554,7 +555,7 @@ fun CountdownScreen(
                         vm.prefs.setTaskEstimatedPomodorosBatch(estEntries)
                     }
                     if (pinAsTraction) {
-                        vm.prefs.setPinnedGoalCountdown(target.id, linkTag)
+                        vm.prefs.setPinnedGoalCountdown(target.id, cleanLinkTag)
                     }
                     vm.showMessage("🗺️ 已生成 ${createdIds.size} 条阶段里程碑任务！")
                 }
@@ -611,7 +612,7 @@ fun CountdownScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        val tag = selectedLinkTag.trim()
+                        val tag = selectedLinkTag.trim().trimStart('#').trim()
                         goalTractionConfigTarget = null
                         scope.launch {
                             vm.prefs.setPinnedGoalCountdown(target.id, tag)

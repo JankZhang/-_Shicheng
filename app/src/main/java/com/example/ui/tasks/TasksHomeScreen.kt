@@ -163,7 +163,9 @@ fun TasksHomeScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val tasks by vm.tasks.collectAsStateWithLifecycle()
+    val tasksLoadedState by vm.tasksLoaded.collectAsStateWithLifecycle()
+    val tasksReady = tasksLoadedState != null
+    val tasks = tasksLoadedState ?: emptyList()
     val completedTaskRecords by vm.completedTaskRecords.collectAsStateWithLifecycle()
     val subtasks by vm.subtasks.collectAsStateWithLifecycle()
     val lists by vm.lists.collectAsStateWithLifecycle()
@@ -568,12 +570,19 @@ fun TasksHomeScreen(
     val equippedSeal = remember(prefs.equippedSealId) {
         com.example.core.DisciplinePlusEngine.findSealById(prefs.equippedSealId)
     }
-    LaunchedEffect(prefs.onboardingCompleted, todayIso, prefs.lastActiveDateIso, prefs.welcomeBackDismissedDateIso) {
+    LaunchedEffect(
+        prefs.onboardingCompleted,
+        todayIso,
+        prefs.lastActiveDateIso,
+        prefs.welcomeBackDismissedDateIso,
+        tasksReady
+    ) {
         if (!prefs.onboardingCompleted) return@LaunchedEffect
         if (prefs.lastActiveDateIso.isBlank()) {
             vm.prefs.recordActiveDate(todayIso)
             return@LaunchedEffect
         }
+        if (!tasksReady) return@LaunchedEffect
         val eval = com.example.core.DisciplinePlusEngine.evaluateWelcomeBack(
             lastActiveDateIso = prefs.lastActiveDateIso,
             welcomeBackDismissedDateIso = prefs.welcomeBackDismissedDateIso,
@@ -1456,7 +1465,7 @@ fun TasksHomeScreen(
                         onLaunchNow = {
                             onStartFocusForTask(
                                 TaskFocusLaunchRequest(
-                                    taskId = activeDominoToday.taskId.coerceAtLeast(0L),
+                                    taskId = activeDominoToday.taskId.takeIf { it > 0L },
                                     taskTitle = activeDominoToday.title,
                                     mode = TaskFocusLaunchMode.MICRO_5_MIN,
                                     countdownMinutes = 5
@@ -4157,7 +4166,7 @@ fun TasksHomeScreen(
 
     welcomeBackStatus?.let { status ->
         WelcomeBackSheet(
-            status = status,
+            status = status.copy(overdueTaskCount = overdueTodoTasks.size),
             onPackOverdueToSomeday = {
                 val ids = overdueTodoTasks.map { it.id }.toSet()
                 if (ids.isNotEmpty()) {
@@ -4318,6 +4327,7 @@ fun TasksHomeScreen(
                         modifier = Modifier.clickable {
                             subtaskActionTarget = null
                             val tomorrow = today.plusDays(1)
+                            val targetIsAllDay = if (sub.dueAt == null) true else sub.isAllDay
                             val targetMs = if (sub.dueAt != null && !sub.isAllDay) {
                                 val hm = DateTimeUtil.timeFromMillis(sub.dueAt)
                                 tomorrow.toMillisAt(hm.hour, hm.minute)
@@ -4325,7 +4335,7 @@ fun TasksHomeScreen(
                                 tomorrow.toMillisAt(9, 0)
                             }
                             scope.launch {
-                                vm.repo.updateSubtask(sub.copy(dueAt = targetMs))
+                                vm.repo.updateSubtask(sub.copy(dueAt = targetMs, isAllDay = targetIsAllDay))
                                 vm.showMessage("已推迟至明天：${sub.title}")
                             }
                         }

@@ -565,6 +565,21 @@ fun WeeklyPlanningSheet(
     val schedulableWeekDays = remember(weekDays, today) { weekDays.filter { it >= today } }
     val dayNames = listOf("一", "二", "三", "四", "五", "六", "日")
 
+    val commitPendingBig3: () -> List<WeeklyBig3Item> = {
+        val pending = newGoalText.trim()
+        if (pending.isNotEmpty() && big3.size < 3) {
+            val merged = big3 + WeeklyBig3Item(
+                id = "wb_${System.currentTimeMillis()}",
+                title = pending
+            )
+            big3 = merged
+            newGoalText = ""
+            merged
+        } else {
+            big3
+        }
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState
@@ -605,7 +620,12 @@ fun WeeklyPlanningSheet(
                 listOf("1 扫尾(${overdueTasks.size})", "2 周目标(${big3.size}/3)", "3 排入各天").forEachIndexed { idx, label ->
                     FilterChip(
                         selected = step == idx,
-                        onClick = { step = idx },
+                        onClick = {
+                            if (step == 1 && idx != 1) {
+                                commitPendingBig3()
+                            }
+                            step = idx
+                        },
                         label = { Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
                         modifier = Modifier.weight(1f)
                     )
@@ -750,7 +770,8 @@ fun WeeklyPlanningSheet(
                     // Quick pick from existing open tasks
                     val quickCandidates = remember(unscheduledTasks, big3) {
                         val existingTitles = big3.map { it.title }.toSet()
-                        unscheduledTasks.filterNot { it.title in existingTitles }.take(5)
+                        val existingLinkedIds = big3.mapNotNull { it.linkedTaskId }.toSet()
+                        unscheduledTasks.filterNot { it.id in existingLinkedIds || it.title in existingTitles }.take(5)
                     }
                     if (big3.size < 3 && quickCandidates.isNotEmpty()) {
                         Text("或从待办一键选入：", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -774,21 +795,6 @@ fun WeeklyPlanningSheet(
                                     label = { Text(t.title.take(14), maxLines = 1) }
                                 )
                             }
-                        }
-                    }
-
-                    val commitPendingBig3: () -> List<WeeklyBig3Item> = {
-                        val pending = newGoalText.trim()
-                        if (pending.isNotEmpty() && big3.size < 3) {
-                            val merged = big3 + WeeklyBig3Item(
-                                id = "wb_${System.currentTimeMillis()}",
-                                title = pending
-                            )
-                            big3 = merged
-                            newGoalText = ""
-                            merged
-                        } else {
-                            big3
                         }
                     }
 
@@ -878,7 +884,7 @@ fun WeeklyPlanningSheet(
                     }
                     Button(
                         onClick = {
-                            onSaveBig3(big3)
+                            onSaveBig3(commitPendingBig3())
                             onDismiss()
                         },
                         modifier = Modifier

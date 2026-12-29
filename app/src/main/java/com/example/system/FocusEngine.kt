@@ -407,9 +407,12 @@ class FocusEngine(
         }
     }
 
+    private fun sanitizeBoundTaskId(taskId: Long?): Long? =
+        taskId?.takeIf { it > 0L || com.example.core.FocusGoalFilter.isEncodedSubtaskFocusId(it) }
+
     fun bindTask(taskId: Long?, taskTitle: String?) {
         _state.value = _state.value.copy(
-            boundTaskId = taskId,
+            boundTaskId = sanitizeBoundTaskId(taskId),
             boundTaskTitle = taskTitle?.takeIf { it.isNotBlank() }
         )
         if (_state.value.phase != FocusPhase.IDLE) {
@@ -532,7 +535,7 @@ class FocusEngine(
             isPaused = false,
             displaySeconds = 0,
             totalPhaseSeconds = 0,
-            boundTaskId = taskId,
+            boundTaskId = sanitizeBoundTaskId(taskId),
             boundTaskTitle = taskTitle?.takeIf { it.isNotBlank() },
             isMicroStart = false,
             activeStakeBeans = 0,
@@ -601,7 +604,7 @@ class FocusEngine(
             displaySeconds = durationSeconds,
             totalPhaseSeconds = durationSeconds,
             sessionPomodoros = if (resetSessionCount) 0 else _state.value.sessionPomodoros,
-            boundTaskId = taskId,
+            boundTaskId = sanitizeBoundTaskId(taskId),
             boundTaskTitle = taskTitle,
             isMicroStart = isMicroStart,
             activeStakeBeans = if (isMicroStart || (phase != FocusPhase.FOCUSING && phase != FocusPhase.COUNTDOWN)) 0 else _state.value.activeStakeBeans,

@@ -581,7 +581,7 @@ object MotivationAdvancedEngine {
         val weekStart = DateTimeUtil.startOfWeek(today, weekStartDay)
         val weekStartMs = weekStart.toStartOfDayMillis()
         val weekEndMs = today.toEndOfDayMillis()
-        val cleanTag = linkTag.trim()
+        val cleanTag = linkTag.trim().trimStart('#').trim()
 
         val mergedDone = CompletedTaskLedger.mergeCompletedTasks(tasks, completedRecords)
         val tasksById = LinkedHashMap<Long, TaskEntity>(mergedDone.size + tasks.size).apply {
