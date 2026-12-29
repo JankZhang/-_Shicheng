@@ -1117,6 +1117,12 @@ fun StatsScreen(
                                         )
                                         scope.launch {
                                             vm.prefs.addTimeCapsule(newLetter)
+                                            com.example.system.RitualReminderScheduler.syncKind(
+                                                context,
+                                                vm.prefs.getSnapshot(),
+                                                com.example.system.RitualReminderScheduler.KIND_CAPSULE,
+                                                force = true
+                                            )
                                             vm.showMessage("✉️ 时光胶囊已封存，将于 $unlockIso 解锁")
                                         }
                                     },
@@ -1124,11 +1130,23 @@ fun StatsScreen(
                                         val now = System.currentTimeMillis()
                                         scope.launch {
                                             vm.prefs.markTimeCapsuleOpened(id, now)
+                                            com.example.system.RitualReminderScheduler.syncKind(
+                                                context,
+                                                vm.prefs.getSnapshot(),
+                                                com.example.system.RitualReminderScheduler.KIND_CAPSULE,
+                                                force = true
+                                            )
                                         }
                                     },
                                     onDeleteLetter = { id ->
                                         scope.launch {
                                             vm.prefs.deleteTimeCapsule(id)
+                                            com.example.system.RitualReminderScheduler.syncKind(
+                                                context,
+                                                vm.prefs.getSnapshot(),
+                                                com.example.system.RitualReminderScheduler.KIND_CAPSULE,
+                                                force = true
+                                            )
                                             vm.showMessage("已删除时光胶囊")
                                         }
                                     }

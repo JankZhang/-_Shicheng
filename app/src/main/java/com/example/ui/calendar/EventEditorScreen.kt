@@ -230,7 +230,10 @@ fun EventEditorScreen(
                                     isSaving = true
                                     scope.launch {
                                         try {
-                                            val (_, msg) = vm.repo.deleteRecurringEventScope(eventId, splitInstanceDate, 0)
+                                            val (ok, msg) = vm.repo.deleteRecurringEventScope(eventId, splitInstanceDate, 0)
+                                            if (ok) {
+                                                vm.repo.getEventById(eventId)?.let { vm.systemCalendarSync.writeBackIfEnabled(it) }
+                                            }
                                             vm.showMessage(msg ?: "已删除此日程实例")
                                             onBack()
                                         } catch (t: Throwable) {
@@ -280,6 +283,7 @@ fun EventEditorScreen(
                                                 vm.showMessage(msg ?: "无法移除原重复日程实例，未创建占用时段")
                                                 return@launch
                                             }
+                                            vm.repo.getEventById(eventId)?.let { vm.systemCalendarSync.writeBackIfEnabled(it) }
                                             scopeWarn = msg
                                         }
                                         vm.repo.addBusyBlock(
@@ -354,6 +358,9 @@ fun EventEditorScreen(
                                         vm.repo.saveEvent(savedEntity)
                                     }
                                     val persisted = vm.repo.getEventById(newId) ?: savedEntity.copy(id = newId)
+                                    if (isSplittingInstance && eventId != null) {
+                                        vm.repo.getEventById(eventId)?.let { vm.systemCalendarSync.writeBackIfEnabled(it) }
+                                    }
                                     vm.systemCalendarSync.writeBackIfEnabled(persisted)
                                     vm.showMessage(
                                         when {

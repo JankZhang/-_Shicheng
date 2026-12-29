@@ -2160,7 +2160,7 @@ class ShichengRepository(
                 }
             }
             orgDao.getSmartListsOnce().forEach { sl ->
-                if (sl.tagContains.trim().equals(tag.name, ignoreCase = true)) {
+                if (normalizeSmartListTag(sl.tagContains).equals(tag.name, ignoreCase = true)) {
                     orgDao.insertSmartList(sl.copy(tagContains = clean))
                 }
             }
@@ -2205,7 +2205,7 @@ class ShichengRepository(
                 }
             }
             orgDao.getSmartListsOnce().forEach { sl ->
-                if (sl.tagContains.trim().equals(tag.name, ignoreCase = true)) {
+                if (normalizeSmartListTag(sl.tagContains).equals(tag.name, ignoreCase = true)) {
                     orgDao.insertSmartList(sl.copy(tagContains = ""))
                 }
             }
@@ -2219,7 +2219,11 @@ class ShichengRepository(
 
     // --- Smart Lists ---
     suspend fun createSmartList(smartList: SmartListEntity): Long {
-        val id = orgDao.insertSmartList(smartList)
+        val normalized = smartList.copy(
+            name = smartList.name.trim(),
+            tagContains = normalizeSmartListTag(smartList.tagContains)
+        )
+        val id = orgDao.insertSmartList(normalized)
         onDataMutatedNoAlarms()
         return id
     }
@@ -2611,6 +2615,7 @@ class ShichengRepository(
                 )
             )
         }
+        onSourceInvalidated("event", eventId)
         onDataMutated()
         return standaloneId
     }
@@ -2652,6 +2657,7 @@ class ShichengRepository(
                 )
             )
         }
+        onSourceInvalidated("event", parentEventId)
         onDataMutated()
         return standaloneId
     }
@@ -3884,6 +3890,40 @@ class ShichengRepository(
     companion object {
         fun parseTagNames(csv: String): List<String> =
             csv.split(",", "，").map { it.trim().removePrefix("#") }.filter { it.isNotEmpty() }.distinct()
+
+        fun normalizeSmartListTag(raw: String): String =
+            raw.trim().trimStart('#').trim()
+
+        fun matchesSmartList(
+            task: TaskEntity,
+            smartList: SmartListEntity,
+            parsedTaskTags: List<String>,
+            today: DateYmd,
+            todayStart: Long = today.toStartOfDayMillis(),
+            todayEnd: Long = today.toEndOfDayMillis(),
+            next7End: Long = today.plusDays(6).toEndOfDayMillis(),
+            nowMs: Long = System.currentTimeMillis()
+        ): Boolean {
+            val statusOk = when (smartList.statusFilter) {
+                1 -> task.status == TaskStatus.TODO
+                2 -> task.status == TaskStatus.DONE
+                else -> task.status != TaskStatus.ARCHIVED &&
+                    task.status != TaskStatus.TRASHED &&
+                    task.status != TaskStatus.PURGED_HIDDEN
+            }
+            if (!statusOk) return false
+            if (task.effectivePriority() < smartList.minPriority) return false
+            val dueOk = when (smartList.dueFilter) {
+                1 -> !task.isNote && task.dueAt != null
+                2 -> !task.isNote && com.example.core.TaskScheduleEngine.isTaskOverdue(task, today, nowMs)
+                3 -> !task.isNote && task.dueAt != null && task.dueAt in todayStart..todayEnd
+                4 -> !task.isNote && task.dueAt != null && task.dueAt in todayStart..next7End
+                else -> true
+            }
+            if (!dueOk) return false
+            val cleanTag = normalizeSmartListTag(smartList.tagContains)
+            return cleanTag.isBlank() || parsedTaskTags.any { it.equals(cleanTag, ignoreCase = true) }
+        }
 
         fun escapeLikeQuery(raw: String): String =
             raw.replace("\\", "\\\\")

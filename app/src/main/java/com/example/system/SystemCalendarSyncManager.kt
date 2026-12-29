@@ -10,6 +10,7 @@ import androidx.core.content.ContextCompat
 import androidx.room.withTransaction
 import com.example.core.DateTimeUtil
 import com.example.core.DateYmd
+import com.example.core.RecurrenceEngine
 import com.example.data.local.CalendarEventEntity
 import com.example.data.local.NotificationCategory
 import com.example.data.local.NotificationRecordEntity
@@ -18,6 +19,10 @@ import com.example.data.local.ShichengDatabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 import java.util.TimeZone
 
 data class SystemCalendarSyncResult(
@@ -68,6 +73,7 @@ class SystemCalendarSyncManager(
                 CalendarContract.Events.DURATION,
                 CalendarContract.Events.ALL_DAY,
                 CalendarContract.Events.RRULE,
+                CalendarContract.Events.EXDATE,
                 CalendarContract.Events.DELETED
             )
             context.contentResolver.query(
@@ -87,6 +93,7 @@ class SystemCalendarSyncManager(
                 val idxDuration = cursor.getColumnIndex(CalendarContract.Events.DURATION)
                 val idxAllDay = cursor.getColumnIndex(CalendarContract.Events.ALL_DAY)
                 val idxRrule = cursor.getColumnIndex(CalendarContract.Events.RRULE)
+                val idxExdate = cursor.getColumnIndex(CalendarContract.Events.EXDATE)
 
                 val now = System.currentTimeMillis()
                 val allLocalEvents = calDao.getAllEventsOnce()
@@ -110,6 +117,8 @@ class SystemCalendarSyncManager(
                     val durationStr = if (idxDuration >= 0 && !cursor.isNull(idxDuration)) cursor.getString(idxDuration) else null
                     val allDay = cursor.getInt(idxAllDay) == 1
                     val rrule = cursor.getString(idxRrule)?.takeIf { it.isNotBlank() }
+                    val rawExdate = if (idxExdate >= 0 && !cursor.isNull(idxExdate)) cursor.getString(idxExdate) else null
+                    val exDatesCsv = parseCalendarContractExDates(rawExdate, allDay)
 
                     val (startMs, endMs) = resolveImportedBounds(
                         rawStartMs = rawStartMs,
@@ -128,6 +137,7 @@ class SystemCalendarSyncManager(
                             location = loc,
                             notes = desc,
                             recurrenceRule = rrule,
+                            exceptionDatesCsv = exDatesCsv,
                             systemEventId = sysId,
                             systemCalendarId = sysCalId,
                             lastSyncedAt = now,
@@ -146,13 +156,15 @@ class SystemCalendarSyncManager(
                         val nextEndMs = if (localIsLunarRule) existing.endTime else endMs
                         val nextAllDay = if (localIsLunarRule) existing.isAllDay else allDay
                         val nextRrule = if (localIsLunarRule) existing.recurrenceRule else rrule
+                        val nextExDatesCsv = if (localIsLunarRule) existing.exceptionDatesCsv else exDatesCsv
                         val changed = existing.title != title ||
                             existing.startTime != nextStartMs ||
                             existing.endTime != nextEndMs ||
                             existing.isAllDay != nextAllDay ||
                             existing.location != loc ||
                             existing.notes != desc ||
-                            existing.recurrenceRule != nextRrule
+                            existing.recurrenceRule != nextRrule ||
+                            existing.exceptionDatesCsv != nextExDatesCsv
                         if (changed) {
                             val updated = existing.copy(
                                 title = title,
@@ -162,6 +174,7 @@ class SystemCalendarSyncManager(
                                 location = loc,
                                 notes = desc,
                                 recurrenceRule = nextRrule,
+                                exceptionDatesCsv = nextExDatesCsv,
                                 lastSyncedAt = now,
                                 updatedAt = now
                             )
@@ -307,9 +320,12 @@ class SystemCalendarSyncManager(
                             put(CalendarContract.Events.RRULE, solarRule)
                             put(CalendarContract.Events.DURATION, "P${spanDays}D")
                             putNull(CalendarContract.Events.DTEND)
+                            val exDateStr = formatCalendarContractExDates(ev)
+                            if (exDateStr != null) put(CalendarContract.Events.EXDATE, exDateStr) else putNull(CalendarContract.Events.EXDATE)
                         } else {
                             putNull(CalendarContract.Events.RRULE)
                             putNull(CalendarContract.Events.DURATION)
+                            putNull(CalendarContract.Events.EXDATE)
                             put(CalendarContract.Events.DTEND, dateYmdToUtcMidnightMillis(endDate.plusDays(1)))
                         }
                     } else {
@@ -322,9 +338,12 @@ class SystemCalendarSyncManager(
                             put(CalendarContract.Events.RRULE, solarRule)
                             put(CalendarContract.Events.DURATION, "PT${durSecs}S")
                             putNull(CalendarContract.Events.DTEND)
+                            val exDateStr = formatCalendarContractExDates(ev)
+                            if (exDateStr != null) put(CalendarContract.Events.EXDATE, exDateStr) else putNull(CalendarContract.Events.EXDATE)
                         } else {
                             putNull(CalendarContract.Events.RRULE)
                             putNull(CalendarContract.Events.DURATION)
+                            putNull(CalendarContract.Events.EXDATE)
                             put(CalendarContract.Events.DTEND, safeEnd)
                         }
                     }
@@ -407,6 +426,89 @@ class SystemCalendarSyncManager(
                 else -> rawStartMs
             }
             return rawStartMs to endMs
+        }
+
+        internal fun parseCalendarContractExDates(rawExdate: String?, isAllDay: Boolean): String {
+            if (rawExdate.isNullOrBlank()) return ""
+            val dates = linkedSetOf<DateYmd>()
+            val segments = rawExdate.split('\n', '\r').map { it.trim() }.filter { it.isNotEmpty() }
+            segments.forEach { seg ->
+                val semiIdx = seg.indexOf(';')
+                val tzId: String?
+                val body: String
+                if (semiIdx > 0) {
+                    val prefix = seg.substring(0, semiIdx).trim()
+                    if (prefix.length >= 8 && prefix.take(8).all(Char::isDigit)) {
+                        tzId = null
+                        body = seg
+                    } else {
+                        tzId = prefix.substringAfter("TZID=", prefix).trim('"').takeIf { it.isNotEmpty() }
+                        body = seg.substring(semiIdx + 1)
+                    }
+                } else {
+                    tzId = null
+                    body = seg
+                }
+                body.split(',', ';').forEach { rawToken ->
+                    val token = rawToken.trim()
+                    if (token.length < 8) return@forEach
+                    val y = token.substring(0, 4).toIntOrNull() ?: return@forEach
+                    val m = token.substring(4, 6).toIntOrNull() ?: return@forEach
+                    val d = token.substring(6, 8).toIntOrNull() ?: return@forEach
+                    if (m !in 1..12 || d !in 1..DateTimeUtil.daysInMonth(y, m)) return@forEach
+                    if (isAllDay || token.length < 15 || (token[8] != 'T' && token[8] != 't')) {
+                        dates.add(DateYmd(y, m, d))
+                        return@forEach
+                    }
+                    val h = token.substring(9, 11).toIntOrNull()
+                    val min = token.substring(11, 13).toIntOrNull()
+                    val sec = token.substring(13, 15).toIntOrNull()
+                    if (h == null || min == null || sec == null || h !in 0..23 || min !in 0..59 || sec !in 0..59) {
+                        dates.add(DateYmd(y, m, d))
+                        return@forEach
+                    }
+                    when {
+                        token.endsWith("Z", ignoreCase = true) -> {
+                            val utcMs = DateTimeUtil.toEpochDay(y, m, d) * 86_400_000L +
+                                (h * 3600L + min * 60L + sec) * 1000L
+                            dates.add(DateTimeUtil.fromMillis(utcMs))
+                        }
+                        !tzId.isNullOrBlank() -> {
+                            val tz = TimeZone.getTimeZone(tzId)
+                            val cal = Calendar.getInstance(tz).apply {
+                                clear()
+                                set(y, m - 1, d, h, min, sec)
+                                set(Calendar.MILLISECOND, 0)
+                            }
+                            dates.add(DateTimeUtil.fromMillis(cal.timeInMillis))
+                        }
+                        else -> dates.add(DateYmd(y, m, d))
+                    }
+                }
+            }
+            return RecurrenceEngine.serializeExceptions(dates)
+        }
+
+        internal fun formatCalendarContractExDates(ev: CalendarEventEntity): String? {
+            val exceptions = RecurrenceEngine.parseExceptions(ev.exceptionDatesCsv)
+                .distinct()
+                .sorted()
+            if (exceptions.isEmpty()) return null
+            return if (ev.isAllDay) {
+                exceptions.joinToString(",") { d ->
+                    "%04d%02d%02dT000000Z".format(Locale.US, d.year, d.month, d.day)
+                }
+            } else {
+                val utcFmt = SimpleDateFormat("yyyyMMdd'T'HHmmss'Z'", Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("UTC")
+                }
+                val startHm = DateTimeUtil.timeFromMillis(ev.startTime)
+                val secOffsetMs = ((ev.startTime % 60_000L) + 60_000L) % 60_000L / 1000L * 1000L
+                exceptions.joinToString(",") { d ->
+                    val occMs = d.toMillisAt(startHm.hour, startHm.minute) + secOffsetMs
+                    utcFmt.format(Date(occMs))
+                }
+            }
         }
     }
 }

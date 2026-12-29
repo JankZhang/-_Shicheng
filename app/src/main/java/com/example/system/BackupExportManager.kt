@@ -1483,14 +1483,31 @@ class BackupExportManager(
         return activeCount
     }
 
-    private fun formatIcsExDates(exceptionDatesCsv: String): String? {
+    private fun formatIcsExDateLine(
+        exceptionDatesCsv: String,
+        isAllDay: Boolean,
+        startMillis: Long,
+        utcFmt: SimpleDateFormat
+    ): String? {
         if (exceptionDatesCsv.isBlank()) return null
-        val dates = exceptionDatesCsv.split(',')
-            .map { it.trim().replace("-", "") }
-            .filter { it.length == 8 && it.all(Char::isDigit) }
+        val dates = com.example.core.RecurrenceEngine.parseExceptions(exceptionDatesCsv)
             .distinct()
             .sorted()
-        return if (dates.isEmpty()) null else dates.joinToString(",")
+        if (dates.isEmpty()) return null
+        return if (isAllDay) {
+            val formatted = dates.joinToString(",") { d ->
+                "%04d%02d%02d".format(Locale.US, d.year, d.month, d.day)
+            }
+            "EXDATE;VALUE=DATE:$formatted"
+        } else {
+            val startHm = DateTimeUtil.timeFromMillis(startMillis)
+            val secOffsetMs = ((startMillis % 60_000L) + 60_000L) % 60_000L / 1000L * 1000L
+            val formatted = dates.joinToString(",") { d ->
+                val occMs = d.toMillisAt(startHm.hour, startHm.minute) + secOffsetMs
+                utcFmt.format(Date(occMs))
+            }
+            "EXDATE:$formatted"
+        }
     }
 
     private fun normalizeRruleBody(raw: String): String {
@@ -1545,8 +1562,8 @@ class BackupExportManager(
                         val ruleBody = normalizeRruleBody(ev.recurrenceRule)
                         if (ruleBody.isNotEmpty()) sb.appendLine("RRULE:$ruleBody")
                     }
-                    formatIcsExDates(ev.exceptionDatesCsv)?.let { exDates ->
-                        sb.appendLine("EXDATE;VALUE=DATE:$exDates")
+                    formatIcsExDateLine(ev.exceptionDatesCsv, ev.isAllDay, ev.startTime, utcFmt)?.let { exLine ->
+                        sb.appendLine(exLine)
                     }
                     sb.appendLine("END:VEVENT")
                     count++
@@ -1578,8 +1595,8 @@ class BackupExportManager(
                         val ruleBody = normalizeRruleBody(t.recurrenceRule!!)
                         if (ruleBody.isNotEmpty()) sb.appendLine("RRULE:$ruleBody")
                     }
-                    formatIcsExDates(t.exceptionDatesCsv)?.let { exDates ->
-                        sb.appendLine("EXDATE;VALUE=DATE:$exDates")
+                    formatIcsExDateLine(t.exceptionDatesCsv, t.isAllDay, dtStartMillis, utcFmt)?.let { exLine ->
+                        sb.appendLine(exLine)
                     }
                     sb.appendLine("END:VEVENT")
                     count++
@@ -1609,11 +1626,14 @@ class BackupExportManager(
                     .replace("\r", "\n")
                 val lines = unfolded.lines()
 
-                val knownUids = db.calendarDao().getAllEventsOnce()
+                val existingActiveEvents = db.calendarDao().getAllEventsOnce()
                     .filter { !it.isTrashed && it.purgedAt == null }
-                    .mapNotNull { it.icsUid }
-                    .toMutableSet()
+                val existingByUid = existingActiveEvents
+                    .filter { !it.icsUid.isNullOrBlank() }
+                    .associateBy { it.icsUid!! }
+                val knownUids = existingByUid.keys.toMutableSet()
                 val toInsert = mutableListOf<CalendarEventEntity>()
+                val overrideDatesByMasterUid = mutableMapOf<String, MutableSet<String>>()
 
                 var inEvent = false
                 var subComponentDepth = 0
@@ -1622,6 +1642,7 @@ class BackupExportManager(
                 var dtStartRaw = ""
                 var dtEndRaw = ""
                 var durationRaw = ""
+                var recurrenceIdRaw = ""
                 var location = ""
                 var desc = ""
                 var rrule: String? = null
@@ -1638,7 +1659,10 @@ class BackupExportManager(
                         failures.add("第 $blockIndex 条（${summary.ifBlank { "无标题" }}）：缺少或无法解析开始时间")
                         return
                     }
-                    val finalUid = uid.ifBlank { "ics-${summary.hashCode()}-${startParsed.first}" }
+                    val recIdParsed = if (recurrenceIdRaw.isNotBlank()) parseIcsDateTime(recurrenceIdRaw) else null
+                    val overrideDateIso = recIdParsed?.let { DateTimeUtil.fromMillis(it.first).toIsoString() }
+                    val baseUid = uid.ifBlank { "ics-${summary.hashCode()}-${startParsed.first}" }
+                    val finalUid = if (overrideDateIso != null) "$baseUid#recid-$overrideDateIso" else baseUid
                     if (finalUid in knownUids) {
                         duplicates++
                         return
@@ -1668,6 +1692,9 @@ class BackupExportManager(
                             ?: parsedDurationMs?.let { startParsed.first + it }
                             ?: (startParsed.first + 3_600_000L)
                     }
+                    if (overrideDateIso != null && uid.isNotBlank()) {
+                        overrideDatesByMasterUid.getOrPut(uid) { linkedSetOf() }.add(overrideDateIso)
+                    }
                     knownUids.add(finalUid)
                     toInsert.add(
                         CalendarEventEntity(
@@ -1677,8 +1704,8 @@ class BackupExportManager(
                             isAllDay = startParsed.second,
                             location = location,
                             notes = desc,
-                            recurrenceRule = rrule,
-                            exceptionDatesCsv = exDates.sorted().joinToString(","),
+                            recurrenceRule = if (overrideDateIso != null) null else rrule,
+                            exceptionDatesCsv = if (overrideDateIso != null) "" else exDates.sorted().joinToString(","),
                             icsUid = finalUid
                         )
                     )
@@ -1690,7 +1717,7 @@ class BackupExportManager(
                         trimmedUpper == "BEGIN:VEVENT" -> {
                             inEvent = true
                             subComponentDepth = 0
-                            uid = ""; summary = ""; dtStartRaw = ""; dtEndRaw = ""; durationRaw = ""; location = ""; desc = ""; rrule = null
+                            uid = ""; summary = ""; dtStartRaw = ""; dtEndRaw = ""; durationRaw = ""; recurrenceIdRaw = ""; location = ""; desc = ""; rrule = null
                             exDates.clear()
                         }
                         trimmedUpper == "END:VEVENT" && inEvent -> {
@@ -1717,6 +1744,7 @@ class BackupExportManager(
                                     "DTSTART" -> dtStartRaw = "$rawKey:$rawValue"
                                     "DTEND" -> dtEndRaw = "$rawKey:$rawValue"
                                     "DURATION" -> durationRaw = rawValue.trim()
+                                    "RECURRENCE-ID" -> recurrenceIdRaw = "$rawKey:$rawValue"
                                     "LOCATION" -> location = unescapeIcs(rawValue)
                                     "DESCRIPTION" -> desc = unescapeIcs(rawValue)
                                     "RRULE" -> rrule = rawValue.trim().takeIf { it.isNotEmpty() }
@@ -1733,10 +1761,43 @@ class BackupExportManager(
                         }
                     }
                 }
-                if (toInsert.isNotEmpty()) {
+                // Merge RECURRENCE-ID override dates into corresponding master recurring events (order-independent)
+                val existingMastersToUpdate = mutableListOf<CalendarEventEntity>()
+                if (overrideDatesByMasterUid.isNotEmpty()) {
+                    val nowTs = System.currentTimeMillis()
+                    for (i in toInsert.indices) {
+                        val ev = toInsert[i]
+                        val extraDates = ev.icsUid?.let { overrideDatesByMasterUid[it] } ?: continue
+                        if (!ev.recurrenceRule.isNullOrBlank()) {
+                            val merged = (
+                                ev.exceptionDatesCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() } +
+                                    extraDates
+                                ).distinct().sorted().joinToString(",")
+                            if (merged != ev.exceptionDatesCsv) {
+                                toInsert[i] = ev.copy(exceptionDatesCsv = merged)
+                            }
+                        }
+                    }
+                    overrideDatesByMasterUid.forEach { (masterUid, extraDates) ->
+                        val existingMaster = existingByUid[masterUid] ?: return@forEach
+                        if (!existingMaster.recurrenceRule.isNullOrBlank()) {
+                            val merged = (
+                                existingMaster.exceptionDatesCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() } +
+                                    extraDates
+                                ).distinct().sorted().joinToString(",")
+                            if (merged != existingMaster.exceptionDatesCsv) {
+                                existingMastersToUpdate.add(
+                                    existingMaster.copy(exceptionDatesCsv = merged, updatedAt = nowTs)
+                                )
+                            }
+                        }
+                    }
+                }
+                if (toInsert.isNotEmpty() || existingMastersToUpdate.isNotEmpty()) {
                     val calDao = db.calendarDao()
                     db.withTransaction {
                         toInsert.forEach { calDao.insertEvent(it) }
+                        existingMastersToUpdate.forEach { calDao.updateEvent(it) }
                     }
                     onRestored()
                 }

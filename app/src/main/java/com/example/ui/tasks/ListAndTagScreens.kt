@@ -1109,7 +1109,37 @@ fun SmartListScreen(
 ) {
     val scope = rememberCoroutineScope()
     val smartLists by vm.smartLists.collectAsStateWithLifecycle()
-    var showCreate by remember { mutableStateOf(false) }
+    val tasks by vm.tasks.collectAsStateWithLifecycle()
+    val tags by vm.tags.collectAsStateWithLifecycle()
+    val today by vm.currentDate.collectAsStateWithLifecycle()
+    var showEditor by remember { mutableStateOf(false) }
+    var editingSmartList by remember { mutableStateOf<SmartListEntity?>(null) }
+
+    val matchCountById = remember(smartLists, tasks, today) {
+        if (smartLists.isEmpty()) {
+            emptyMap()
+        } else {
+            val todayStart = today.toStartOfDayMillis()
+            val todayEnd = today.toEndOfDayMillis()
+            val next7End = today.plusDays(6).toEndOfDayMillis()
+            val nowMs = System.currentTimeMillis()
+            val parsedTagsByTaskId = tasks.associate { it.id to ShichengRepository.parseTagNames(it.tagsCsv) }
+            smartLists.associate { sl ->
+                sl.id to tasks.count { t ->
+                    ShichengRepository.matchesSmartList(
+                        task = t,
+                        smartList = sl,
+                        parsedTaskTags = parsedTagsByTaskId[t.id].orEmpty(),
+                        today = today,
+                        todayStart = todayStart,
+                        todayEnd = todayEnd,
+                        next7End = next7End,
+                        nowMs = nowMs
+                    )
+                }
+            }
+        }
+    }
 
     Scaffold(
         containerColor = Color.Transparent,
@@ -1121,7 +1151,13 @@ fun SmartListScreen(
                     IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回") }
                 },
                 actions = {
-                    TextButton(onClick = { showCreate = true }, modifier = Modifier.testTag("smart_list_add_button")) { Text("新建") }
+                    TextButton(
+                        onClick = {
+                            editingSmartList = null
+                            showEditor = true
+                        },
+                        modifier = Modifier.testTag("smart_list_add_button")
+                    ) { Text("新建") }
                 }
             )
         }
@@ -1132,7 +1168,10 @@ fun SmartListScreen(
                 title = "还没有智能清单",
                 subtitle = "",
                 actionLabel = "创建智能清单",
-                onAction = { showCreate = true },
+                onAction = {
+                    editingSmartList = null
+                    showEditor = true
+                },
                 modifier = Modifier.fillMaxSize().padding(innerPadding)
             )
         } else {
@@ -1142,6 +1181,8 @@ fun SmartListScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 itemsIndexed(smartLists, key = { _, item -> item.id }) { _, sl ->
+                    val cleanTag = ShichengRepository.normalizeSmartListTag(sl.tagContains)
+                    val matchedCount = matchCountById[sl.id] ?: 0
                     val desc = buildList {
                         add(when (sl.statusFilter) { 1 -> "未完成"; 2 -> "已完成"; else -> "全部状态" })
                         if (sl.minPriority > 0) add("象限≥${TaskQuadrant.label(TaskQuadrant.fromPriority(sl.minPriority))}")
@@ -1151,15 +1192,36 @@ fun SmartListScreen(
                             3 -> add("今日到期")
                             4 -> add("7日内到期")
                         }
-                        if (sl.tagContains.isNotBlank()) add("标签含「${sl.tagContains}」")
+                        if (cleanTag.isNotBlank()) add("标签 #$cleanTag")
+                        add("命中 $matchedCount 项")
                     }.joinToString(" · ")
-                    EditorialSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                    EditorialSurfaceCard(
+                        onClick = {
+                            editingSmartList = sl
+                            showEditor = true
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("smart_list_item_${sl.id}")
+                    ) {
                         ListItem(
                             headlineContent = { Text(sl.name) },
                             supportingContent = { Text(desc) },
                             trailingContent = {
-                                IconButton(onClick = { scope.launch { vm.repo.deleteSmartList(sl.id) } }) {
-                                    Icon(Icons.Default.DeleteOutline, contentDescription = "删除智能清单")
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = {
+                                            editingSmartList = sl
+                                            showEditor = true
+                                        },
+                                        modifier = Modifier.testTag("smart_list_edit_${sl.id}")
+                                    ) {
+                                        Icon(Icons.Default.Edit, contentDescription = "编辑智能清单")
+                                    }
+                                    IconButton(
+                                        onClick = { scope.launch { vm.repo.deleteSmartList(sl.id) } },
+                                        modifier = Modifier.testTag("smart_list_delete_${sl.id}")
+                                    ) {
+                                        Icon(Icons.Default.DeleteOutline, contentDescription = "删除智能清单")
+                                    }
                                 }
                             }
                         )
@@ -1169,18 +1231,30 @@ fun SmartListScreen(
         }
     }
 
-    if (showCreate) {
-        var name by remember { mutableStateOf("") }
-        var statusFilter by remember { mutableIntStateOf(1) }
-        var minPrio by remember { mutableIntStateOf(0) }
-        var dueFilter by remember { mutableIntStateOf(0) }
-        var tagContains by remember { mutableStateOf("") }
+    if (showEditor) {
+        val editing = editingSmartList
+        var name by remember(editing?.id) { mutableStateOf(editing?.name.orEmpty()) }
+        var statusFilter by remember(editing?.id) { mutableIntStateOf(editing?.statusFilter ?: 1) }
+        var minPrio by remember(editing?.id) { mutableIntStateOf(editing?.minPriority ?: 0) }
+        var dueFilter by remember(editing?.id) { mutableIntStateOf(editing?.dueFilter ?: 0) }
+        var tagContains by remember(editing?.id) {
+            mutableStateOf(editing?.tagContains?.let { ShichengRepository.normalizeSmartListTag(it) }.orEmpty())
+        }
         AlertDialog(
-            onDismissRequest = { showCreate = false },
-            title = { Text("新建智能清单") },
+            onDismissRequest = { showEditor = false },
+            title = { Text(if (editing == null) "新建智能清单" else "编辑智能清单") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("清单名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("清单名称") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("smart_list_name_input")
+                    )
                     Text("状态条件", style = MaterialTheme.typography.labelMedium)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(0 to "全部", 1 to "未完成", 2 to "已完成").forEach { (v, l) ->
@@ -1209,8 +1283,11 @@ fun SmartListScreen(
                         }
                     }
                     Text("截止范围", style = MaterialTheme.typography.labelMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(0 to "不限", 2 to "逾期", 3 to "今日", 4 to "7天").forEach { (v, l) ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(0 to "不限", 1 to "有截止", 2 to "逾期", 3 to "今日", 4 to "7天").forEach { (v, l) ->
                             FilterChip(
                                 selected = dueFilter == v,
                                 onClick = { dueFilter = v },
@@ -1220,30 +1297,65 @@ fun SmartListScreen(
                             )
                         }
                     }
-                    OutlinedTextField(value = tagContains, onValueChange = { tagContains = it }, label = { Text("包含标签（可选）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        value = tagContains,
+                        onValueChange = { tagContains = it },
+                        label = { Text("指定标签（可选，无需输入 #）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("smart_list_tag_input")
+                    )
+                    if (tags.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val normalizedCurrent = ShichengRepository.normalizeSmartListTag(tagContains)
+                            tags.forEach { tg ->
+                                val selected = normalizedCurrent.equals(tg.name, ignoreCase = true)
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { tagContains = if (selected) "" else tg.name },
+                                    border = null,
+                                    colors = shichengTonalFilterChipColors(),
+                                    label = { Text("#${tg.name}") }
+                                )
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
                 Button(
                     enabled = name.trim().isNotEmpty(),
                     onClick = {
-                        showCreate = false
+                        showEditor = false
+                        val normalizedTag = ShichengRepository.normalizeSmartListTag(tagContains)
                         scope.launch {
-                            vm.repo.createSmartList(
+                            val entity = if (editing != null) {
+                                editing.copy(
+                                    name = name.trim(),
+                                    statusFilter = statusFilter,
+                                    minPriority = minPrio,
+                                    dueFilter = dueFilter,
+                                    tagContains = normalizedTag
+                                )
+                            } else {
                                 SmartListEntity(
                                     name = name.trim(),
                                     statusFilter = statusFilter,
                                     minPriority = minPrio,
                                     dueFilter = dueFilter,
-                                    tagContains = tagContains.trim()
+                                    tagContains = normalizedTag
                                 )
-                            )
-                            vm.showMessage("已创建智能清单")
+                            }
+                            vm.repo.createSmartList(entity)
+                            vm.showMessage(if (editing == null) "已创建智能清单" else "已更新智能清单")
                         }
-                    }
-                ) { Text("创建") }
+                    },
+                    modifier = Modifier.testTag("smart_list_save_button")
+                ) { Text(if (editing == null) "创建" else "保存") }
             },
-            dismissButton = { TextButton(onClick = { showCreate = false }) { Text("取消") } }
+            dismissButton = { TextButton(onClick = { showEditor = false }) { Text("取消") } }
         )
     }
 }

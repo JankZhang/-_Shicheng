@@ -34,10 +34,12 @@ object RitualReminderScheduler {
     const val KIND_MORNING = "morning"
     const val KIND_EVENING = "evening"
     const val KIND_WEEKLY = "weekly"
+    const val KIND_CAPSULE = "capsule"
 
     private const val WORK_MORNING = "shicheng_ritual_morning"
     private const val WORK_EVENING = "shicheng_ritual_evening"
     private const val WORK_WEEKLY = "shicheng_ritual_weekly"
+    private const val WORK_CAPSULE = "shicheng_ritual_capsule"
 
     private const val NOTIF_ID_MORNING = 92_101
     private const val NOTIF_ID_EVENING = 92_102
@@ -60,12 +62,14 @@ object RitualReminderScheduler {
         wm.cancelUniqueWork(WORK_MORNING)
         wm.cancelUniqueWork(WORK_EVENING)
         wm.cancelUniqueWork(WORK_WEEKLY)
+        wm.cancelUniqueWork(WORK_CAPSULE)
     }
 
     fun syncAll(context: Context, prefs: AppPreferences, force: Boolean = false) {
         syncKind(context, prefs, KIND_MORNING, forceNextCycle = false, force = force)
         syncKind(context, prefs, KIND_EVENING, forceNextCycle = false, force = force)
         syncKind(context, prefs, KIND_WEEKLY, forceNextCycle = false, force = force)
+        syncKind(context, prefs, KIND_CAPSULE, forceNextCycle = false, force = force)
     }
 
     fun syncKind(
@@ -131,6 +135,41 @@ object RitualReminderScheduler {
                     enqueue(wm, WORK_WEEKLY, KIND_WEEKLY, delayMs, targetTrigger)
                 } else {
                     wm.cancelUniqueWork(WORK_WEEKLY)
+                }
+                scheduledSignatures[kind] = sig
+                syncedKinds.add(kind)
+            }
+            KIND_CAPSULE -> {
+                val appCtx = context.applicationContext
+                val capsules = com.example.core.MomentumProEngine.parseTimeCapsules(prefs.timeCapsulesJson)
+                val ritualSp = appCtx.getSharedPreferences(RitualReminderWorker.PREFS_RITUAL_STATE, Context.MODE_PRIVATE)
+                val notifiedIds = ritualSp.getStringSet(RitualReminderWorker.KEY_NOTIFIED_CAPSULE_IDS, emptySet()).orEmpty()
+                val nextCapsuleDate = capsules
+                    .asSequence()
+                    .filter { it.openedAt == null && it.id !in notifiedIds }
+                    .mapNotNull { com.example.core.DateYmd.parse(it.unlockDateIso) }
+                    .minOrNull()
+                val today = DateTimeUtil.fromMillis(now)
+                val targetTrigger = if (nextCapsuleDate != null) {
+                    val nineAmTarget = nextCapsuleDate.toMillisAt(9, 0)
+                    when {
+                        nineAmTarget > now + 30_000L -> nineAmTarget
+                        firedTriggerMillis > 0L || forceNextCycle -> today.plusDays(1).toMillisAt(9, 0)
+                        else -> now + 30_000L
+                    }
+                } else {
+                    0L
+                }
+                val enabled = nextCapsuleDate != null
+                val sigKey = nextCapsuleDate?.toIsoString().orEmpty()
+                val sig = RitualScheduleSig(enabled, sigKey, targetTrigger)
+                val prev = scheduledSignatures[kind]
+                if (!forceNextCycle && !isInitialForKind && prev == sig && (targetTrigger == 0L || targetTrigger > now + 5_000L)) return
+                if (enabled) {
+                    val delayMs = (targetTrigger - now).coerceAtLeast(15_000L)
+                    enqueue(wm, WORK_CAPSULE, KIND_CAPSULE, delayMs, targetTrigger)
+                } else {
+                    wm.cancelUniqueWork(WORK_CAPSULE)
                 }
                 scheduledSignatures[kind] = sig
                 syncedKinds.add(kind)
@@ -270,7 +309,11 @@ class RitualReminderWorker(
                         rescuePosted = true
                     }
                 }
-                if (!rescuePosted && prefs.eveningReminderEnabled) {
+                val alreadyReflectedToday = MotivationEngine.parseEveningReflection(
+                    prefs.eveningReflectionsJson,
+                    todayIso
+                ) != null
+                if (!rescuePosted && prefs.eveningReminderEnabled && !alreadyReflectedToday) {
                     postNotification(
                         notifId = RitualReminderScheduler.notificationIdFor(kind),
                         title = "🌙 今日 30 秒收尾仪式",
@@ -308,34 +351,57 @@ class RitualReminderWorker(
                     )
                 }
             }
+
+            RitualReminderScheduler.KIND_CAPSULE -> {
+                // Handled below via unified unlocked capsule check
+            }
         }
 
-        // Check if any sealed Time Capsule letter has unlocked and awaits opening (notify once per capsule)
-        if (kind == RitualReminderScheduler.KIND_MORNING || kind == RitualReminderScheduler.KIND_EVENING) {
+        // Check if any sealed Time Capsule letter has unlocked and awaits opening (notify once per capsule, independent of morning/evening toggles)
+        val shouldCheckCapsules = kind == RitualReminderScheduler.KIND_CAPSULE ||
+            kind == RitualReminderScheduler.KIND_MORNING ||
+            kind == RitualReminderScheduler.KIND_EVENING
+        if (shouldCheckCapsules) {
             val capsules = com.example.core.MomentumProEngine.parseTimeCapsules(prefs.timeCapsulesJson)
             val ritualSp = applicationContext.getSharedPreferences(PREFS_RITUAL_STATE, Context.MODE_PRIVATE)
             val storedNotified = ritualSp.getStringSet(KEY_NOTIFIED_CAPSULE_IDS, emptySet()).orEmpty()
             val validIds = capsules.mapTo(HashSet(capsules.size)) { it.id }
             val notifiedIds = storedNotified.filterTo(HashSet()) { it in validIds }
             var dirty = notifiedIds.size != storedNotified.size
-            val ready = capsules.firstOrNull {
+            val readyList = capsules.filter {
                 it.unlockDateIso <= todayIso && it.openedAt == null && it.id !in notifiedIds
             }
-            if (ready != null) {
+            if (readyList.isNotEmpty()) {
+                val (capsuleTitle, capsuleBody) = if (readyList.size == 1) {
+                    val ready = readyList.first()
+                    "✉️ 你有一封来自过去的时光胶囊已可拆封" to
+                        "「${ready.title}」（写于 ${ready.createdDateIso}）已到拆封日期，来看看这段时间的蜕变吧。"
+                } else {
+                    "✉️ 你有 ${readyList.size} 封时光胶囊已可拆封" to
+                        "包含「${readyList.first().title}」等 ${readyList.size} 封来自过去的信已到拆封日期，点击查收并开启吧。"
+                }
                 val posted = postNotification(
                     notifId = RitualReminderScheduler.NOTIF_ID_CAPSULE,
-                    title = "✉️ 你有一封来自过去的时光胶囊已可拆封",
-                    body = "「${ready.title}」（写于 ${ready.createdDateIso}）已到拆封日期，来看看这段时间的蜕变吧。",
+                    title = capsuleTitle,
+                    body = capsuleBody,
                     route = DeepLinkRouter.ROUTE_STATS,
                     hideContent = prefs.lockScreenHideContent
                 )
                 if (posted) {
-                    notifiedIds.add(ready.id)
+                    readyList.forEach { notifiedIds.add(it.id) }
                     dirty = true
                 }
             }
             if (dirty) {
                 ritualSp.edit().putStringSet(KEY_NOTIFIED_CAPSULE_IDS, HashSet(notifiedIds)).apply()
+                if (kind != RitualReminderScheduler.KIND_CAPSULE) {
+                    RitualReminderScheduler.syncKind(
+                        context = applicationContext,
+                        prefs = prefs,
+                        kind = RitualReminderScheduler.KIND_CAPSULE,
+                        force = true
+                    )
+                }
             }
         }
 
@@ -397,7 +463,7 @@ class RitualReminderWorker(
     }
 
     companion object {
-        private const val PREFS_RITUAL_STATE = "shicheng_ritual_state"
-        private const val KEY_NOTIFIED_CAPSULE_IDS = "notified_capsule_ids"
+        internal const val PREFS_RITUAL_STATE = "shicheng_ritual_state"
+        internal const val KEY_NOTIFIED_CAPSULE_IDS = "notified_capsule_ids"
     }
 }

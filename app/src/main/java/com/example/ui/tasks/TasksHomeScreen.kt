@@ -846,7 +846,10 @@ fun TasksHomeScreen(
             val tomorrowDate = today.plusDays(1)
             val next7End = today.plusDays(6).toEndOfDayMillis()
 
-            val needTagMap = (selectedSmartListId != null && smartLists.firstOrNull { it.id == selectedSmartListId }?.tagContains?.isNotBlank() == true) ||
+            val needTagMap = (selectedSmartListId != null &&
+                smartLists.firstOrNull { it.id == selectedSmartListId }?.let {
+                    ShichengRepository.normalizeSmartListTag(it.tagContains).isNotBlank()
+                } == true) ||
                 !activeTag.isNullOrBlank()
             val parsedTagsByTaskId = if (needTagMap) {
                 tasks.associate { it.id to ShichengRepository.parseTagNames(it.tagsCsv) }
@@ -858,22 +861,16 @@ fun TasksHomeScreen(
                 selectedSmartListId != null -> {
                     val sl = smartLists.firstOrNull { it.id == selectedSmartListId }
                     if (sl == null) emptyList() else tasks.filter { t ->
-                        val statusOk = when (sl.statusFilter) {
-                            1 -> t.status == TaskStatus.TODO
-                            2 -> t.status == TaskStatus.DONE
-                            else -> t.status != TaskStatus.ARCHIVED && t.status != TaskStatus.TRASHED && t.status != TaskStatus.PURGED_HIDDEN
-                        }
-                        val prioOk = t.effectivePriority() >= sl.minPriority
-                        val dueOk = when (sl.dueFilter) {
-                            1 -> t.dueAt != null
-                            2 -> TaskScheduleEngine.isTaskOverdue(t, today, nowMs)
-                            3 -> t.dueAt != null && t.dueAt in todayStart..todayEnd
-                            4 -> t.dueAt != null && t.dueAt in todayStart..next7End
-                            else -> true
-                        }
-                        val tagOk = sl.tagContains.isBlank() ||
-                            parsedTagsByTaskId[t.id].orEmpty().any { it.contains(sl.tagContains, ignoreCase = true) }
-                        statusOk && prioOk && dueOk && tagOk
+                        ShichengRepository.matchesSmartList(
+                            task = t,
+                            smartList = sl,
+                            parsedTaskTags = parsedTagsByTaskId[t.id].orEmpty(),
+                            today = today,
+                            todayStart = todayStart,
+                            todayEnd = todayEnd,
+                            next7End = next7End,
+                            nowMs = nowMs
+                        )
                     }
                 }
                 selectedListMode == -1L -> tasks.filter { it.listId == null && it.status == TaskStatus.TODO }

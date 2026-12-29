@@ -199,7 +199,7 @@ private class QuadrantDragState {
             }
         }
 
-        if (task.quadrant != TaskQuadrant.UNASSIGNED) {
+        if (task.effectiveQuadrant() != TaskQuadrant.UNASSIGNED) {
             val unassignedTop = unassignedHeaderBounds?.top
             if (unassignedTop != null && point.y >= unassignedTop - 16f && (vp.isEmpty || vp.contains(point))) {
                 return TaskQuadrant.UNASSIGNED
@@ -229,7 +229,7 @@ private class QuadrantDragState {
         val task = draggingTask
         val target = hoveredQuadrant
         clear()
-        return if (task != null && target != null && target != task.quadrant) {
+        return if (task != null && target != null && target != task.effectiveQuadrant()) {
             task to target
         } else {
             null
@@ -268,11 +268,11 @@ fun QuadrantScreen(
     var reassignTask by remember { mutableStateOf<TaskEntity?>(null) }
     var expandUnassigned by rememberSaveable { mutableStateOf(true) }
 
-    val q1 = remember(todoTasks) { todoTasks.filter { it.quadrant == TaskQuadrant.URGENT_IMPORTANT } }
-    val q2 = remember(todoTasks) { todoTasks.filter { it.quadrant == TaskQuadrant.IMPORTANT } }
-    val q3 = remember(todoTasks) { todoTasks.filter { it.quadrant == TaskQuadrant.URGENT } }
-    val q4 = remember(todoTasks) { todoTasks.filter { it.quadrant == TaskQuadrant.NORMAL } }
-    val unassigned = remember(todoTasks) { todoTasks.filter { it.quadrant == TaskQuadrant.UNASSIGNED } }
+    val q1 = remember(todoTasks) { todoTasks.filter { it.effectiveQuadrant() == TaskQuadrant.URGENT_IMPORTANT } }
+    val q2 = remember(todoTasks) { todoTasks.filter { it.effectiveQuadrant() == TaskQuadrant.IMPORTANT } }
+    val q3 = remember(todoTasks) { todoTasks.filter { it.effectiveQuadrant() == TaskQuadrant.URGENT } }
+    val q4 = remember(todoTasks) { todoTasks.filter { it.effectiveQuadrant() == TaskQuadrant.NORMAL } }
+    val unassigned = remember(todoTasks) { todoTasks.filter { it.effectiveQuadrant() == TaskQuadrant.UNASSIGNED } }
 
     val onTaskDragStart: (TaskEntity, Offset) -> Unit = { task, startPointer ->
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -280,7 +280,7 @@ fun QuadrantScreen(
     }
     val onTaskDragDelta: (Offset) -> Unit = { delta ->
         val changedTo = dragState.updateDrag(delta)
-        val srcQuadrant = dragState.draggingTask?.quadrant
+        val srcQuadrant = dragState.draggingTask?.effectiveQuadrant()
         if (changedTo != null && changedTo != srcQuadrant) {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
@@ -446,7 +446,7 @@ fun QuadrantScreen(
 
                 item(key = "unassigned_header") {
                     val isDraggingFromMatrix = dragState.isDragging &&
-                        dragState.draggingTask?.quadrant != TaskQuadrant.UNASSIGNED
+                        dragState.draggingTask?.effectiveQuadrant() != TaskQuadrant.UNASSIGNED
                     val isUnassignedHovered = isDraggingFromMatrix &&
                         dragState.hoveredQuadrant == TaskQuadrant.UNASSIGNED
 
@@ -666,7 +666,7 @@ private fun QuadrantBox(
     modifier: Modifier = Modifier
 ) {
     val isDraggingAny = dragState.isDragging
-    val isSource = dragState.draggingTask?.quadrant == meta.id
+    val isSource = dragState.draggingTask?.effectiveQuadrant() == meta.id
     val isHovered = isDraggingAny && dragState.hoveredQuadrant == meta.id && !isSource
 
     DisposableEffect(meta.id) {
@@ -1107,7 +1107,7 @@ private fun QuickDropDockCell(
     dragState: QuadrantDragState,
     modifier: Modifier = Modifier
 ) {
-    val isSource = dragState.draggingTask?.quadrant == meta.id
+    val isSource = dragState.draggingTask?.effectiveQuadrant() == meta.id
     val isHovered = dragState.hoveredQuadrant == meta.id && !isSource
 
     DisposableEffect(meta.id) {
@@ -1176,12 +1176,13 @@ private fun FloatingDragTaskOverlay(
     hoveredQuadrant: Int?
 ) {
     var overlaySize by remember { mutableStateOf(IntSize.Zero) }
-    val targetChanged = hoveredQuadrant != null && hoveredQuadrant != task.quadrant
+    val effQuadrant = task.effectiveQuadrant()
+    val targetChanged = hoveredQuadrant != null && hoveredQuadrant != effQuadrant
     val accentColor by animateColorAsState(
         targetValue = when {
             hoveredQuadrant == TaskQuadrant.UNASSIGNED && targetChanged -> MaterialTheme.colorScheme.primary
             targetChanged -> quadrantMetaOf(hoveredQuadrant ?: 0)?.accent ?: MaterialTheme.colorScheme.primary
-            else -> quadrantMetaOf(task.quadrant)?.accent ?: MaterialTheme.colorScheme.primary
+            else -> quadrantMetaOf(effQuadrant)?.accent ?: MaterialTheme.colorScheme.primary
         },
         label = "drag_ghost_accent"
     )

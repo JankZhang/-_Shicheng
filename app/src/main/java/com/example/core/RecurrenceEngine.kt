@@ -144,7 +144,7 @@ object RecurrenceEngine {
                 }
                 "BYMONTH" -> byMonth = v.toIntOrNull()?.takeIf { it in 1..12 } ?: return null
                 "BYMONTHDAY" -> byMonthDay = v.toIntOrNull()?.takeIf { it == -1 || it in 1..31 } ?: return null
-                "BYSETPOS" -> bySetPos = v.toIntOrNull()?.takeIf { it in -5..5 && it != 0 } ?: return null
+                "BYSETPOS" -> bySetPos = v.toIntOrNull()?.takeIf { it in -31..31 && it != 0 } ?: return null
                 "COUNT" -> count = v.toIntOrNull()?.takeIf { it > 0 } ?: return null
                 "UNTIL" -> {
                     until = DateYmd.parse(v) ?: parseCompactDate(v) ?: return null
@@ -483,17 +483,23 @@ object RecurrenceEngine {
                         }
                         val targetDay = parsed.byMonthDay ?: anchorDate.day
                         while (monthCursor <= effectiveEnd && iterations++ < maxIterations) {
-                            val cand = if (parsed.bySetPos != null && parsed.byDays.size == 1) {
-                                nthWeekdayOfMonth(monthCursor.year, monthCursor.month, parsed.bySetPos, parsed.byDays.first())
+                            val cands = if (parsed.byDays.isNotEmpty()) {
+                                resolveByDaysInMonth(monthCursor.year, monthCursor.month, parsed.byDays, parsed.bySetPos)
                             } else if (targetDay == -1) {
-                                DateYmd(monthCursor.year, monthCursor.month, DateTimeUtil.daysInMonth(monthCursor.year, monthCursor.month))
+                                listOf(DateYmd(monthCursor.year, monthCursor.month, DateTimeUtil.daysInMonth(monthCursor.year, monthCursor.month)))
                             } else {
                                 val maxD = DateTimeUtil.daysInMonth(monthCursor.year, monthCursor.month)
-                                if (targetDay <= maxD) DateYmd(monthCursor.year, monthCursor.month, targetDay) else null
+                                if (targetDay <= maxD) listOf(DateYmd(monthCursor.year, monthCursor.month, targetDay)) else emptyList()
                             }
-                            if (cand != null && cand >= anchorDate) {
-                                if (!emitCandidate(cand, parsed.count, parsed.until)) break
+                            var keepGoing = true
+                            for (cand in cands) {
+                                if (cand < anchorDate) continue
+                                if (!emitCandidate(cand, parsed.count, parsed.until)) {
+                                    keepGoing = false
+                                    break
+                                }
                             }
+                            if (!keepGoing) break
                             monthCursor = DateTimeUtil.addMonths(monthCursor, parsed.interval)
                         }
                     }
@@ -508,17 +514,23 @@ object RecurrenceEngine {
                         val targetMonth = parsed.byMonth ?: anchorDate.month
                         val targetDay = parsed.byMonthDay ?: anchorDate.day
                         while (year <= effectiveEnd.year && iterations++ < maxIterations) {
-                            val cand = if (parsed.bySetPos != null && parsed.byDays.size == 1) {
-                                nthWeekdayOfMonth(year, targetMonth, parsed.bySetPos, parsed.byDays.first())
+                            val cands = if (parsed.byDays.isNotEmpty()) {
+                                resolveByDaysInMonth(year, targetMonth, parsed.byDays, parsed.bySetPos)
                             } else if (targetDay == -1) {
-                                DateYmd(year, targetMonth, DateTimeUtil.daysInMonth(year, targetMonth))
+                                listOf(DateYmd(year, targetMonth, DateTimeUtil.daysInMonth(year, targetMonth)))
                             } else {
                                 val maxD = DateTimeUtil.daysInMonth(year, targetMonth)
-                                if (targetDay <= maxD) DateYmd(year, targetMonth, targetDay) else null
+                                if (targetDay <= maxD) listOf(DateYmd(year, targetMonth, targetDay)) else emptyList()
                             }
-                            if (cand != null && cand >= anchorDate) {
-                                if (!emitCandidate(cand, parsed.count, parsed.until)) break
+                            var keepGoing = true
+                            for (cand in cands) {
+                                if (cand < anchorDate) continue
+                                if (!emitCandidate(cand, parsed.count, parsed.until)) {
+                                    keepGoing = false
+                                    break
+                                }
                             }
+                            if (!keepGoing) break
                             year += parsed.interval
                         }
                     }
@@ -640,6 +652,33 @@ object RecurrenceEngine {
         if (rawRule.isNullOrBlank() || limit <= 0) return emptyList()
         val end = anchorDate.plusYears(MAX_LOOKAHEAD_YEARS)
         return expand(anchorDate, rawRule, exceptionDates, anchorDate, end, maxResults = limit)
+    }
+
+    private fun resolveByDaysInMonth(
+        year: Int,
+        month: Int,
+        byDays: List<Int>,
+        bySetPos: Int?
+    ): List<DateYmd> {
+        if (byDays.isEmpty()) return emptyList()
+        if (bySetPos != null && byDays.size == 1) {
+            return listOfNotNull(nthWeekdayOfMonth(year, month, bySetPos, byDays.first()))
+        }
+        val daysInM = DateTimeUtil.daysInMonth(year, month)
+        val firstDow = DateYmd(year, month, 1).dayOfWeekIso()
+        val dowSet = byDays.toSet()
+        val matches = ArrayList<DateYmd>(daysInM)
+        for (d in 1..daysInM) {
+            val dow = ((firstDow - 1 + (d - 1)) % 7) + 1
+            if (dow in dowSet) {
+                matches.add(DateYmd(year, month, d))
+            }
+        }
+        if (matches.isEmpty()) return emptyList()
+        if (bySetPos == null) return matches
+        if (bySetPos == 0) return emptyList()
+        val idx = if (bySetPos > 0) bySetPos - 1 else matches.size + bySetPos
+        return if (idx in matches.indices) listOf(matches[idx]) else emptyList()
     }
 
     private fun nthWeekdayOfMonth(year: Int, month: Int, nth: Int, isoDow: Int): DateYmd? {

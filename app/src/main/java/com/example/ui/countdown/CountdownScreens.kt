@@ -535,6 +535,7 @@ fun CountdownScreen(
                             dueAt = step.dueDate.toMillisAt(9, 0),
                             isAllDay = true,
                             priority = step.priority,
+                            quadrant = com.example.data.local.TaskQuadrant.fromPriority(step.priority),
                             tagsCsv = linkTag,
                             createdAt = now,
                             updatedAt = now

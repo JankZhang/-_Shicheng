@@ -726,6 +726,7 @@ fun CalendarScreen(
                                                         val targetEv = if (splitId != null) vm.repo.getEventById(splitId) else null
                                                         if (targetEv != null) {
                                                             val savedSplitId = vm.repo.saveEvent(targetEv.copy(startTime = newStartMs, endTime = newEndMs, isAllDay = false))
+                                                            vm.repo.getEventById(occ.event.id)?.let { vm.systemCalendarSync.writeBackIfEnabled(it) }
                                                             vm.repo.getEventById(savedSplitId)?.let { vm.systemCalendarSync.writeBackIfEnabled(it) }
                                                             vm.showMessage("已拆分并调整该次日程至 $startText–$endText$crossDaySuffix")
                                                         } else {
@@ -754,6 +755,7 @@ fun CalendarScreen(
                                                         val targetEv = if (splitId != null) vm.repo.getEventById(splitId) else null
                                                         if (targetEv != null) {
                                                             val savedSplitId = vm.repo.saveEvent(targetEv.copy(endTime = safeEndMs, isAllDay = false))
+                                                            vm.repo.getEventById(occ.event.id)?.let { vm.systemCalendarSync.writeBackIfEnabled(it) }
                                                             vm.repo.getEventById(savedSplitId)?.let { vm.systemCalendarSync.writeBackIfEnabled(it) }
                                                             vm.showMessage("已调整该次日程结束至 $endLabel（${durMins}分钟）")
                                                         } else {
@@ -1095,7 +1097,10 @@ fun CalendarScreen(
                 recurringDeleteTarget = null
                 scope.launch {
                     val instanceDate = DateTimeUtil.fromMillis(occ.fullStartMillis)
-                    val (_, msg) = vm.repo.deleteRecurringEventScope(occ.event.id, instanceDate, scopeInt)
+                    val (ok, msg) = vm.repo.deleteRecurringEventScope(occ.event.id, instanceDate, scopeInt)
+                    if (ok && (scopeInt == 0 || scopeInt == 1)) {
+                        vm.repo.getEventById(occ.event.id)?.let { vm.systemCalendarSync.writeBackIfEnabled(it) }
+                    }
                     vm.showMessage(msg ?: "已移入日程回收站")
                 }
             }

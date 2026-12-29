@@ -21,6 +21,20 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.6.7",
+            versionCode = 221,
+            releaseTime = "2026-12-29 00:55",
+            headline = "第二十二轮全链路逻辑优化：四象限口径统一、多星期重复展开补全、系统日历与 ICS 例外同步闭环、仪式提醒去重与智能清单升级",
+            items = listOf(
+                ChangelogItem("修复", "四象限视图（QuadrantScreen）统一改用 task.effectiveQuadrant() 进行分桶与拖拽判定，同步在倒计时目标蓝图创建任务时显式写入对应象限，消除与编辑页/看板归属不一致的问题"),
+                ChangelogItem("修复", "重复规则引擎（RecurrenceEngine.expand）完整支持月度/年度多星期 BYDAY 组合 BYSETPOS（如每月首个/最后一个工作日）及无序号 BYDAY 展开，与详情规则摘要和外部日历日期完全对齐"),
+                ChangelogItem("优化", "系统日历双向同步（SystemCalendarSyncManager）补齐 CalendarContract.Events.EXDATE 双向解析与写回；在日视图拖拽/缩放拆分、编辑页拆分保存、单次删除与截断路径上同步写回父重复日程，并在拆分仓库方法中补齐父日程旧闹钟失效"),
+                ChangelogItem("修复", "ICS 导入支持识别 RECURRENCE-ID 单次改期覆盖实例（不再被 UID 查重误杀，且不依赖先后顺序自动将原定日期并入主序列例外）；ICS 导出对非全天日程/任务按精确时刻输出 UTC DATE-TIME 格式 EXDATE"),
+                ChangelogItem("优化", "晚间收尾提醒（RitualReminderWorker）发送前校验当日复盘记录避免提前复盘后重复推送；时光胶囊拆封提醒拆分为独立定时任务（KIND_CAPSULE，不再强依赖晨晚提醒开关），并对同日到期的多封胶囊进行汇总提醒"),
+                ChangelogItem("优化", "智能清单统一筛选口径（排除笔记干扰、规范化去除前导 # 并改为精确标签匹配，与标签重命名/删除联动对齐），补全「有截止日期」选项、已有标签快捷点选、点击编辑及实时命中数展示")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.6.6",
             versionCode = 220,
             releaseTime = "2026-12-28 23:10",
