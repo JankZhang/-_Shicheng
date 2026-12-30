@@ -161,9 +161,13 @@ object StatsAndAchievementEngine {
         val monthStartMs = DateYmd(today.year, today.month, 1).toStartOfDayMillis()
         val monthEndMs = DateYmd(today.year, today.month, DateTimeUtil.daysInMonth(today.year, today.month)).toEndOfDayMillis()
 
-        val weekCreated = allCountedTasks.count { it.createdAt in weekStartMs..weekEndMs }
+        val weekCreated = allCountedTasks.count {
+            !CompletedTaskLedger.isRecurringOccurrenceRecordId(it.id) && it.createdAt in weekStartMs..weekEndMs
+        }
         val weekCompleted = mergedDone.count { it.completedAt != null && it.completedAt in weekStartMs..weekEndMs }
-        val monthCreated = allCountedTasks.count { it.createdAt in monthStartMs..monthEndMs }
+        val monthCreated = allCountedTasks.count {
+            !CompletedTaskLedger.isRecurringOccurrenceRecordId(it.id) && it.createdAt in monthStartMs..monthEndMs
+        }
         val monthCompleted = mergedDone.count { it.completedAt != null && it.completedAt in monthStartMs..monthEndMs }
 
         // Focus stats (valid completed sessions >= 60s only, aligned with wallet & journal)
@@ -283,7 +287,9 @@ object StatsAndAchievementEngine {
             nonNote.forEach { if (it.id !in mergedDoneIds) add(it) }
         }
 
-        val created = allCounted.count { it.createdAt in yearStart..yearEnd }
+        val created = allCounted.count {
+            !CompletedTaskLedger.isRecurringOccurrenceRecordId(it.id) && it.createdAt in yearStart..yearEnd
+        }
         val completedList = mergedDone.filter { it.completedAt != null && it.completedAt in yearStart..yearEnd }
         val completedCount = completedList.size
         val rate = if (created == 0) {
@@ -492,7 +498,9 @@ object StatsAndAchievementEngine {
             addAll(mergedDone)
             nonNoteTasks.forEach { if (it.id !in mergedDoneIds) add(it) }
         }
-        val createdTasks = allCounted.count { it.createdAt in startMs..endMs }
+        val createdTasks = allCounted.count {
+            !CompletedTaskLedger.isRecurringOccurrenceRecordId(it.id) && it.createdAt in startMs..endMs
+        }
         val completedTasks = mergedDone.count { it.completedAt != null && it.completedAt in startMs..endMs }
         val rate = if (createdTasks == 0) {
             if (completedTasks > 0) 100 else null

@@ -266,7 +266,11 @@ internal object WidgetListQueries {
                 },
                 bodyText = body,
                 bodyColor = palette.primaryText,
-                bodyIntent = openRouteFillIn(DeepLinkRouter.ROUTE_TASK_EDITOR, t.id),
+                bodyIntent = if (targetMitSubId != null) {
+                    openRouteFillIn(DeepLinkRouter.ROUTE_SUBTASK_EDITOR, targetMitSubId)
+                } else {
+                    openRouteFillIn(DeepLinkRouter.ROUTE_TASK_EDITOR, t.id)
+                },
                 metaText = meta,
                 metaColor = metaColor
             )

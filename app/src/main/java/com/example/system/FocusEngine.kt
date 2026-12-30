@@ -450,6 +450,70 @@ class FocusEngine(
         startPomodoro(taskId = first.taskId, taskTitle = first.taskTitle)
     }
 
+    data class ResolvedFocusBinding(
+        val taskId: Long?,
+        val taskTitle: String?,
+        val blockedMessage: String? = null,
+        val unboundNotice: String? = null
+    )
+
+    /**
+     * Validates a currently bound task or subtask before starting or continuing a focus session.
+     * - Completed, archived, trashed, note-converted, or deleted bindings degrade cleanly to free focus.
+     * - Active tasks blocked by unfinished prerequisites either return [ResolvedFocusBinding.blockedMessage]
+     *   (for explicit launch gates) or degrade to free focus when [fallbackToFreeOnLocked] is true.
+     */
+    suspend fun resolveRunnableBoundTask(
+        boundTaskId: Long?,
+        boundTaskTitle: String?,
+        fallbackToFreeOnLocked: Boolean = false
+    ): ResolvedFocusBinding {
+        val tid = sanitizeBoundTaskId(boundTaskId) ?: return ResolvedFocusBinding(null, null)
+        val subId = com.example.core.FocusGoalFilter.decodeSubtaskId(tid)
+        val activeTitle: String? = withContext(Dispatchers.IO) {
+            if (subId != null) {
+                val sub = repository.getSubtaskById(subId) ?: return@withContext null
+                if (sub.isDone) return@withContext null
+                val parent = repository.getTaskById(sub.taskId) ?: return@withContext null
+                if (parent.isNote || parent.status != com.example.data.local.TaskStatus.TODO) return@withContext null
+                "${parent.title} · ${sub.title}"
+            } else {
+                val task = repository.getTaskById(tid) ?: return@withContext null
+                if (task.isNote || task.status != com.example.data.local.TaskStatus.TODO) return@withContext null
+                task.title
+            }
+        }
+        if (activeTitle == null) {
+            return ResolvedFocusBinding(
+                taskId = null,
+                taskTitle = null,
+                unboundNotice = "原绑定任务已完成或失效，已自动切为自由专注"
+            )
+        }
+        val lockMsg = withContext(Dispatchers.IO) {
+            repository.getBlockingPrerequisitesMessage(tid)
+        }
+        if (lockMsg != null) {
+            return if (fallbackToFreeOnLocked) {
+                ResolvedFocusBinding(
+                    taskId = null,
+                    taskTitle = null,
+                    unboundNotice = "原绑定任务受前置依赖锁定，已自动切为自由专注"
+                )
+            } else {
+                ResolvedFocusBinding(
+                    taskId = tid,
+                    taskTitle = activeTitle,
+                    blockedMessage = lockMsg
+                )
+            }
+        }
+        return ResolvedFocusBinding(
+            taskId = tid,
+            taskTitle = boundTaskTitle?.takeIf { it.isNotBlank() } ?: activeTitle
+        )
+    }
+
     private suspend fun isSprintItemRunnable(item: SprintQueueItem): Boolean {
         val tid = item.taskId ?: return true
         val subId = com.example.core.FocusGoalFilter.decodeSubtaskId(tid)
@@ -755,6 +819,13 @@ class FocusEngine(
                 findNextRunnableSprintItem(latestBeforeIo.sprintQueue, latestBeforeIo.sprintIndex + 1)
             }
         } else null
+        val resolvedBound = if (p.focusAutoStartPomodoro && !hasSprintNext && latestBeforeIo.boundTaskId != null) {
+            resolveRunnableBoundTask(
+                boundTaskId = latestBeforeIo.boundTaskId,
+                boundTaskTitle = latestBeforeIo.boundTaskTitle,
+                fallbackToFreeOnLocked = true
+            )
+        } else null
 
         withContext(Dispatchers.Main.immediate) {
             if (sessionGeneration.get() != skipGen) return@withContext
@@ -783,13 +854,16 @@ class FocusEngine(
                         showSprintToast("剩余连跑任务均已完成、归档或受前置任务锁定，已结束连跑")
                     }
                 } else {
+                    val targetTaskId = resolvedBound?.taskId ?: latest.boundTaskId
+                    val targetTaskTitle = if (resolvedBound != null) resolvedBound.taskTitle else latest.boundTaskTitle
                     startTimedPhase(
                         FocusPhase.FOCUSING,
                         p.focusPomodoroMinutes * 60,
-                        latest.boundTaskId,
-                        latest.boundTaskTitle,
+                        targetTaskId,
+                        targetTaskTitle,
                         false
                     )
+                    resolvedBound?.unboundNotice?.let { showSprintToast(it) }
                 }
             } else {
                 stopAndReset(recordAsCompleted = false)
@@ -807,7 +881,7 @@ class FocusEngine(
             onCompleted?.invoke()
             return
         }
-        if (nextPhase == FocusPhase.FOCUSING && cur.nextSprintItem != null) {
+        if (nextPhase == FocusPhase.FOCUSING && (cur.nextSprintItem != null || cur.boundTaskId != null)) {
             scope.launch {
                 confirmStartNextPhaseAndWait()
                 onCompleted?.invoke()
@@ -834,7 +908,7 @@ class FocusEngine(
                 stopAndReset(recordAsCompleted = false)
                 return@withContext null
             }
-            if (nextPhase != FocusPhase.FOCUSING || cur.nextSprintItem == null) {
+            if (nextPhase != FocusPhase.FOCUSING || (cur.nextSprintItem == null && cur.boundTaskId == null)) {
                 startTimedPhase(
                     phase = nextPhase,
                     durationSeconds = comp.suggestedNextDurationSeconds,
@@ -849,40 +923,71 @@ class FocusEngine(
         } ?: return
 
         val (cur, comp, gen) = snapshot
-        val nextRunnable = withContext(Dispatchers.IO) {
-            findNextRunnableSprintItem(cur.sprintQueue, cur.sprintIndex + 1)
+        if (cur.nextSprintItem != null) {
+            val nextRunnable = withContext(Dispatchers.IO) {
+                findNextRunnableSprintItem(cur.sprintQueue, cur.sprintIndex + 1)
+            }
+            withContext(Dispatchers.Main.immediate) {
+                if (sessionGeneration.get() != gen) return@withContext
+                if (nextRunnable != null) {
+                    val (nextIdx, nextItem, skipped) = nextRunnable
+                    _state.value = _state.value.copy(
+                        sprintIndex = nextIdx,
+                        sessionMicroGoal = "",
+                        pendingCompletion = null
+                    )
+                    startTimedPhase(
+                        phase = FocusPhase.FOCUSING,
+                        durationSeconds = comp.suggestedNextDurationSeconds,
+                        taskId = nextItem.taskId,
+                        taskTitle = nextItem.taskTitle,
+                        resetSessionCount = false
+                    )
+                    if (skipped > 0) {
+                        showSprintToast("已自动跳过 $skipped 项不可用或被前置锁定的连跑任务")
+                    }
+                } else {
+                    clearSprintQueue()
+                    stopAndReset(recordAsCompleted = false)
+                    showSprintToast("剩余连跑任务均已完成、归档或受前置任务锁定，已结束连跑")
+                }
+            }
+            return
         }
+
+        val resolvedBound = resolveRunnableBoundTask(
+            boundTaskId = cur.boundTaskId,
+            boundTaskTitle = cur.boundTaskTitle,
+            fallbackToFreeOnLocked = true
+        )
         withContext(Dispatchers.Main.immediate) {
             if (sessionGeneration.get() != gen) return@withContext
-            if (nextRunnable != null) {
-                val (nextIdx, nextItem, skipped) = nextRunnable
-                _state.value = _state.value.copy(
-                    sprintIndex = nextIdx,
-                    sessionMicroGoal = "",
-                    pendingCompletion = null
-                )
-                startTimedPhase(
-                    phase = FocusPhase.FOCUSING,
-                    durationSeconds = comp.suggestedNextDurationSeconds,
-                    taskId = nextItem.taskId,
-                    taskTitle = nextItem.taskTitle,
-                    resetSessionCount = false
-                )
-                if (skipped > 0) {
-                    showSprintToast("已自动跳过 $skipped 项不可用或被前置锁定的连跑任务")
-                }
-            } else {
-                clearSprintQueue()
-                stopAndReset(recordAsCompleted = false)
-                showSprintToast("剩余连跑任务均已完成、归档或受前置任务锁定，已结束连跑")
-            }
+            startTimedPhase(
+                phase = FocusPhase.FOCUSING,
+                durationSeconds = comp.suggestedNextDurationSeconds,
+                taskId = resolvedBound.taskId,
+                taskTitle = resolvedBound.taskTitle,
+                resetSessionCount = false
+            )
+            resolvedBound.unboundNotice?.let { showSprintToast(it) }
         }
     }
 
     fun dismissCompletionAndReset() {
+        dismissCompletionAndResetInternal()
+    }
+
+    suspend fun dismissCompletionAndResetAndWait() {
+        val job = withContext(Dispatchers.Main.immediate) {
+            dismissCompletionAndResetInternal()
+        }
+        job.join()
+    }
+
+    private fun dismissCompletionAndResetInternal(): Job {
         cancelCompletionAlert()
         lastCompletedSessionEntity = null
-        stopAndReset(recordAsCompleted = false)
+        return stopAndReset(recordAsCompleted = false)
     }
 
     /**
@@ -923,8 +1028,12 @@ class FocusEngine(
      * proportional break = (totalMinutes / 5).coerceIn(3, 20) minutes.
      */
     fun finishFlowtimeOvertime() {
+        finishFlowtimeOvertimeInternal()
+    }
+
+    private fun finishFlowtimeOvertimeInternal(): Job? {
         val cur = _state.value
-        if (cur.phase != FocusPhase.FLOW_OVERTIME || cur.pendingCompletion != null || phaseCompleting) return
+        if (cur.phase != FocusPhase.FLOW_OVERTIME || cur.pendingCompletion != null || phaseCompleting) return null
         val activeMs = if (cur.isPaused) accumulatedActiveMs
         else accumulatedActiveMs + (SystemClock.elapsedRealtime() - lastResumeElapsedMs).coerceAtLeast(0L)
         val overtimeSecs = (activeMs / 1000L).toInt().coerceAtLeast(0)
@@ -968,7 +1077,7 @@ class FocusEngine(
             )
         )
 
-        if (overtimeSecs >= 5) {
+        return if (overtimeSecs >= 5) {
             scope.launch {
                 mergeFlowtimeOvertime(
                     savedSession = savedSession,
@@ -981,6 +1090,8 @@ class FocusEngine(
                     boundTaskTitle = cur.boundTaskTitle
                 )
             }
+        } else {
+            null
         }
     }
 
@@ -1020,11 +1131,21 @@ class FocusEngine(
     }
 
     fun finishEarly() {
+        finishEarlyInternal()
+    }
+
+    suspend fun finishEarlyAndWait() {
+        val job = withContext(Dispatchers.Main.immediate) {
+            finishEarlyInternal()
+        }
+        job?.join()
+    }
+
+    private fun finishEarlyInternal(): Job? {
         val cur = _state.value
-        if (cur.phase == FocusPhase.IDLE || phaseCompleting) return
+        if (cur.phase == FocusPhase.IDLE || phaseCompleting) return null
         if (cur.phase == FocusPhase.FLOW_OVERTIME && cur.pendingCompletion == null) {
-            finishFlowtimeOvertime()
-            return
+            return finishFlowtimeOvertimeInternal()
         }
         cancelCompletionAlert()
         // Per F-21.4: ending early during FOCUSING = aborted; STOPWATCH = completed;
@@ -1035,7 +1156,7 @@ class FocusEngine(
             FocusPhase.COUNTDOWN -> cur.activeStakeBeans <= 0 && elapsedSecs >= 60
             else -> false
         }
-        stopAndReset(recordAsCompleted = shouldRecordCompleted)
+        return stopAndReset(recordAsCompleted = shouldRecordCompleted)
     }
 
     /**
@@ -1045,18 +1166,27 @@ class FocusEngine(
      * into `pendingCompletion` so the user can check off the bound task or take a break.
      */
     fun completePomodoroEarly() {
+        completePomodoroEarlyInternal()
+    }
+
+    suspend fun completePomodoroEarlyAndWait() {
+        val job = withContext(Dispatchers.Main.immediate) {
+            completePomodoroEarlyInternal()
+        }
+        job?.join()
+    }
+
+    private fun completePomodoroEarlyInternal(): Job? {
         val cur = _state.value
-        if (cur.pendingCompletion != null || phaseCompleting) return
+        if (cur.pendingCompletion != null || phaseCompleting) return null
         if (cur.phase != FocusPhase.FOCUSING && cur.phase != FocusPhase.COUNTDOWN) {
-            finishEarly()
-            return
+            return finishEarlyInternal()
         }
         val activeMs = if (cur.isPaused) accumulatedActiveMs
         else accumulatedActiveMs + (SystemClock.elapsedRealtime() - lastResumeElapsedMs).coerceAtLeast(0L)
         val activeSecs = (activeMs / 1000L).toInt().coerceAtLeast(0)
         if (activeSecs < 60) {
-            finishEarly()
-            return
+            return finishEarlyInternal()
         }
 
         val now = System.currentTimeMillis()
@@ -1071,7 +1201,8 @@ class FocusEngine(
         clearRuntimeSnapshot()
 
         val isCountdown = cur.phase == FocusPhase.COUNTDOWN
-        scope.launch {
+        val isMicro = isCountdown && cur.isMicroStart
+        return scope.launch {
             try {
                 val p = prefs.getSnapshot()
                 if (sessionGeneration.get() != completionGen) return@launch
@@ -1102,13 +1233,17 @@ class FocusEngine(
                 if (sessionGeneration.get() != completionGen) return@launch
                 val newCount = if (isCountdown) cur.sessionPomodoros else cur.sessionPomodoros + 1
                 val isLong = newCount > 0 && newCount % p.focusLongBreakInterval.coerceAtLeast(1) == 0
-                val nextBreakPhase = if (isCountdown) null else if (isLong) FocusPhase.LONG_BREAK else FocusPhase.SHORT_BREAK
-                val suggestedBreakMins = if (isCountdown) {
-                    0
-                } else if (isLong) {
-                    p.focusLongBreakMinutes
-                } else {
-                    (actualMins / 5).coerceIn(3, p.focusShortBreakMinutes.coerceAtLeast(5))
+                val nextBreakPhase = when {
+                    isMicro -> FocusPhase.FOCUSING
+                    isCountdown -> null
+                    isLong -> FocusPhase.LONG_BREAK
+                    else -> FocusPhase.SHORT_BREAK
+                }
+                val suggestedBreakMins = when {
+                    isMicro -> p.focusPomodoroMinutes
+                    isCountdown -> 0
+                    isLong -> p.focusLongBreakMinutes
+                    else -> (actualMins / 5).coerceIn(3, p.focusShortBreakMinutes.coerceAtLeast(5))
                 }
 
                 enterPendingCompletion(
@@ -1121,6 +1256,7 @@ class FocusEngine(
                         completedPhase = cur.phase,
                         suggestedNextPhase = nextBreakPhase,
                         suggestedNextDurationSeconds = suggestedBreakMins * 60,
+                        isMicroStart = isMicro,
                         hasNextSprintTask = cur.hasNextSprintItem,
                         nextSprintTaskTitle = cur.nextSprintItem?.taskTitle,
                         completedAtMillis = now,
@@ -1831,7 +1967,18 @@ class FocusEngine(
                             )
                             startTimedPhase(FocusPhase.FOCUSING, nextFocusDur, nextItem.taskId, nextItem.taskTitle, false)
                         } else {
-                            startTimedPhase(FocusPhase.FOCUSING, nextFocusDur, effectiveCur.boundTaskId, effectiveCur.boundTaskTitle, false)
+                            val resolvedBound = if (effectiveCur.boundTaskId != null) {
+                                resolveRunnableBoundTask(
+                                    boundTaskId = effectiveCur.boundTaskId,
+                                    boundTaskTitle = effectiveCur.boundTaskTitle,
+                                    fallbackToFreeOnLocked = true
+                                )
+                            } else null
+                            if (sessionGeneration.get() != completionGen) return@launch
+                            val targetId = if (resolvedBound != null) resolvedBound.taskId else effectiveCur.boundTaskId
+                            val targetTitle = if (resolvedBound != null) resolvedBound.taskTitle else effectiveCur.boundTaskTitle
+                            startTimedPhase(FocusPhase.FOCUSING, nextFocusDur, targetId, targetTitle, false)
+                            resolvedBound?.unboundNotice?.let { showSprintToast(it) }
                         }
                     } else {
                         enterPendingCompletion(
@@ -2056,7 +2203,7 @@ class FocusEngine(
         }
     }
 
-    private fun stopAndReset(recordAsCompleted: Boolean) {
+    private fun stopAndReset(recordAsCompleted: Boolean): Job {
         val resetGen = sessionGeneration.incrementAndGet()
         phaseCompleting = false
         val cur = _state.value
@@ -2111,7 +2258,7 @@ class FocusEngine(
         runCatching { context.stopService(Intent(context, FocusForegroundService::class.java)) }
         onWidgetTick()
 
-        scope.launch {
+        return scope.launch {
             if (recordAsCompleted && activeSecs >= 5) {
                 val modeInt = when (cur.phase) {
                     FocusPhase.STOPWATCH -> 1
@@ -2667,19 +2814,30 @@ class FocusNotificationActionReceiver : android.content.BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val app = context.applicationContext as? ShichengApp ?: return
         val engine = app.container.focusEngine
-        when (intent.action) {
-            ACTION_TOGGLE_PAUSE -> {
-                val st = engine.state.value
-                if (st.phase != FocusPhase.IDLE && st.pendingCompletion == null) {
-                    if (st.isPaused) engine.resume() else engine.pause()
-                }
+        val action = intent.action ?: return
+        if (action == ACTION_TOGGLE_PAUSE) {
+            val st = engine.state.value
+            if (st.phase != FocusPhase.IDLE && st.pendingCompletion == null) {
+                if (st.isPaused) engine.resume() else engine.pause()
             }
-            ACTION_SKIP_BREAK -> engine.skipBreak()
-            ACTION_COMPLETE_EARLY -> engine.completePomodoroEarly()
-            ACTION_FINISH -> engine.finishEarly()
-            ACTION_START_NEXT -> engine.confirmStartNextPhase()
-            ACTION_ADVANCE_SPRINT -> engine.advanceSprintToNext()
-            ACTION_DISMISS_COMPLETION -> engine.dismissCompletionAndReset()
+            return
+        }
+        val pendingResult = goAsync()
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                kotlinx.coroutines.withTimeoutOrNull(8_500L) {
+                    when (action) {
+                        ACTION_SKIP_BREAK -> engine.skipBreakAndWait()
+                        ACTION_COMPLETE_EARLY -> engine.completePomodoroEarlyAndWait()
+                        ACTION_FINISH -> engine.finishEarlyAndWait()
+                        ACTION_START_NEXT -> engine.confirmStartNextPhaseAndWait()
+                        ACTION_ADVANCE_SPRINT -> engine.advanceSprintToNextAndWait()
+                        ACTION_DISMISS_COMPLETION -> engine.dismissCompletionAndResetAndWait()
+                    }
+                }
+            } finally {
+                pendingResult.finish()
+            }
         }
     }
 

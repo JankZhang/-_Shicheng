@@ -361,17 +361,38 @@ class ShichengRepository(
         }
         val normalizedPriority = TaskQuadrant.toPriority(normalizedQuadrant)
 
-        val toSave = task.copy(
-            quadrant = normalizedQuadrant,
-            priority = normalizedPriority,
-            tagsCsv = normalizedTagsCsv,
-            sectionId = finalSectionId,
-            recurrenceAnchorDate = anchorDate,
-            createdAt = preservedCreatedAt,
-            updatedAt = now
-        )
+        val toSave = if (task.isNote) {
+            task.copy(
+                dueAt = null,
+                isAllDay = false,
+                recurrenceRule = null,
+                recurrenceAnchorDate = null,
+                exceptionDatesCsv = "",
+                progress = 0,
+                status = if (task.status == TaskStatus.DONE) TaskStatus.TODO else task.status,
+                completedAt = if (task.status == TaskStatus.DONE) null else task.completedAt,
+                quadrant = normalizedQuadrant,
+                priority = normalizedPriority,
+                tagsCsv = normalizedTagsCsv,
+                sectionId = finalSectionId,
+                createdAt = preservedCreatedAt,
+                updatedAt = now
+            )
+        } else {
+            task.copy(
+                quadrant = normalizedQuadrant,
+                priority = normalizedPriority,
+                tagsCsv = normalizedTagsCsv,
+                sectionId = finalSectionId,
+                recurrenceAnchorDate = anchorDate,
+                createdAt = preservedCreatedAt,
+                updatedAt = now
+            )
+        }
 
+        val convertedTaskToNote = existingTask != null && !existingTask.isNote && toSave.isNote
         var remindersChanged = false
+        var deletedTimeboxIds: List<Long> = emptyList()
         val savedId = db.withTransaction {
             val id = taskDao.insertTask(toSave)
             // Auto-register any new tags (single snapshot read, no N+1 lookup)
@@ -387,7 +408,15 @@ class ShichengRepository(
                     }
                 }
             }
-            if (reminders != null) {
+            if (toSave.isNote) {
+                if (existingTask != null) {
+                    val existingRems = taskDao.getRemindersForTaskOnce(id)
+                    if (existingRems.isNotEmpty()) {
+                        remindersChanged = true
+                        taskDao.deleteRemindersByTaskId(id)
+                    }
+                }
+            } else if (reminders != null) {
                 val existingRems = if (existingTask != null) taskDao.getRemindersForTaskOnce(id) else emptyList()
                 val oldKey = existingRems.map { it.offsetMinutes to it.absoluteTimeHm }
                     .sortedWith(compareBy({ it.first }, { it.second.orEmpty() }))
@@ -401,7 +430,18 @@ class ShichengRepository(
                     }
                 }
             }
-            if (!toSave.isNote) {
+            if (toSave.isNote) {
+                if (convertedTaskToNote) {
+                    taskDao.deleteCompletedTaskRecord(id)
+                    val linkedIds = calDao.getTimeboxEventsOnce()
+                        .filter { TimeboxEventUtil.extractLinkedTaskId(it) == id }
+                        .map { it.id }
+                    if (linkedIds.isNotEmpty()) {
+                        linkedIds.chunked(500).forEach { calDao.deleteEventsByIds(it) }
+                        deletedTimeboxIds = linkedIds
+                    }
+                }
+            } else {
                 if (toSave.status == TaskStatus.DONE && toSave.completedAt != null) {
                     taskDao.upsertCompletedTaskRecord(
                         CompletedTaskRecordEntity(
@@ -417,7 +457,7 @@ class ShichengRepository(
                 }
             }
             // Keep linked Day View timebox event titles in sync when a task is renamed
-            if (existingTask != null && existingTask.title != toSave.title) {
+            if (!toSave.isNote && existingTask != null && existingTask.title != toSave.title) {
                 val expectedTitle = TimeboxEventUtil.formatTitle(toSave.title)
                 calDao.getTimeboxEventsOnce()
                     .filter { !it.isTrashed && TimeboxEventUtil.extractLinkedTaskId(it) == id }
@@ -429,7 +469,24 @@ class ShichengRepository(
             }
             id
         }
-        if (!toSave.isNote && existingTask != null && existingTask.status != toSave.status) {
+        if (convertedTaskToNote) {
+            val today = DateTimeUtil.today()
+            val todayIso = today.toIsoString()
+            val subIds = taskDao.getSubtasksOnce(savedId).map { it.id }
+            prefs.removeTaskFromDailyMitAndDomino(todayIso, savedId, subIds)
+            recomputeDailyMitClearedState(todayIso)
+            syncWeeklyBig3LinkedTaskIfApplicable(savedId, isDone = false, today = today)
+            prefs.setTaskEstimatedPomodoros(savedId, 0)
+            prefs.setTaskWoopPlan(savedId, "")
+            prefs.toggleTaskExcludedFromFocusGoal(savedId, false)
+            prefs.clearTaskPostponeCount(savedId)
+            val removedNodeIds = buildList {
+                add(savedId)
+                subIds.forEach { add(com.example.core.FocusGoalFilter.encodeSubtaskFocusId(it)) }
+            }
+            prefs.removeNodesFromPrerequisites(removedNodeIds)
+            deletedTimeboxIds.forEach { onSourceInvalidated("event", it) }
+        } else if (!toSave.isNote && existingTask != null && existingTask.status != toSave.status) {
             val today = DateTimeUtil.today()
             val todayIso = today.toIsoString()
             if (toSave.status == TaskStatus.DONE) {
@@ -457,7 +514,8 @@ class ShichengRepository(
             existingTask.recurrenceRule != toSave.recurrenceRule ||
             existingTask.recurrenceAnchorDate != toSave.recurrenceAnchorDate ||
             existingTask.exceptionDatesCsv != toSave.exceptionDatesCsv ||
-            remindersChanged
+            remindersChanged ||
+            deletedTimeboxIds.isNotEmpty()
         if (alarmRelevantChanged) onDataMutated() else onDataMutatedNoAlarms()
         return savedId
     }
@@ -778,7 +836,7 @@ class ShichengRepository(
         for (id in pref.dailyMitTaskIds) {
             if (id > 0L) {
                 val t = taskDao.getTaskById(id) ?: continue
-                if (t.status == TaskStatus.TRASHED || t.status == TaskStatus.ARCHIVED || t.status == TaskStatus.PURGED_HIDDEN) continue
+                if (t.isNote || t.status == TaskStatus.TRASHED || t.status == TaskStatus.ARCHIVED || t.status == TaskStatus.PURGED_HIDDEN) continue
                 if (t.status == TaskStatus.DONE || t.id in donePairs) {
                     donePairs[t.id] = t.title.ifBlank { "(无标题)" }
                 } else {
@@ -787,7 +845,7 @@ class ShichengRepository(
             } else if (id < 0L) {
                 val sub = taskDao.getSubtaskById(-id) ?: continue
                 val parent = taskDao.getTaskById(sub.taskId) ?: continue
-                if (parent.status == TaskStatus.TRASHED || parent.status == TaskStatus.ARCHIVED || parent.status == TaskStatus.PURGED_HIDDEN) continue
+                if (parent.isNote || parent.status == TaskStatus.TRASHED || parent.status == TaskStatus.ARCHIVED || parent.status == TaskStatus.PURGED_HIDDEN) continue
                 if (sub.isDone || parent.status == TaskStatus.DONE || id in donePairs) {
                     donePairs[id] = sub.title.ifBlank { "(无标题子任务)" }
                 } else {
@@ -801,6 +859,43 @@ class ShichengRepository(
             doneItems = donePairs.entries.map { it.key to it.value },
             markAllCleared = allCleared
         )
+    }
+
+    private suspend fun recomputeDailyMitClearedState(todayIso: String) {
+        val pref = prefs.getSnapshot()
+        if (pref.dailyMitDateIso != todayIso || pref.dailyMitTaskIds.isEmpty()) return
+        val existingSnaps = CompletedTaskLedger.parseMitDoneSnapshots(pref.dailyMitDoneSnapshotsJson, todayIso)
+        val donePairs = LinkedHashMap<Long, String>()
+        existingSnaps.forEach { donePairs[it.taskId] = it.title }
+        var anyUndoneLive = false
+        for (id in pref.dailyMitTaskIds) {
+            if (id > 0L) {
+                val t = taskDao.getTaskById(id) ?: continue
+                if (t.isNote || t.status == TaskStatus.TRASHED || t.status == TaskStatus.ARCHIVED || t.status == TaskStatus.PURGED_HIDDEN) continue
+                if (t.status == TaskStatus.DONE || t.id in donePairs) {
+                    donePairs[t.id] = t.title.ifBlank { "(无标题)" }
+                } else {
+                    anyUndoneLive = true
+                }
+            } else if (id < 0L) {
+                val sub = taskDao.getSubtaskById(-id) ?: continue
+                val parent = taskDao.getTaskById(sub.taskId) ?: continue
+                if (parent.isNote || parent.status == TaskStatus.TRASHED || parent.status == TaskStatus.ARCHIVED || parent.status == TaskStatus.PURGED_HIDDEN) continue
+                if (sub.isDone || parent.status == TaskStatus.DONE || id in donePairs) {
+                    donePairs[id] = sub.title.ifBlank { "(无标题子任务)" }
+                } else {
+                    anyUndoneLive = true
+                }
+            }
+        }
+        val allCleared = !anyUndoneLive && donePairs.isNotEmpty()
+        if (allCleared) {
+            prefs.recordDailyMitDoneSnapshots(
+                dateIso = todayIso,
+                doneItems = donePairs.entries.map { it.key to it.value },
+                markAllCleared = true
+            )
+        }
     }
 
     suspend fun toggleTaskPin(taskId: Long) {
@@ -3328,8 +3423,8 @@ class ShichengRepository(
             utilDao.updateCountdown(item.copy(isTrashed = true, trashedAt = item.trashedAt ?: now, purgedAt = now))
         } else {
             utilDao.deleteCountdownById(id)
-            clearPinnedGoalIfCountdownDeleted(listOf(id))
         }
+        clearPinnedGoalIfCountdownDeleted(listOf(id))
         onSourceInvalidated("countdown", id)
         if (wasAlarmActive) onDataMutated() else onDataMutatedNoAlarms()
     }
@@ -3347,8 +3442,8 @@ class ShichengRepository(
             }
         } else {
             utilDao.deleteAllTrashedCountdowns()
-            clearPinnedGoalIfCountdownDeleted(trashed.map { it.id })
         }
+        clearPinnedGoalIfCountdownDeleted(trashed.map { it.id })
         trashed.forEach { onSourceInvalidated("countdown", it.id) }
         onDataMutatedNoAlarms()
         return trashed.size

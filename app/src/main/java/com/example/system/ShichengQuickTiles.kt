@@ -85,13 +85,18 @@ class FocusQuickTileService : TileService() {
                 if (boundId != null) {
                     // Run on actionScope so collapsing the notification shade (onStopListening) does not abort focus launch
                     pendingClickJob = actionScope.launch {
-                        val lockMsg = withContext(Dispatchers.IO) {
-                            app.container.repository.getBlockingPrerequisitesMessage(boundId)
-                        }
-                        if (lockMsg != null) {
-                            android.widget.Toast.makeText(applicationContext, lockMsg, android.widget.Toast.LENGTH_SHORT).show()
+                        val resolved = engine.resolveRunnableBoundTask(boundId, st.boundTaskTitle)
+                        if (resolved.blockedMessage != null) {
+                            android.widget.Toast.makeText(applicationContext, resolved.blockedMessage, android.widget.Toast.LENGTH_SHORT).show()
                         } else if (engine.state.value.phase == FocusPhase.IDLE) {
-                            engine.startPomodoro(onStarted = { renderTile(engine.state.value) })
+                            resolved.unboundNotice?.let {
+                                android.widget.Toast.makeText(applicationContext, it, android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                            engine.startPomodoro(
+                                taskId = resolved.taskId,
+                                taskTitle = resolved.taskTitle,
+                                onStarted = { renderTile(engine.state.value) }
+                            )
                             return@launch
                         }
                         renderTile(engine.state.value)

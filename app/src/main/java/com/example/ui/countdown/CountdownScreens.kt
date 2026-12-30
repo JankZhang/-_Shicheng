@@ -455,21 +455,49 @@ fun CountdownScreen(
                         }
                         .testTag("countdown_action_goal_traction_${target.id}")
                 )
+                val blueprintTargetDate = com.example.core.MotivationAdvancedEngine.resolveNextCountdownDate(target, today)
+                val isBlueprintExpired = blueprintTargetDate != null && DateTimeUtil.daysBetween(today, blueprintTargetDate) < 0
                 ListItem(
-                    headlineContent = { Text("拆解为阶段里程碑计划包", fontWeight = FontWeight.Medium) },
-                    supportingContent = { Text("按剩余天数一键生成筑基/推进/冲刺三阶段排期任务") },
+                    headlineContent = {
+                        Text(
+                            "拆解为阶段里程碑计划包",
+                            fontWeight = FontWeight.Medium,
+                            color = if (isBlueprintExpired) {
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            }
+                        )
+                    },
+                    supportingContent = {
+                        Text(
+                            if (isBlueprintExpired) {
+                                "目标日期已过去，请先编辑目标日期或开启每年重复后再拆解"
+                            } else {
+                                "按剩余天数一键生成筑基/推进/冲刺三阶段排期任务"
+                            }
+                        )
+                    },
                     leadingContent = {
                         Icon(
                             imageVector = Icons.Default.AutoAwesome,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.secondary
+                            tint = if (isBlueprintExpired) {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                            } else {
+                                MaterialTheme.colorScheme.secondary
+                            }
                         )
                     },
                     modifier = Modifier
                         .clip(RoundedCornerShape(14.dp))
                         .clickable {
                             actionSheetTarget = null
-                            blueprintTarget = target
+                            if (isBlueprintExpired) {
+                                vm.showMessage("该倒计时已过期，请先编辑目标日期后再拆解阶段计划")
+                            } else {
+                                blueprintTarget = target
+                            }
                         }
                         .testTag("countdown_action_blueprint_${target.id}")
                 )

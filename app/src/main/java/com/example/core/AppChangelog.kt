@@ -21,6 +21,34 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.7.3",
+            versionCode = 227,
+            releaseTime = "2026-12-30 01:15",
+            headline = "第二十八轮全链路逻辑优化：任务转笔记焦点/多米诺净空、重复任务新建统计校准、连跑前置锁体验升级、临期里程碑防超期及倒计时牵引即时解绑",
+            items = listOf(
+                ChangelogItem("修复", "任务转为笔记保存时，自动从「今日焦点（MIT）」队列及快照移除自身与子任务并重算全清达标状态，同时清理指向该任务的「明早第一颗多米诺」绑定；MIT 解析与全清判定统一过滤笔记类型，杜绝残留笔记卡死全清达标"),
+                ChangelogItem("修复", "统计页「本周 / 本月 / 年度 / 自定义周期」新建任务数口径排除重复任务打卡生成的负 ID 历史快照记录，避免每日重复任务每次打卡都被重复计为新建任务"),
+                ChangelogItem("优化", "专注任务连跑配置页（FocusSprintQueueSheet）接入前置依赖锁态标识，自动跳过锁定项的默认预选并在首项受锁时保持弹窗不丢失勾选；一键 MIT 连跑自动跳过外部锁定项并支持队列内「先前置、后依赖」顺序串联"),
+                ChangelogItem("修复", "倒计时「拆解阶段里程碑计划包」针对 0–2 天内临期目标自动压缩排期以确保所有阶段任务截止日不晚于目标日；已过期的非重复倒计时不再生成越期任务或默认钉选目标牵引"),
+                ChangelogItem("修复", "开启回收站延迟清理（默认 7 天）时，永久删除倒计时或清空倒计时回收站立即解绑首页目标牵引（pinnedGoalCountdownId）；专注页「切换目标牵引」弹窗同步校验活跃倒计时，消除失效取消按钮残留")
+            )
+        ),
+        AppReleaseNote(
+            versionName = "2.7.2",
+            versionCode = 226,
+            releaseTime = "2026-12-29 05:10",
+            headline = "第二十七轮全链路逻辑优化：后台专注绑定与通知保活加固、微启动续接修复、深夜时间盒防倒排、小组件子任务精准直达及任务转笔记状态净空",
+            items = listOf(
+                ChangelogItem("修复", "在 FocusEngine 中统一封装绑定任务/子任务有效性及前置依赖校验（resolveRunnableBoundTask），全面覆盖下拉快捷磁贴、桌面专注小组件各启动入口及番茄休息结束后的自动/手动续接链路；原绑定任务失效或受锁时按场景拦截或平滑降级为自由专注并给出提示"),
+                ChangelogItem("修复", "专注通知栏操作接收器（FocusNotificationActionReceiver）接入 goAsync() 协程保活与超时兜底，防止后台点击通知按钮时写库或结算被系统中断；桌面专注小组件结束/关闭专注改为等待落库完成后再刷新小组件与四象限中枢统计"),
+                ChangelogItem("修复", "5 分钟微启动（isMicroStart）进行中满 1 分钟触发「提前完成」时，保留「顺势开启番茄钟」的下一阶段续接建议，与自然倒计时结束体验保持一致"),
+                ChangelogItem("修复", "修复日历时间盒「排入空闲」（findNextFreeTimeboxSlot）在深夜 21:00–23:55 已被占满或超过 22:00 时错误回退到已过时间（如 21:00 / 22:00）的问题，优先扫描 23:00–23:55 空档并始终基于当前取整时间向后排程"),
+                ChangelogItem("修复", "今日待办桌面小组件中「焦点子任务（MIT）」行主体深链改为直达子任务编辑页（ROUTE_SUBTASK_EDITOR），与条目展示及右侧勾选行为保持一致"),
+                ChangelogItem("优化", "任务编辑页编辑已有任务时，将子任务快捷输入框中未点击「+」的草稿文本纳入未保存变更提醒，并在点击「保存」时一并自动创建为子任务"),
+                ChangelogItem("修复", "将已有任务切换为「笔记」保存时，自动清空截止时间、重复规则、提醒与完成进度，并同步清理关联的日视图时间盒事件、已完成记录、今日焦点/每周三件事快照及预计番茄、WOOP、前置依赖、拖延计数等任务专属配置")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.7.1",
             versionCode = 225,
             releaseTime = "2026-12-29 04:05",

@@ -1760,13 +1760,62 @@ fun FocusScreen(
     }
 
     if (showSprintQueueSheet) {
+        val sprintCompletedRecords by vm.completedTaskRecords.collectAsStateWithLifecycle()
+        val sprintLockedNodeIds = remember(allTasks, allSubtasks, sprintCompletedRecords, prefs.taskPrerequisitesJson, today) {
+            val prereqMap = com.example.core.TaskDependencyEngine.parsePrerequisites(prefs.taskPrerequisitesJson)
+            if (prereqMap.isEmpty()) {
+                emptySet()
+            } else {
+                val tasksById = allTasks.associateBy { it.id }
+                val subtasksById = allSubtasks.associateBy { it.id }
+                val completedIdSet = com.example.core.TaskDependencyEngine.extractCompletedRecordIds(sprintCompletedRecords)
+                buildSet {
+                    allTasks.forEach { t ->
+                        if (!t.isNote && t.status == TaskStatus.TODO &&
+                            com.example.core.TaskDependencyEngine.blockingPrerequisitesForNode(
+                                nodeId = t.id,
+                                tasksById = tasksById,
+                                subtasksById = subtasksById,
+                                prerequisitesMap = prereqMap,
+                                completedRecordIds = completedIdSet,
+                                today = today
+                            ).isNotEmpty()
+                        ) {
+                            add(t.id)
+                        }
+                    }
+                    allSubtasks.forEach { s ->
+                        if (!s.isDone) {
+                            val subNodeId = com.example.core.FocusGoalFilter.encodeSubtaskFocusId(s.id)
+                            if (com.example.core.TaskDependencyEngine.blockingPrerequisitesForNode(
+                                    nodeId = subNodeId,
+                                    tasksById = tasksById,
+                                    subtasksById = subtasksById,
+                                    prerequisitesMap = prereqMap,
+                                    completedRecordIds = completedIdSet,
+                                    today = today
+                                ).isNotEmpty()
+                            ) {
+                                add(subNodeId)
+                            }
+                        }
+                    }
+                }
+            }
+        }
         FocusSprintQueueSheet(
             candidateTasks = allTasks,
             subtasksByTask = subtasksByTask,
             mitIds = todayMitIdSet,
+            lockedNodeIds = sprintLockedNodeIds,
             onStartSprint = { items ->
-                showSprintQueueSheet = false
-                vm.requestFocusLaunchWithPrelude(com.example.ui.PendingFocusPreludeLaunch.SprintLaunch(items))
+                val blockedNodeId = vm.findSprintLaunchBlockingNodeId(items)
+                if (blockedNodeId != null) {
+                    vm.checkTaskUnlockedOrPrompt(blockedNodeId, "开启连跑冲刺")
+                } else {
+                    showSprintQueueSheet = false
+                    vm.requestFocusLaunchWithPrelude(com.example.ui.PendingFocusPreludeLaunch.SprintLaunch(items))
+                }
             },
             onDismiss = { showSprintQueueSheet = false }
         )
@@ -1803,8 +1852,11 @@ fun FocusScreen(
         val activeCountdowns = remember(countdowns, today) {
             com.example.core.CountdownEngine.sortCountdowns(countdowns, today)
         }
-        var selectedCountdownId by remember(prefs.pinnedGoalCountdownId) {
-            mutableLongStateOf(prefs.pinnedGoalCountdownId)
+        val hasLivePinnedGoal = remember(prefs.pinnedGoalCountdownId, activeCountdowns) {
+            prefs.pinnedGoalCountdownId > 0L && activeCountdowns.any { it.first.id == prefs.pinnedGoalCountdownId }
+        }
+        var selectedCountdownId by remember(prefs.pinnedGoalCountdownId, hasLivePinnedGoal) {
+            mutableLongStateOf(if (hasLivePinnedGoal) prefs.pinnedGoalCountdownId else -1L)
         }
         var linkTagInput by remember(prefs.pinnedGoalLinkTag) {
             mutableStateOf(prefs.pinnedGoalLinkTag)
@@ -1831,7 +1883,7 @@ fun FocusScreen(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
-                    if (prefs.pinnedGoalCountdownId > 0L) {
+                    if (hasLivePinnedGoal) {
                         TextButton(
                             onClick = {
                                 showGoalPickerSheet = false

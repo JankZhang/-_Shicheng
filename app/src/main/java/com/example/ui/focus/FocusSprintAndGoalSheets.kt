@@ -122,6 +122,7 @@ fun FocusSprintQueueSheet(
     candidateTasks: List<TaskEntity>,
     subtasksByTask: Map<Long, List<SubtaskEntity>> = emptyMap(),
     mitIds: Set<Long>,
+    lockedNodeIds: Set<Long> = emptySet(),
     onStartSprint: (List<SprintQueueItem>) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -159,22 +160,23 @@ fun FocusSprintQueueSheet(
     val totalSelectableCount = remember(orderedCandidates, selectableSubtasksByTask) {
         orderedCandidates.size + selectableSubtasksByTask.values.sumOf { it.size }
     }
-    val selectedOrder = remember(orderedCandidates, selectableSubtasksByTask, mitIds) {
+    val selectedOrder = remember(orderedCandidates, selectableSubtasksByTask, mitIds, lockedNodeIds) {
         mutableStateListOf<SprintSelectableEntry>().apply {
             val defaults = buildList {
                 orderedCandidates.forEach { task ->
-                    if (task.id in mitIds) {
+                    if (task.id in mitIds && task.id !in lockedNodeIds) {
                         add(SprintSelectableEntry(task.id, task.id, task.title.ifBlank { "专注任务" }))
                     }
                     selectableSubtasksByTask[task.id].orEmpty().forEach { sub ->
                         val subMitId = MitTargetId.forSubtask(sub.id)
-                        if (subMitId in mitIds) {
+                        val subFocusId = FocusGoalFilter.encodeSubtaskFocusId(sub.id)
+                        if (subMitId in mitIds && subFocusId !in lockedNodeIds) {
                             val combined = if (task.title.isNotBlank()) {
                                 "${sub.title.ifBlank { "子任务" }} · ${task.title}"
                             } else {
                                 sub.title.ifBlank { "专注子任务" }
                             }
-                            add(SprintSelectableEntry(subMitId, FocusGoalFilter.encodeSubtaskFocusId(sub.id), combined))
+                            add(SprintSelectableEntry(subMitId, subFocusId, combined))
                         }
                     }
                 }
@@ -251,6 +253,7 @@ fun FocusSprintQueueSheet(
                     items(orderedCandidates, key = { it.id }) { task ->
                         val idx = selectedOrder.indexOfFirst { it.mitId == task.id }
                         val picked = idx >= 0
+                        val isTaskLocked = task.id in lockedNodeIds
                         val taskSubs = selectableSubtasksByTask[task.id].orEmpty()
                         val selectedSubCount = taskSubs.count { sub ->
                             val sid = MitTargetId.forSubtask(sub.id)
@@ -293,12 +296,21 @@ fun FocusSprintQueueSheet(
                                         modifier = Modifier.size(24.dp)
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
-                                            Text(
-                                                text = if (picked) "${idx + 1}" else "",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onPrimary
-                                            )
+                                            if (picked) {
+                                                Text(
+                                                    text = "${idx + 1}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onPrimary
+                                                )
+                                            } else if (isTaskLocked) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Lock,
+                                                    contentDescription = "受前置任务锁定",
+                                                    tint = BrandAmber,
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                            }
                                         }
                                     }
                                     Column(modifier = Modifier.weight(1f)) {
@@ -306,15 +318,34 @@ fun FocusSprintQueueSheet(
                                             text = task.title.ifBlank { "(无标题)" },
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (isTaskLocked && !picked) {
+                                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            },
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        if (task.id in mitIds) {
-                                            Text(
-                                                text = "今日焦点",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = BrandAmber
-                                            )
+                                        if (task.id in mitIds || isTaskLocked) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                if (task.id in mitIds) {
+                                                    Text(
+                                                        text = "今日焦点",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = BrandAmber
+                                                    )
+                                                }
+                                                if (isTaskLocked) {
+                                                    Text(
+                                                        text = "前置未完成",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.error
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                     if (taskSubs.isNotEmpty()) {
@@ -361,9 +392,11 @@ fun FocusSprintQueueSheet(
                                 ) {
                                     taskSubs.forEach { sub ->
                                         val subMitId = MitTargetId.forSubtask(sub.id)
+                                        val subFocusId = FocusGoalFilter.encodeSubtaskFocusId(sub.id)
                                         val subIdx = selectedOrder.indexOfFirst { it.mitId == subMitId }
                                         val subPicked = subIdx >= 0
                                         val isSubMit = subMitId in mitIds
+                                        val isSubLocked = subFocusId in lockedNodeIds
                                         Surface(
                                             shape = RoundedCornerShape(10.dp),
                                             color = if (subPicked) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
@@ -388,7 +421,7 @@ fun FocusSprintQueueSheet(
                                                         selectedOrder.add(
                                                             SprintSelectableEntry(
                                                                 mitId = subMitId,
-                                                                taskId = FocusGoalFilter.encodeSubtaskFocusId(sub.id),
+                                                                taskId = subFocusId,
                                                                 title = combined
                                                             )
                                                         )
@@ -409,12 +442,21 @@ fun FocusSprintQueueSheet(
                                                     modifier = Modifier.size(20.dp)
                                                 ) {
                                                     Box(contentAlignment = Alignment.Center) {
-                                                        Text(
-                                                            text = if (subPicked) "${subIdx + 1}" else "",
-                                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = MaterialTheme.colorScheme.onPrimary
-                                                        )
+                                                        if (subPicked) {
+                                                            Text(
+                                                                text = "${subIdx + 1}",
+                                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = MaterialTheme.colorScheme.onPrimary
+                                                            )
+                                                        } else if (isSubLocked) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.Lock,
+                                                                contentDescription = "受前置任务锁定",
+                                                                tint = BrandAmber,
+                                                                modifier = Modifier.size(11.dp)
+                                                            )
+                                                        }
                                                     }
                                                 }
                                                 Column(modifier = Modifier.weight(1f)) {
@@ -422,15 +464,34 @@ fun FocusSprintQueueSheet(
                                                         text = sub.title.ifBlank { "(无标题子任务)" },
                                                         style = MaterialTheme.typography.bodySmall,
                                                         fontWeight = if (subPicked) FontWeight.SemiBold else FontWeight.Normal,
+                                                        color = if (isSubLocked && !subPicked) {
+                                                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+                                                        } else {
+                                                            MaterialTheme.colorScheme.onSurface
+                                                        },
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis
                                                     )
-                                                    if (isSubMit) {
-                                                        Text(
-                                                            text = "今日焦点 · 子任务",
-                                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                            color = BrandAmber
-                                                        )
+                                                    if (isSubMit || isSubLocked) {
+                                                        Row(
+                                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            if (isSubMit) {
+                                                                Text(
+                                                                    text = "今日焦点 · 子任务",
+                                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                                    color = BrandAmber
+                                                                )
+                                                            }
+                                                            if (isSubLocked) {
+                                                                Text(
+                                                                    text = "前置未完成",
+                                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                                    color = MaterialTheme.colorScheme.error
+                                                                )
+                                                            }
+                                                        }
                                                     }
                                                 }
                                                 Surface(
@@ -450,6 +511,32 @@ fun FocusSprintQueueSheet(
                                 }
                             }
                         }
+                    }
+                }
+            }
+
+            if (selectedOrder.firstOrNull()?.taskId in lockedNodeIds) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "队列第 1 项受前置任务锁定，请先勾选前置任务排在首位或解除锁定。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
                     }
                 }
             }

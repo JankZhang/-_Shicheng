@@ -286,7 +286,9 @@ object MomentumProEngine {
     ): List<GoalBlueprintStep> {
         val targetDate = MotivationAdvancedEngine.resolveNextCountdownDate(countdown, today)
             ?: today.plusDays(30)
-        val spanDays = DateTimeUtil.daysBetween(today, targetDate).coerceIn(3, 180)
+        val actualDays = DateTimeUtil.daysBetween(today, targetDate)
+        if (actualDays < 0) return emptyList()
+        val spanDays = actualDays.coerceAtMost(180)
         val cleanTitle = countdown.name.trim().take(18).ifBlank { "目标" }
 
         data class RawStep(val phase: String, val frac: Double, val title: String, val priority: Int, val pomos: Int)
@@ -323,8 +325,9 @@ object MomentumProEngine {
             )
         }
 
+        val maxOffset = if (spanDays >= 3) spanDays - 1 else spanDays
         return rawSteps.mapIndexed { idx, s ->
-            val dayOffset = (spanDays * s.frac).roundToInt().coerceIn(0, (spanDays - 1).coerceAtLeast(0))
+            val dayOffset = (spanDays * s.frac).roundToInt().coerceIn(0, maxOffset.coerceAtLeast(0))
             GoalBlueprintStep(
                 id = "${template.id}_$idx",
                 phaseLabel = s.phase,

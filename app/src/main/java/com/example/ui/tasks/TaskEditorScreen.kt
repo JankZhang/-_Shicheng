@@ -188,11 +188,13 @@ fun TaskEditorScreen(
     }
 
     var draftSubtaskTitles by remember(taskId) { mutableStateOf<List<String>>(emptyList()) }
+    // Subtask quick input, quick focus picker & long-press action sheet
+    var newSubtaskTitle by remember(taskId) { mutableStateOf("") }
     var initialFingerprint by remember(taskId) { mutableStateOf<String?>(null) }
     val currentFingerprint = remember(
         title, content, isNote, listId, sectionId, dueAt, isAllDay,
         priority, progress, quadrant, recurrenceRule, selectedTags, draftReminders,
-        estimatedPomodoros, woopPlan, prerequisiteIds, draftSubtaskTitles, draftExcludeFromFocusGoal
+        estimatedPomodoros, woopPlan, prerequisiteIds, draftSubtaskTitles, newSubtaskTitle, draftExcludeFromFocusGoal
     ) {
         listOf(
             title.trim(),
@@ -212,6 +214,7 @@ fun TaskEditorScreen(
             woopPlan.trim(),
             prerequisiteIds.joinToString(","),
             draftSubtaskTitles.joinToString("\n"),
+            if (!isNote) newSubtaskTitle.trim() else "",
             draftExcludeFromFocusGoal.toString()
         ).joinToString("::")
     }
@@ -252,8 +255,6 @@ fun TaskEditorScreen(
     var showQuickTimeboxDialog by remember { mutableStateOf(false) }
     val isTrashed = existingTask?.status == TaskStatus.TRASHED
 
-    // Subtask quick input, quick focus picker & long-press action sheet
-    var newSubtaskTitle by remember { mutableStateOf("") }
     var focusTargetSubtask by remember { mutableStateOf<SubtaskEntity?>(null) }
     var subtaskActionTarget by remember { mutableStateOf<SubtaskEntity?>(null) }
 
@@ -312,15 +313,15 @@ fun TaskEditorScreen(
                     isNote = isNote,
                     listId = listId,
                     sectionId = sectionId,
-                    dueAt = finalDue,
-                    isAllDay = finalAllDay,
+                    dueAt = if (isNote) null else finalDue,
+                    isAllDay = if (isNote) false else finalAllDay,
                     priority = TaskQuadrant.toPriority(quadrant),
-                    progress = progress,
+                    progress = if (isNote) 0 else progress,
                     quadrant = quadrant,
-                    recurrenceRule = finalRule,
+                    recurrenceRule = if (isNote) null else finalRule,
                     tagsCsv = selectedTags.joinToString(",")
                 )
-                val savedId = vm.repo.saveTask(updated, draftReminders)
+                val savedId = vm.repo.saveTask(updated, if (isNote) emptyList() else draftReminders)
                 if (!isNote) {
                     val shouldWriteEst = if (taskId == null) estimatedPomodoros > 0 else estimatedPomodoros != initialEstimatedPomodoros
                     if (shouldWriteEst) {
@@ -334,18 +335,23 @@ fun TaskEditorScreen(
                     if (shouldWritePrereqs) {
                         vm.prefs.setTaskPrerequisites(savedId, prerequisiteIds, allSubtasksById)
                     }
+                    val pendingText = newSubtaskTitle.trim()
                     if (taskId == null) {
                         if (draftExcludeFromFocusGoal) {
                             vm.prefs.toggleTaskExcludedFromFocusGoal(savedId, true)
                         }
                         val pendingSubs = buildList {
                             addAll(draftSubtaskTitles)
-                            val pendingText = newSubtaskTitle.trim()
                             if (pendingText.isNotEmpty()) add(pendingText)
                         }
                         if (pendingSubs.isNotEmpty()) {
                             vm.repo.addSubtasksBatch(savedId, pendingSubs)
                         }
+                    } else if (pendingText.isNotEmpty()) {
+                        vm.repo.addSubtasksBatch(savedId, listOf(pendingText))
+                    }
+                    if (pendingText.isNotEmpty()) {
+                        newSubtaskTitle = ""
                     }
                 }
                 vm.showMessage(if (taskId == null) "已创建" else "已保存")

@@ -1518,7 +1518,7 @@ fun TasksHomeScreen(
                             completedSnapshots = mitDoneSnapshotsToday,
                             isAllClearedOverride = prefs.dailyMitClearedDateIso == todayIso,
                             onStartSprintMit = {
-                                val queue = mitItemsToday
+                                val candidates = mitItemsToday
                                     .filter { !it.isDone }
                                     .map {
                                         val sprintTitle = if (it.isSubtask && !it.parentTitle.isNullOrBlank()) {
@@ -1534,8 +1534,29 @@ fun TasksHomeScreen(
                                             taskTitle = sprintTitle
                                         )
                                     }
-                                if (queue.size >= 2) {
-                                    onStartSprintMit(queue)
+                                val runnableQueue = mutableListOf<com.example.system.SprintQueueItem>()
+                                val scheduledNodeIds = HashSet<Long>()
+                                var firstBlockedNodeId: Long? = null
+                                var skippedLockedCount = 0
+                                candidates.forEach { item ->
+                                    val blocking = vm.findBlockingPrerequisitesForTask(item.taskId)
+                                    val canSchedule = blocking.isEmpty() ||
+                                        (runnableQueue.isNotEmpty() && blocking.all { ref -> ref.nodeId in scheduledNodeIds })
+                                    if (canSchedule) {
+                                        runnableQueue.add(item)
+                                        scheduledNodeIds.add(item.taskId)
+                                    } else {
+                                        if (firstBlockedNodeId == null) firstBlockedNodeId = item.taskId
+                                        skippedLockedCount++
+                                    }
+                                }
+                                if (runnableQueue.size >= 2) {
+                                    if (skippedLockedCount > 0) {
+                                        vm.showMessage("已自动跳过 $skippedLockedCount 项前置未解锁焦点，开启其余 ${runnableQueue.size} 项连跑")
+                                    }
+                                    onStartSprintMit(runnableQueue)
+                                } else if (firstBlockedNodeId != null) {
+                                    vm.checkTaskUnlockedOrPrompt(firstBlockedNodeId, "开启连跑冲刺")
                                 }
                             }
                         )

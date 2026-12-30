@@ -1263,55 +1263,82 @@ class WidgetActionReceiver : BroadcastReceiver() {
                         bus.refreshQuadHubNow()
                     }
                     ACTION_FOCUS_START, ACTION_QUICK_FOCUS -> {
-                        val boundId = app.container.focusEngine.state.value.boundTaskId
-                        val lockMsg = boundId?.let { app.container.repository.getBlockingPrerequisitesMessage(it) }
-                        if (lockMsg != null) {
+                        val cur = app.container.focusEngine.state.value
+                        val resolved = app.container.focusEngine.resolveRunnableBoundTask(cur.boundTaskId, cur.boundTaskTitle)
+                        if (resolved.blockedMessage != null) {
                             withContext(Dispatchers.Main) {
-                                android.widget.Toast.makeText(context.applicationContext, lockMsg, android.widget.Toast.LENGTH_SHORT).show()
+                                android.widget.Toast.makeText(context.applicationContext, resolved.blockedMessage, android.widget.Toast.LENGTH_SHORT).show()
                             }
                         } else {
-                            app.container.focusEngine.startPomodoroAndWait()
+                            resolved.unboundNotice?.let { notice ->
+                                withContext(Dispatchers.Main) {
+                                    android.widget.Toast.makeText(context.applicationContext, notice, android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                            app.container.focusEngine.startPomodoroAndWait(
+                                taskId = resolved.taskId,
+                                taskTitle = resolved.taskTitle
+                            )
                         }
                         bus.refreshFocusAndQuickAddNow()
                     }
                     ACTION_FOCUS_START_FIVE_MIN -> {
                         val cur = app.container.focusEngine.state.value
-                        val boundId = cur.boundTaskId
-                        val lockMsg = boundId?.let { app.container.repository.getBlockingPrerequisitesMessage(it) }
-                        if (lockMsg != null) {
+                        val resolved = app.container.focusEngine.resolveRunnableBoundTask(cur.boundTaskId, cur.boundTaskTitle)
+                        if (resolved.blockedMessage != null) {
                             withContext(Dispatchers.Main) {
-                                android.widget.Toast.makeText(context.applicationContext, lockMsg, android.widget.Toast.LENGTH_SHORT).show()
+                                android.widget.Toast.makeText(context.applicationContext, resolved.blockedMessage, android.widget.Toast.LENGTH_SHORT).show()
                             }
                         } else {
-                            val title = cur.boundTaskTitle?.takeIf { it.isNotBlank() } ?: "5 分钟破冰启动"
+                            val title = resolved.taskTitle?.takeIf { it.isNotBlank() } ?: "5 分钟破冰启动"
                             withContext(Dispatchers.Main) {
-                                app.container.focusEngine.startMicroFocus(5, boundId, title)
+                                resolved.unboundNotice?.let { notice ->
+                                    android.widget.Toast.makeText(context.applicationContext, notice, android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                                app.container.focusEngine.startMicroFocus(5, resolved.taskId, title)
                             }
                         }
                         bus.refreshFocusAndQuickAddNow()
                     }
                     ACTION_FOCUS_START_STOPWATCH -> {
-                        val boundId = app.container.focusEngine.state.value.boundTaskId
-                        val lockMsg = boundId?.let { app.container.repository.getBlockingPrerequisitesMessage(it) }
-                        if (lockMsg != null) {
+                        val cur = app.container.focusEngine.state.value
+                        val resolved = app.container.focusEngine.resolveRunnableBoundTask(cur.boundTaskId, cur.boundTaskTitle)
+                        if (resolved.blockedMessage != null) {
                             withContext(Dispatchers.Main) {
-                                android.widget.Toast.makeText(context.applicationContext, lockMsg, android.widget.Toast.LENGTH_SHORT).show()
+                                android.widget.Toast.makeText(context.applicationContext, resolved.blockedMessage, android.widget.Toast.LENGTH_SHORT).show()
                             }
                         } else {
-                            withContext(Dispatchers.Main) { app.container.focusEngine.startStopwatch() }
+                            withContext(Dispatchers.Main) {
+                                resolved.unboundNotice?.let { notice ->
+                                    android.widget.Toast.makeText(context.applicationContext, notice, android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                                app.container.focusEngine.startStopwatch(
+                                    taskId = resolved.taskId,
+                                    taskTitle = resolved.taskTitle
+                                )
+                            }
                         }
                         bus.refreshFocusAndQuickAddNow()
                     }
                     ACTION_FOCUS_START_COUNTDOWN -> {
-                        val boundId = app.container.focusEngine.state.value.boundTaskId
-                        val lockMsg = boundId?.let { app.container.repository.getBlockingPrerequisitesMessage(it) }
-                        if (lockMsg != null) {
+                        val cur = app.container.focusEngine.state.value
+                        val resolved = app.container.focusEngine.resolveRunnableBoundTask(cur.boundTaskId, cur.boundTaskTitle)
+                        if (resolved.blockedMessage != null) {
                             withContext(Dispatchers.Main) {
-                                android.widget.Toast.makeText(context.applicationContext, lockMsg, android.widget.Toast.LENGTH_SHORT).show()
+                                android.widget.Toast.makeText(context.applicationContext, resolved.blockedMessage, android.widget.Toast.LENGTH_SHORT).show()
                             }
                         } else {
                             val mins = app.container.prefs.getSnapshot().focusCountdownMinutes.coerceAtLeast(1)
-                            withContext(Dispatchers.Main) { app.container.focusEngine.startCountdown(mins) }
+                            withContext(Dispatchers.Main) {
+                                resolved.unboundNotice?.let { notice ->
+                                    android.widget.Toast.makeText(context.applicationContext, notice, android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                                app.container.focusEngine.startCountdown(
+                                    minutes = mins,
+                                    taskId = resolved.taskId,
+                                    taskTitle = resolved.taskTitle
+                                )
+                            }
                         }
                         bus.refreshFocusAndQuickAddNow()
                     }
@@ -1324,7 +1351,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
                         bus.refreshFocusAndQuickAddNow()
                     }
                     ACTION_FOCUS_STOP -> {
-                        withContext(Dispatchers.Main) { app.container.focusEngine.finishEarly() }
+                        app.container.focusEngine.finishEarlyAndWait()
                         bus.refreshFocusAndQuickAddNow()
                         bus.refreshQuadHubNow()
                     }
@@ -1343,7 +1370,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
                         bus.refreshQuadHubNow()
                     }
                     ACTION_FOCUS_DISMISS_COMPLETION -> {
-                        withContext(Dispatchers.Main) { app.container.focusEngine.dismissCompletionAndReset() }
+                        app.container.focusEngine.dismissCompletionAndResetAndWait()
                         bus.refreshFocusAndQuickAddNow()
                         bus.refreshQuadHubNow()
                     }

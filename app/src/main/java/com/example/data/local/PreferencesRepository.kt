@@ -1025,6 +1025,56 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun removeTaskFromDailyMitAndDomino(
+        dateIso: String,
+        taskId: Long,
+        subtaskIds: Collection<Long> = emptyList()
+    ) = ds.edit { p ->
+        val removedMitIds = buildSet {
+            if (taskId > 0L) add(taskId)
+            subtaskIds.forEach { subId ->
+                if (subId > 0L) add(com.example.core.MitTargetId.forSubtask(subId))
+            }
+        }
+        if (removedMitIds.isNotEmpty()) {
+            val rawMitCsv = p[Keys.DAILY_MIT_TASK_IDS_CSV]
+            if (!rawMitCsv.isNullOrBlank()) {
+                val keptMit = rawMitCsv.split(",")
+                    .mapNotNull { it.trim().toLongOrNull() }
+                    .filter { it !in removedMitIds }
+                val nextMitCsv = keptMit.joinToString(",")
+                if (nextMitCsv != rawMitCsv) {
+                    p[Keys.DAILY_MIT_TASK_IDS_CSV] = nextMitCsv
+                }
+            }
+            val existingArr = runCatching { org.json.JSONArray(p[Keys.DAILY_MIT_DONE_SNAPSHOTS_JSON] ?: "[]") }
+                .getOrElse { org.json.JSONArray() }
+            val nextArr = org.json.JSONArray()
+            var snapshotRemoved = false
+            for (i in 0 until existingArr.length()) {
+                val o = existingArr.optJSONObject(i) ?: continue
+                val id = o.optLong("taskId", 0L)
+                if (o.optString("dateIso") == dateIso && id in removedMitIds) {
+                    snapshotRemoved = true
+                } else if (o.optString("dateIso") == dateIso) {
+                    nextArr.put(o)
+                }
+            }
+            if (snapshotRemoved) {
+                p[Keys.DAILY_MIT_DONE_SNAPSHOTS_JSON] = nextArr.toString()
+            }
+            if (p[Keys.DAILY_MIT_CLEARED_DATE_ISO] == dateIso && (snapshotRemoved || p[Keys.DAILY_MIT_TASK_IDS_CSV].isNullOrBlank())) {
+                p[Keys.DAILY_MIT_CLEARED_DATE_ISO] = ""
+            }
+        }
+        if (taskId > 0L && (p[Keys.NEXT_MORNING_DOMINO_TASK_ID] ?: 0L) == taskId) {
+            p[Keys.NEXT_MORNING_DOMINO_DATE_ISO] = ""
+            p[Keys.NEXT_MORNING_DOMINO_TASK_ID] = 0L
+            p[Keys.NEXT_MORNING_DOMINO_TITLE] = ""
+            p[Keys.NEXT_MORNING_DOMINO_FIRST_STEP] = ""
+        }
+    }
+
     suspend fun setTrashPurgeDelayDays(days: Int) = ds.edit { p ->
         p[Keys.TRASH_PURGE_DELAY_DAYS] = days.coerceIn(0, 90)
     }

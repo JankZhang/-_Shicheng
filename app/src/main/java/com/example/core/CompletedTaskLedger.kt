@@ -105,7 +105,7 @@ object CompletedTaskLedger {
         when {
             rawId > 0L -> {
                 val task = tasksById[rawId] ?: return@mapNotNull null
-                if (task.status == TaskStatus.TRASHED || task.status == TaskStatus.ARCHIVED || task.status == TaskStatus.PURGED_HIDDEN) {
+                if (task.isNote || task.status == TaskStatus.TRASHED || task.status == TaskStatus.ARCHIVED || task.status == TaskStatus.PURGED_HIDDEN) {
                     return@mapNotNull null
                 }
                 TodayMitItem(
@@ -124,7 +124,7 @@ object CompletedTaskLedger {
                 val subId = -rawId
                 val sub = subtasksById[subId] ?: return@mapNotNull null
                 val parent = tasksById[sub.taskId] ?: return@mapNotNull null
-                if (parent.status == TaskStatus.TRASHED || parent.status == TaskStatus.ARCHIVED || parent.status == TaskStatus.PURGED_HIDDEN) {
+                if (parent.isNote || parent.status == TaskStatus.TRASHED || parent.status == TaskStatus.ARCHIVED || parent.status == TaskStatus.PURGED_HIDDEN) {
                     return@mapNotNull null
                 }
                 val subEffectivePriority = sub.effectivePriority()

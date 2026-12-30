@@ -444,6 +444,28 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
     }
 
     /**
+     * Checks whether a sprint queue can be launched respecting task prerequisites:
+     * - The first item in the queue must be immediately unlocked.
+     * - Subsequent items may depend on earlier items in the same queue (they will be
+     *   dynamically re-validated by FocusEngine when advancing), but cannot depend on
+     *   incomplete external prerequisites outside the preceding queue items.
+     * @return the first blocking target nodeId, or null if the queue is valid to launch.
+     */
+    fun findSprintLaunchBlockingNodeId(items: List<com.example.system.SprintQueueItem>): Long? {
+        if (items.isEmpty()) return null
+        val precedingNodeIds = HashSet<Long>(items.size)
+        items.forEachIndexed { index, item ->
+            val blocking = findBlockingPrerequisitesForTask(item.taskId)
+            if (blocking.isNotEmpty()) {
+                val hasUnmetExternal = index == 0 || blocking.any { ref -> ref.nodeId !in precedingNodeIds }
+                if (hasUnmetExternal) return item.taskId
+            }
+            precedingNodeIds.add(item.taskId)
+        }
+        return null
+    }
+
+    /**
      * Requests a focus launch respecting both active-session overwrite protection and
      * the 10-second Quiet Start breath prelude.
      * @return true if launch started or entered prelude immediately; false if waiting for switch confirmation.
@@ -456,11 +478,9 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
                 }
             }
             is PendingFocusPreludeLaunch.SprintLaunch -> {
-                val blockedItem = launch.items.firstOrNull { item ->
-                    findBlockingPrerequisitesForTask(item.taskId).isNotEmpty()
-                }
-                if (blockedItem != null) {
-                    checkTaskUnlockedOrPrompt(blockedItem.taskId, "开启连跑冲刺")
+                val blockedNodeId = findSprintLaunchBlockingNodeId(launch.items)
+                if (blockedNodeId != null) {
+                    checkTaskUnlockedOrPrompt(blockedNodeId, "开启连跑冲刺")
                     return false
                 }
             }

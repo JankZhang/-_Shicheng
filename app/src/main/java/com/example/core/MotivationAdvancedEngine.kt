@@ -323,13 +323,18 @@ object MotivationAdvancedEngine {
         nowMinute: Int = DateTimeUtil.timeFromMillis(System.currentTimeMillis()).totalMinutes()
     ): TimeboxSlot {
         val dur = durationMinutes.coerceIn(15, 180)
+        val maxDayEnd = 23 * 60 + 55
         val rawStart = if (date == today) {
             maxOf(8 * 60, ((nowMinute + 14) / 15) * 15)
         } else {
             9 * 60
         }
-        val windowStart = rawStart.coerceAtMost(22 * 60)
-        val windowEnd = 23 * 60
+        val windowStart = if (date == today) {
+            rawStart.coerceAtMost(23 * 60 + 40)
+        } else {
+            rawStart.coerceAtMost(22 * 60)
+        }
+        val windowEnd = if (date == today && rawStart >= 22 * 60) maxDayEnd else 23 * 60
         val merged = mergeIntervals(busyIntervals, windowStart, windowEnd)
 
         var cursor = windowStart
@@ -343,6 +348,23 @@ object MotivationAdvancedEngine {
         }
         if (windowEnd - cursor >= dur) {
             return TimeboxSlot(cursor, cursor + dur)
+        }
+        // If today's 23:00 window is full, scan late evening (23:00..23:55) before overlapping fallback
+        if (date == today && windowEnd < maxDayEnd) {
+            val lateStart = maxOf(windowStart, windowEnd)
+            val lateMerged = mergeIntervals(busyIntervals, lateStart, maxDayEnd)
+            var lateCursor = lateStart
+            for ((bs, be) in lateMerged) {
+                if (bs - lateCursor >= dur) {
+                    return TimeboxSlot(lateCursor, lateCursor + dur)
+                }
+                if (be > lateCursor) {
+                    lateCursor = ((be + 14) / 15) * 15
+                }
+            }
+            if (maxDayEnd - lateCursor >= dur) {
+                return TimeboxSlot(lateCursor, lateCursor + dur)
+            }
         }
         // Fallback: actually scan earlier in the day (07:30..windowStart) if evening is full
         val earliestFallback = if (date == today) {
@@ -365,11 +387,13 @@ object MotivationAdvancedEngine {
                 return TimeboxSlot(earlyCursor, earlyCursor + dur)
             }
         }
-        if (date != today || nowMinute < 21 * 60) {
-            val fallbackStart = windowStart.coerceAtMost(23 * 60 - dur)
-            return TimeboxSlot(fallbackStart, fallbackStart + dur)
+        if (date != today) {
+            val fallbackStart = windowStart.coerceAtMost((23 * 60 - dur).coerceAtLeast(9 * 60))
+            return TimeboxSlot(fallbackStart, (fallbackStart + dur).coerceAtMost(maxDayEnd))
         }
-        return TimeboxSlot(21 * 60, (21 * 60 + dur).coerceAtMost(23 * 60 + 45))
+        val fallbackStart = windowStart.coerceAtMost(23 * 60 + 40)
+        val fallbackEnd = (fallbackStart + dur).coerceAtMost(maxDayEnd).coerceAtLeast(fallbackStart + 15)
+        return TimeboxSlot(fallbackStart, fallbackEnd)
     }
 
     fun parseTaskEstimatedPomodoros(json: String): Map<Long, Int> {

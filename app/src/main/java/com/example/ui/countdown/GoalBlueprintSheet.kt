@@ -47,10 +47,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.DateTimeUtil
 import com.example.core.DateYmd
 import com.example.core.GoalBlueprintStep
 import com.example.core.GoalBlueprintTemplate
 import com.example.core.MomentumProEngine
+import com.example.core.MotivationAdvancedEngine
 import com.example.data.local.CountdownEntity
 import com.example.ui.theme.BrandAmber
 import com.example.ui.theme.BrandIndigo
@@ -68,16 +70,25 @@ fun GoalBlueprintSheet(
     onCreateBlueprintTasks: (steps: List<GoalBlueprintStep>, linkTag: String, pinAsGoalTraction: Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val resolvedTargetDate = remember(countdown, today) {
+        MotivationAdvancedEngine.resolveNextCountdownDate(countdown, today) ?: today.plusDays(30)
+    }
+    val remainingDays = remember(resolvedTargetDate, today) {
+        DateTimeUtil.daysBetween(today, resolvedTargetDate)
+    }
+    val isExpired = remainingDays < 0
+    val isUrgentShortSpan = remainingDays in 0..2
+
     var selectedTemplate by remember { mutableStateOf(GoalBlueprintTemplate.EXAM) }
-    var steps by remember(countdown.id) {
+    var steps by remember(countdown.id, today) {
         mutableStateOf(MomentumProEngine.buildGoalBlueprintSteps(countdown, GoalBlueprintTemplate.EXAM, today))
     }
     var linkTag by remember(countdown.id) {
         mutableStateOf(countdown.name.trim().take(12).replace(",", ""))
     }
-    var pinAsTraction by remember(countdown.id) { mutableStateOf(true) }
+    var pinAsTraction by remember(countdown.id, isExpired) { mutableStateOf(!isExpired) }
 
-    LaunchedEffect(selectedTemplate, countdown.id) {
+    LaunchedEffect(selectedTemplate, countdown.id, today) {
         steps = MomentumProEngine.buildGoalBlueprintSteps(countdown, selectedTemplate, today)
     }
 
@@ -124,40 +135,75 @@ fun GoalBlueprintSheet(
                 }
             }
 
-            // Template chooser
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                GoalBlueprintTemplate.entries.forEach { tpl ->
-                    FilterChip(
-                        selected = selectedTemplate == tpl,
-                        onClick = { selectedTemplate = tpl },
-                        label = { Text("${tpl.emoji} ${tpl.title}") },
-                        modifier = Modifier.testTag("blueprint_template_${tpl.id}")
+            if (isExpired) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "该倒计时的目标日期（${resolvedTargetDate.year}年${resolvedTargetDate.month}月${resolvedTargetDate.day}日）已过去，请先在倒计时详情中调整目标日期或开启每年重复后再拆解阶段计划。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(14.dp)
                     )
                 }
+            } else {
+                if (isUrgentShortSpan) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = BrandAmber.copy(alpha = 0.14f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        val spanDesc = when (remainingDays) {
+                            0 -> "目标就在今天"
+                            1 -> "距离目标仅剩明天（1 天）"
+                            else -> "距离目标仅剩 $remainingDays 天"
+                        }
+                        Text(
+                            text = "${spanDesc}，已自动压缩排期以确保所有阶段任务均不晚于目标日（${resolvedTargetDate.month}月${resolvedTargetDate.day}日）。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                        )
+                    }
+                }
+
+                // Template chooser
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    GoalBlueprintTemplate.entries.forEach { tpl ->
+                        FilterChip(
+                            selected = selectedTemplate == tpl,
+                            onClick = { selectedTemplate = tpl },
+                            label = { Text("${tpl.emoji} ${tpl.title}") },
+                            modifier = Modifier.testTag("blueprint_template_${tpl.id}")
+                        )
+                    }
+                }
+
+                Text(
+                    text = selectedTemplate.subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+
+                // Tag input
+                OutlinedTextField(
+                    value = linkTag,
+                    onValueChange = { linkTag = it.take(18).replace(",", "").trimStart('#') },
+                    label = { Text("统一关联标签（自动打在生成的任务上）") },
+                    prefix = { Text("#") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("blueprint_tag_input")
+                )
             }
-
-            Text(
-                text = selectedTemplate.subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary
-            )
-
-            // Tag input
-            OutlinedTextField(
-                value = linkTag,
-                onValueChange = { linkTag = it.take(18).replace(",", "").trimStart('#') },
-                label = { Text("统一关联标签（自动打在生成的任务上）") },
-                prefix = { Text("#") },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("blueprint_tag_input")
-            )
 
             // Step preview list
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -230,36 +276,38 @@ fun GoalBlueprintSheet(
                 }
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable { pinAsTraction = !pinAsTraction }
-                    .padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Checkbox(checked = pinAsTraction, onCheckedChange = { pinAsTraction = it })
-                Text(
-                    "同时将此倒计时钉选为首页 & 专注目标牵引条",
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
+            if (!isExpired) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { pinAsTraction = !pinAsTraction }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(checked = pinAsTraction, onCheckedChange = { pinAsTraction = it })
+                    Text(
+                        "同时将此倒计时钉选为首页 & 专注目标牵引条",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
 
-            Button(
-                onClick = {
-                    val chosen = steps.filter { it.selected }
-                    if (chosen.isNotEmpty()) {
-                        onCreateBlueprintTasks(chosen, linkTag.trim().trimStart('#').trim(), pinAsTraction)
-                        onDismiss()
-                    }
-                },
-                enabled = selectedCount > 0,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .testTag("blueprint_confirm_create_button")
-            ) {
-                Text("一键生成 $selectedCount 条阶段任务", fontWeight = FontWeight.Bold)
+                Button(
+                    onClick = {
+                        val chosen = steps.filter { it.selected }
+                        if (chosen.isNotEmpty()) {
+                            onCreateBlueprintTasks(chosen, linkTag.trim().trimStart('#').trim(), pinAsTraction)
+                            onDismiss()
+                        }
+                    },
+                    enabled = selectedCount > 0,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("blueprint_confirm_create_button")
+                ) {
+                    Text("一键生成 $selectedCount 条阶段任务", fontWeight = FontWeight.Bold)
+                }
             }
 
             Spacer(Modifier.height(8.dp))
