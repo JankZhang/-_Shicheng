@@ -487,6 +487,7 @@ fun FocusHistoryTimelineCard(
     excludedGoalKeywords: Set<String> = emptySet(),
     tasksById: Map<Long, TaskEntity> = emptyMap(),
     subtasksById: Map<Long, com.example.data.local.SubtaskEntity> = emptyMap(),
+    completedRecordsById: Map<Long, com.example.data.local.CompletedTaskRecordEntity> = emptyMap(),
     today: DateYmd = DateTimeUtil.today(),
     embeddedInAccordion: Boolean = false,
     modifier: Modifier = Modifier
@@ -525,17 +526,20 @@ fun FocusHistoryTimelineCard(
                 (startMs == null || endMs == null || s.finishedAt in startMs..endMs)
         }
     }
-    val availableTags = remember(scopedCompletedSessions, tasksById, subtasksById) {
-        FocusHistoryEngine.collectAvailableTags(scopedCompletedSessions, tasksById, subtasksById)
+    val availableTags = remember(scopedCompletedSessions, tasksById, subtasksById, completedRecordsById) {
+        FocusHistoryEngine.collectAvailableTags(scopedCompletedSessions, tasksById, subtasksById, completedRecordsById)
     }
-    val hasUntagged = remember(scopedCompletedSessions, tasksById, subtasksById) {
-        scopedCompletedSessions.any { FocusHistoryEngine.extractSessionTags(it, tasksById, subtasksById).isEmpty() }
+    val hasUntagged = remember(scopedCompletedSessions, tasksById, subtasksById, completedRecordsById) {
+        scopedCompletedSessions.any {
+            FocusHistoryEngine.extractSessionTags(it, tasksById, subtasksById, completedRecordsById).isEmpty()
+        }
     }
 
     val sortedSessions = remember(
         focusSessions,
         tasksById,
         subtasksById,
+        completedRecordsById,
         effectiveDateRange,
         modeFilter,
         durationFilter,
@@ -546,6 +550,7 @@ fun FocusHistoryTimelineCard(
             focusSessions = focusSessions,
             tasksById = tasksById,
             subtasksById = subtasksById,
+            completedRecordsById = completedRecordsById,
             dateRange = effectiveDateRange,
             modeFilter = if (modeFilter < 0) null else modeFilter,
             durationFilter = durationFilter,
@@ -558,6 +563,7 @@ fun FocusHistoryTimelineCard(
         focusSessions,
         tasksById,
         subtasksById,
+        completedRecordsById,
         effectiveDateRange,
         modeFilter,
         durationFilter,
@@ -570,6 +576,7 @@ fun FocusHistoryTimelineCard(
                 modeFilter = if (modeFilter < 0) null else modeFilter,
                 tasksById = tasksById,
                 subtasksById = subtasksById,
+                completedRecordsById = completedRecordsById,
                 dateRange = effectiveDateRange,
                 durationFilter = durationFilter,
                 selectedTag = selectedTag
@@ -997,9 +1004,15 @@ fun FocusHistoryTimelineCard(
                                     excludedTaskIds = excludedGoalTaskIds,
                                     excludedKeywords = excludedGoalKeywords,
                                     tasksById = tasksById,
-                                    subtasksById = subtasksById
+                                    subtasksById = subtasksById,
+                                    completedRecordsById = completedRecordsById
                                 )
-                                val sessionTags = FocusHistoryEngine.extractSessionTags(session, tasksById, subtasksById)
+                                val sessionTags = FocusHistoryEngine.extractSessionTags(
+                                    session = session,
+                                    tasksById = tasksById,
+                                    subtasksById = subtasksById,
+                                    completedRecordsById = completedRecordsById
+                                )
                                 FocusTimelineSessionRow(
                                     session = session,
                                     isFirst = idx == 0,
@@ -1038,9 +1051,15 @@ fun FocusHistoryTimelineCard(
                             excludedTaskIds = excludedGoalTaskIds,
                             excludedKeywords = excludedGoalKeywords,
                             tasksById = tasksById,
-                            subtasksById = subtasksById
+                            subtasksById = subtasksById,
+                            completedRecordsById = completedRecordsById
                         )
-                        val sessionTags = FocusHistoryEngine.extractSessionTags(session, tasksById, subtasksById)
+                        val sessionTags = FocusHistoryEngine.extractSessionTags(
+                            session = session,
+                            tasksById = tasksById,
+                            subtasksById = subtasksById,
+                            completedRecordsById = completedRecordsById
+                        )
                         FocusDurationRankedRow(
                             rank = index + 1,
                             session = session,
@@ -1479,14 +1498,20 @@ fun FocusDayDetailBottomSheet(
         FocusHistoryEngine.sessionsForDate(focusSessions, date)
     }
     val totalSecs = remember(daySessions) { daySessions.sumOf { it.effectiveSeconds.coerceAtLeast(0) } }
-    val goalBreakdown = remember(daySessions, date, excludedGoalTaskIds, excludedGoalKeywords, tasksById, subtasksById) {
+    val completedRecordsById = remember(completedRecords) {
+        completedRecords.associateBy { it.taskId }
+    }
+    val goalBreakdown = remember(
+        daySessions, date, excludedGoalTaskIds, excludedGoalKeywords, tasksById, subtasksById, completedRecordsById
+    ) {
         FocusGoalFilter.computeDayGoalBreakdown(
             sessions = daySessions,
             date = date,
             excludedTaskIds = excludedGoalTaskIds,
             excludedKeywords = excludedGoalKeywords,
             tasksById = tasksById,
-            subtasksById = subtasksById
+            subtasksById = subtasksById,
+            completedRecordsById = completedRecordsById
         )
     }
     val goalMins = goalBreakdown.goalMinutes
@@ -1773,9 +1798,15 @@ fun FocusDayDetailBottomSheet(
                                 excludedTaskIds = excludedGoalTaskIds,
                                 excludedKeywords = excludedGoalKeywords,
                                 tasksById = tasksById,
-                                subtasksById = subtasksById
+                                subtasksById = subtasksById,
+                                completedRecordsById = completedRecordsById
                             )
-                            val sessionTags = FocusHistoryEngine.extractSessionTags(session, tasksById, subtasksById)
+                            val sessionTags = FocusHistoryEngine.extractSessionTags(
+                                session = session,
+                                tasksById = tasksById,
+                                subtasksById = subtasksById,
+                                completedRecordsById = completedRecordsById
+                            )
                             FocusTimelineSessionRow(
                                 session = session,
                                 isFirst = idx == 0,

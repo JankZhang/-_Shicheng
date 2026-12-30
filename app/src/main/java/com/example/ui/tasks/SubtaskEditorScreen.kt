@@ -143,7 +143,10 @@ fun SubtaskEditorScreen(
         }
     }
     val isParentTrashed = parentTask?.status == TaskStatus.TRASHED
-    val hasUnsavedChanges = loaded && !isParentTrashed && initialFingerprint != null && currentFingerprint != initialFingerprint
+    val isParentArchived = parentTask?.status == TaskStatus.ARCHIVED
+    val isParentNote = parentTask?.isNote == true
+    val isParentReadOnly = isParentTrashed || isParentArchived || isParentNote
+    val hasUnsavedChanges = loaded && !isParentReadOnly && initialFingerprint != null && currentFingerprint != initialFingerprint
     var showDiscardDialog by remember { mutableStateOf(false) }
 
     var showWheelPicker by remember { mutableStateOf(false) }
@@ -195,8 +198,14 @@ fun SubtaskEditorScreen(
 
     fun saveAndExit() {
         if (isSaving) return
-        if (isParentTrashed) {
-            vm.showMessage("所属父任务位于回收站中，请先恢复父任务后再编辑")
+        if (isParentReadOnly) {
+            vm.showMessage(
+                when {
+                    isParentTrashed -> "所属父任务位于回收站中，请先恢复父任务后再编辑"
+                    isParentArchived -> "所属父任务已归档，请先取消归档后再编辑"
+                    else -> "所属父任务已转为笔记，无法编辑子任务"
+                }
+            )
             return
         }
         val current = existingSubtask ?: run {
@@ -277,13 +286,13 @@ fun SubtaskEditorScreen(
                 },
                 actions = {
                     Button(
-                        enabled = existingSubtask != null && !isParentTrashed && title.trim().isNotEmpty() && !isSaving,
+                        enabled = existingSubtask != null && !isParentReadOnly && title.trim().isNotEmpty() && !isSaving,
                         onClick = { saveAndExit() },
                         modifier = Modifier.testTag("subtask_save_button")
                     ) {
                         Text(if (isSaving) "保存中…" else "保存")
                     }
-                    if (existingSubtask != null && !isParentTrashed) {
+                    if (existingSubtask != null && !isParentReadOnly) {
                         Box {
                             IconButton(
                                 onClick = { showMoreMenu = true },
@@ -376,11 +385,15 @@ fun SubtaskEditorScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            if (isParentTrashed) {
+            if (isParentReadOnly) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
-                    modifier = Modifier.fillMaxWidth().testTag("subtask_editor_parent_trash_banner")
+                    color = if (isParentTrashed) {
+                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f)
+                    } else {
+                        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("subtask_editor_parent_readonly_banner")
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
@@ -388,25 +401,49 @@ fun SubtaskEditorScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(
-                            Icons.Default.DeleteOutline,
+                            imageVector = when {
+                                isParentTrashed -> Icons.Default.DeleteOutline
+                                isParentArchived -> Icons.Default.Archive
+                                else -> Icons.Default.Description
+                            },
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
+                            tint = if (isParentTrashed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSecondaryContainer,
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            "所属父任务位于回收站中，请先恢复父任务后再编辑或完成子任务",
+                            text = when {
+                                isParentTrashed -> "所属父任务位于回收站中，请先恢复父任务后再编辑或完成子任务"
+                                isParentArchived -> "所属父任务已归档，请先取消归档后再编辑或完成子任务"
+                                else -> "所属父任务已转为笔记，子任务当前仅可查看"
+                            },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            color = if (isParentTrashed) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSecondaryContainer,
                             modifier = Modifier.weight(1f)
                         )
                         parentTask?.id?.let { pid ->
-                            TextButton(
-                                onClick = {
-                                    vm.restoreTaskFromTrash(pid)
-                                    onBack()
-                                },
-                                modifier = Modifier.testTag("subtask_editor_restore_parent_button")
-                            ) { Text("恢复父任务") }
+                            when {
+                                isParentTrashed -> {
+                                    TextButton(
+                                        onClick = {
+                                            vm.restoreTaskFromTrash(pid)
+                                            onBack()
+                                        },
+                                        modifier = Modifier.testTag("subtask_editor_restore_parent_button")
+                                    ) { Text("恢复父任务") }
+                                }
+                                isParentArchived -> {
+                                    TextButton(
+                                        onClick = {
+                                            scope.launch {
+                                                vm.repo.restoreArchivedTask(pid)
+                                                vm.showMessage("已取消父任务归档")
+                                                onBack()
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("subtask_editor_unarchive_parent_button")
+                                    ) { Text("取消归档") }
+                                }
+                            }
                         }
                     }
                 }
@@ -450,8 +487,10 @@ fun SubtaskEditorScreen(
                         )
                     }
                     FilterChip(
+                        enabled = !isParentReadOnly,
                         selected = isDone,
                         onClick = {
+                            if (isParentReadOnly) return@FilterChip
                             if (!isDone) {
                                 guardAction("完成此子任务") {
                                     isDone = true

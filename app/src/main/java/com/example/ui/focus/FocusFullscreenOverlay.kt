@@ -297,11 +297,18 @@ fun FocusFullscreenOverlay(
         animationSpec = tween(650, easing = FastOutSlowInEasing),
         label = "fs_photo_alpha"
     )
-    val boundSubtasks = remember(focusState.boundTaskId, subtasksById, subtasksByTask) {
+    val boundSubtasks = remember(focusState.boundTaskId, allTasks, subtasksById, subtasksByTask) {
         val tid = focusState.boundTaskId ?: return@remember emptyList()
         val resolvedParentId = com.example.core.FocusGoalFilter.decodeSubtaskId(tid)
             ?.let { sid -> subtasksById[sid]?.taskId }
             ?: tid
+        val parent = allTasks.firstOrNull { it.id == resolvedParentId }
+        if (parent == null || parent.isNote || parent.status == com.example.data.local.TaskStatus.TRASHED ||
+            parent.status == com.example.data.local.TaskStatus.ARCHIVED ||
+            parent.status == com.example.data.local.TaskStatus.PURGED_HIDDEN
+        ) {
+            return@remember emptyList()
+        }
         subtasksByTask[resolvedParentId].orEmpty().sortedBy { it.sortOrder }
     }
     var chromeVisible by remember { mutableStateOf(true) }
@@ -558,7 +565,15 @@ fun FocusFullscreenOverlay(
                         }
                         val boundTask = remember(focusState.boundTaskId, boundSubtask, allTasks) {
                             val parentId = boundSubtask?.taskId ?: focusState.boundTaskId
-                            parentId?.let { tid -> allTasks.firstOrNull { it.id == tid && !it.isNote } }
+                            parentId?.let { tid ->
+                                allTasks.firstOrNull {
+                                    it.id == tid &&
+                                        !it.isNote &&
+                                        it.status != com.example.data.local.TaskStatus.TRASHED &&
+                                        it.status != com.example.data.local.TaskStatus.ARCHIVED &&
+                                        it.status != com.example.data.local.TaskStatus.PURGED_HIDDEN
+                                }
+                            }
                         }
                         val nextUndoneSubtask = remember(boundSubtask, boundTask?.id, subtasksByTask) {
                             boundSubtask?.takeIf { !it.isDone }
@@ -659,7 +674,15 @@ fun FocusFullscreenOverlay(
                     }
                     val boundTask = remember(focusState.boundTaskId, boundSubtask, allTasks) {
                         val parentId = boundSubtask?.taskId ?: focusState.boundTaskId
-                        parentId?.let { tid -> allTasks.firstOrNull { it.id == tid && !it.isNote } }
+                        parentId?.let { tid ->
+                            allTasks.firstOrNull {
+                                it.id == tid &&
+                                    !it.isNote &&
+                                    it.status != com.example.data.local.TaskStatus.TRASHED &&
+                                    it.status != com.example.data.local.TaskStatus.ARCHIVED &&
+                                    it.status != com.example.data.local.TaskStatus.PURGED_HIDDEN
+                            }
+                        }
                     }
                     val nextUndoneSubtask = remember(boundSubtask, boundTask?.id, subtasksByTask) {
                         boundSubtask?.takeIf { !it.isDone }
@@ -1075,7 +1098,7 @@ private fun FocusFullscreenActionRow(
                         Text("续 ${nextMins} 分番茄", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                     }
                     Button(
-                        onClick = { vm.focusEngine.startCountdown(10, focusState.boundTaskId, focusState.boundTaskTitle) },
+                        onClick = { vm.focusEngine.continueCountdownFromCompletion(10) },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Color.White.copy(alpha = 0.16f),
                             contentColor = Color.White

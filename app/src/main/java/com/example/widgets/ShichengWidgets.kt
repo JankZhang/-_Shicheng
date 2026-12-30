@@ -540,13 +540,19 @@ object WidgetRenderer {
         }
         val tasksById = data.getTasks().associateBy { it.id }
         val subtasksById = data.getSubtasks().associateBy { it.id }
+        val completedRecordsById = if (pref.focusGoalExcludedKeywords.isNotEmpty()) {
+            data.getCompletedRecords().associateBy { it.taskId }
+        } else {
+            emptyMap()
+        }
         val todayGoalMins = FocusGoalFilter.computeDayGoalBreakdown(
             sessions = sessions,
             date = today,
             excludedTaskIds = pref.focusGoalExcludedTaskIds,
             excludedKeywords = pref.focusGoalExcludedKeywords,
             tasksById = tasksById,
-            subtasksById = subtasksById
+            subtasksById = subtasksById,
+            completedRecordsById = completedRecordsById
         ).goalMinutes
 
         ids.forEach { appWidgetId ->
@@ -1010,19 +1016,25 @@ object WidgetRenderer {
         }
 
         val sessions = data.getFocusSessions()
+        val completedRecords = data.getCompletedRecords()
+        val completedRecordsById = if (pref.focusGoalExcludedKeywords.isNotEmpty()) {
+            completedRecords.associateBy { it.taskId }
+        } else {
+            emptyMap()
+        }
         val todayFocusMin = FocusGoalFilter.computeDayGoalBreakdown(
             sessions = sessions,
             date = today,
             excludedTaskIds = pref.focusGoalExcludedTaskIds,
             excludedKeywords = pref.focusGoalExcludedKeywords,
             tasksById = tasksById,
-            subtasksById = subtasksById
+            subtasksById = subtasksById,
+            completedRecordsById = completedRecordsById
         ).goalMinutes
         val goalMins = pref.focusDailyGoalMinutes.coerceAtLeast(1)
         val focusProgress = ((todayFocusMin.toFloat() / goalMins.toFloat()) * 1000f).toInt().coerceIn(0, 1000)
 
         // Compute today's daily achievements for the bottom Stats/Achievement bar
-        val completedRecords = data.getCompletedRecords()
         val dailyReport = AchievementEngine.computePeriodAchievementReport(
             range = StatsDateRange(
                 granularity = StatsPeriodGranularity.DAY,

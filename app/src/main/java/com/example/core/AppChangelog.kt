@@ -21,6 +21,20 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.7.6",
+            versionCode = 230,
+            releaseTime = "2026-12-30 02:50",
+            headline = "第三十一轮全链路逻辑优化：专注续跑与启动绑定校验、归档/回收站/笔记任务多入口写保护、历史专注标签及目标关键词快照兜底、子任务标签统计筛选打通及收集箱清单归属归一化",
+            items = listOf(
+                ChangelogItem("修复", "专注完成页「再专注 +10分」接入前置与任务存活校验（continueCountdownFromCompletion），并在通用专注启动前置入口（requestFocusLaunchWithPrelude）预检绑定任务与子任务有效性，目标失效、归档、移入回收站或受前置依赖锁定时自动解绑并平滑降级为自由专注"),
+                ChangelogItem("修复", "仓库层进度递增（bumpTaskProgress）与子任务更新（updateSubtask）补齐归档、回收站、隐藏清理期与笔记父任务写保护；专注完成勾销条及全屏专注子任务面板同步过滤已失效/归档/回收站/笔记任务，彻底杜绝幽灵写操作"),
+                ChangelogItem("优化", "子任务编辑页（SubtaskEditorScreen）补齐父任务已归档与父任务为笔记的只读守卫：禁用完成勾选与保存修改、隐藏编辑菜单、展示上下文提示横幅并支持在归档横幅中一键「取消归档」"),
+                ChangelogItem("修复", "专注历史时间轴、单日专注明细、周趋势与每日专注目标排除关键词规则（FocusGoalFilter / FocusHistoryEngine）在原任务彻底删除后自动回退读取 completed_task_records 历史账本，保留历史专注标签展示、标签筛选与关键词过滤一致性"),
+                ChangelogItem("优化", "标签管理页（TagsScreen）与任务首页（TasksHomeScreen）标签筛选统一纳入子任务独立标签：标签卡片统计自动合并活跃父任务下子任务的独立标签并标注「含 X 条子任务」，点击标签筛选同步命中携带该标签的子任务所属卡片"),
+                ChangelogItem("修复", "保存或批量创建任务时自动将默认「收集箱」清单 ID（isDefault == true）归一化为 null 并清理无效分组，同步收口收集箱/搜索/任务编辑页的默认清单预选逻辑，消除收集箱任务归属 ID 分裂导致的清单统计与过滤偏差")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.7.5",
             versionCode = 229,
             releaseTime = "2026-12-30 02:20",

@@ -173,7 +173,8 @@ object FocusHistoryEngine {
     fun extractSessionTags(
         session: FocusSessionEntity,
         tasksById: Map<Long, TaskEntity>,
-        subtasksById: Map<Long, SubtaskEntity> = emptyMap()
+        subtasksById: Map<Long, SubtaskEntity> = emptyMap(),
+        completedRecordsById: Map<Long, com.example.data.local.CompletedTaskRecordEntity> = emptyMap()
     ): List<String> {
         val rawCsvs = mutableListOf<String>()
         val subId = FocusGoalFilter.decodeSubtaskId(session.taskId)
@@ -181,10 +182,15 @@ object FocusHistoryEngine {
             val sub = subtasksById[subId]
             if (sub != null) {
                 if (sub.tagsCsv.isNotBlank()) rawCsvs.add(sub.tagsCsv)
-                tasksById[sub.taskId]?.tagsCsv?.takeIf { it.isNotBlank() }?.let { rawCsvs.add(it) }
+                (tasksById[sub.taskId]?.tagsCsv ?: completedRecordsById[sub.taskId]?.tagsCsv)
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { rawCsvs.add(it) }
             }
         } else {
-            session.taskId?.let { tasksById[it]?.tagsCsv }?.takeIf { it.isNotBlank() }?.let { rawCsvs.add(it) }
+            session.taskId
+                ?.let { tid -> tasksById[tid]?.tagsCsv ?: completedRecordsById[tid]?.tagsCsv }
+                ?.takeIf { it.isNotBlank() }
+                ?.let { rawCsvs.add(it) }
         }
         if (rawCsvs.isEmpty()) return emptyList()
         return rawCsvs.asSequence()
@@ -201,14 +207,17 @@ object FocusHistoryEngine {
     fun collectAvailableTags(
         focusSessions: List<FocusSessionEntity>,
         tasksById: Map<Long, TaskEntity>,
-        subtasksById: Map<Long, SubtaskEntity> = emptyMap()
+        subtasksById: Map<Long, SubtaskEntity> = emptyMap(),
+        completedRecordsById: Map<Long, com.example.data.local.CompletedTaskRecordEntity> = emptyMap()
     ): List<Pair<String, Int>> {
         val counts = LinkedHashMap<String, Int>()
         val tagCache = HashMap<Long, List<String>>()
         focusSessions.forEach { session ->
             if (!session.completed || session.effectiveSeconds < FocusGoalFilter.EFFECTIVE_FOCUS_MIN_SECONDS) return@forEach
             val tid = session.taskId ?: return@forEach
-            val tags = tagCache.getOrPut(tid) { extractSessionTags(session, tasksById, subtasksById) }
+            val tags = tagCache.getOrPut(tid) {
+                extractSessionTags(session, tasksById, subtasksById, completedRecordsById)
+            }
             tags.forEach { tag ->
                 counts[tag] = (counts[tag] ?: 0) + 1
             }
@@ -237,6 +246,7 @@ object FocusHistoryEngine {
         focusSessions: List<FocusSessionEntity>,
         tasksById: Map<Long, TaskEntity> = emptyMap(),
         subtasksById: Map<Long, SubtaskEntity> = emptyMap(),
+        completedRecordsById: Map<Long, com.example.data.local.CompletedTaskRecordEntity> = emptyMap(),
         dateRange: Pair<DateYmd, DateYmd>? = null,
         modeFilter: Int? = null,
         durationFilter: FocusDurationFilter = FocusDurationFilter.ALL,
@@ -256,7 +266,9 @@ object FocusHistoryEngine {
                 val tags = if (tid == null) {
                     emptyList()
                 } else {
-                    tagCache!!.getOrPut(tid) { extractSessionTags(s, tasksById, subtasksById) }
+                    tagCache!!.getOrPut(tid) {
+                        extractSessionTags(s, tasksById, subtasksById, completedRecordsById)
+                    }
                 }
                 if (selectedTag == TAG_FILTER_UNTAGGED) tags.isEmpty() else selectedTag in tags
             } else {
@@ -283,6 +295,7 @@ object FocusHistoryEngine {
         modeFilter: Int? = null,
         tasksById: Map<Long, TaskEntity> = emptyMap(),
         subtasksById: Map<Long, SubtaskEntity> = emptyMap(),
+        completedRecordsById: Map<Long, com.example.data.local.CompletedTaskRecordEntity> = emptyMap(),
         dateRange: Pair<DateYmd, DateYmd>? = null,
         durationFilter: FocusDurationFilter = FocusDurationFilter.ALL,
         selectedTag: String? = null
@@ -291,6 +304,7 @@ object FocusHistoryEngine {
             focusSessions = focusSessions,
             tasksById = tasksById,
             subtasksById = subtasksById,
+            completedRecordsById = completedRecordsById,
             dateRange = dateRange,
             modeFilter = modeFilter,
             durationFilter = durationFilter,

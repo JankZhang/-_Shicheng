@@ -471,10 +471,41 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
      * @return true if launch started or entered prelude immediately; false if waiting for switch confirmation.
      */
     fun requestFocusLaunchWithPrelude(launch: PendingFocusPreludeLaunch): Boolean {
-        when (launch) {
+        val effectiveLaunch: PendingFocusPreludeLaunch = when (launch) {
             is PendingFocusPreludeLaunch.TaskLaunch -> {
-                if (!checkTaskUnlockedOrPrompt(launch.request.taskId, "开启专注")) {
-                    return false
+                val rawTid = launch.request.taskId?.takeIf { it != -1L }
+                if (rawTid != null) {
+                    val subId = FocusGoalFilter.decodeSubtaskId(rawTid)
+                    val isBindingValid = if (subId != null) {
+                        val sub = subtasks.value.firstOrNull { it.id == subId }
+                        val parent = sub?.let { s -> tasks.value.firstOrNull { it.id == s.taskId } }
+                        sub != null && !sub.isDone && parent != null && !parent.isNote && parent.status == TaskStatus.TODO
+                    } else {
+                        val t = tasks.value.firstOrNull { it.id == rawTid }
+                        t != null && !t.isNote && t.status == TaskStatus.TODO
+                    }
+                    if (!isBindingValid) {
+                        if (focusEngine.state.value.boundTaskId == rawTid) {
+                            focusEngine.bindTask(null, null)
+                        }
+                        showMessage(
+                            if (subId != null) "原绑定子任务已完成或失效，已自动切换为自由专注"
+                            else "原绑定任务已完成或失效，已自动切换为自由专注"
+                        )
+                        launch.copy(
+                            request = launch.request.copy(
+                                taskId = null,
+                                taskTitle = ""
+                            )
+                        )
+                    } else {
+                        if (!checkTaskUnlockedOrPrompt(rawTid, "开启专注")) {
+                            return false
+                        }
+                        launch
+                    }
+                } else {
+                    launch
                 }
             }
             is PendingFocusPreludeLaunch.SprintLaunch -> {
@@ -483,13 +514,14 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
                     checkTaskUnlockedOrPrompt(blockedNodeId, "开启连跑冲刺")
                     return false
                 }
+                launch
             }
         }
         if (focusEngine.hasActiveSessionInProgress()) {
-            _pendingFocusSwitchConfirm.value = launch
+            _pendingFocusSwitchConfirm.value = effectiveLaunch
             return false
         }
-        dispatchFocusLaunchWithPrelude(launch)
+        dispatchFocusLaunchWithPrelude(effectiveLaunch)
         return true
     }
 

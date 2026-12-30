@@ -1370,6 +1370,7 @@ fun TagsScreen(
     val scope = rememberCoroutineScope()
     val tags by vm.tags.collectAsStateWithLifecycle()
     val tasks by vm.tasks.collectAsStateWithLifecycle()
+    val subtasks by vm.subtasks.collectAsStateWithLifecycle()
 
     var showAdd by remember { mutableStateOf(false) }
     var renamingTag by remember { mutableStateOf<TagEntity?>(null) }
@@ -1401,8 +1402,10 @@ fun TagsScreen(
                 modifier = Modifier.fillMaxSize().padding(innerPadding)
             )
         } else {
-            val tagStatsByName = remember(tasks) {
-                val stats = mutableMapOf<String, Pair<Int, Int>>() // todo to done
+            val tagStatsByName = remember(tasks, subtasks) {
+                val subtasksByTask = subtasks.groupBy { it.taskId }
+                // Triple(todoTaskCount, doneTaskCount, taggedSubtaskCount)
+                val stats = mutableMapOf<String, Triple<Int, Int, Int>>()
                 tasks.forEach { t ->
                     if (t.status == TaskStatus.TRASHED || t.status == TaskStatus.ARCHIVED || t.status == TaskStatus.PURGED_HIDDEN) {
                         return@forEach
@@ -1410,9 +1413,22 @@ fun TagsScreen(
                     val isTodo = t.status == TaskStatus.TODO
                     val isDone = t.status == TaskStatus.DONE
                     if (!isTodo && !isDone) return@forEach
-                    ShichengRepository.parseTagNames(t.tagsCsv).forEach { name ->
-                        val prev = stats[name] ?: (0 to 0)
-                        stats[name] = if (isTodo) (prev.first + 1) to prev.second else prev.first to (prev.second + 1)
+                    val parentTags = ShichengRepository.parseTagNames(t.tagsCsv).toSet()
+                    val subTagCounts = mutableMapOf<String, Int>()
+                    subtasksByTask[t.id].orEmpty().forEach { sub ->
+                        ShichengRepository.parseTagNames(sub.tagsCsv).forEach { subTag ->
+                            subTagCounts[subTag] = (subTagCounts[subTag] ?: 0) + 1
+                        }
+                    }
+                    val allTagsForTask = parentTags + subTagCounts.keys
+                    allTagsForTask.forEach { name ->
+                        val prev = stats[name] ?: Triple(0, 0, 0)
+                        val subDelta = subTagCounts[name] ?: 0
+                        stats[name] = if (isTodo) {
+                            Triple(prev.first + 1, prev.second, prev.third + subDelta)
+                        } else {
+                            Triple(prev.first, prev.second + 1, prev.third + subDelta)
+                        }
                     }
                 }
                 stats
@@ -1423,12 +1439,13 @@ fun TagsScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 itemsIndexed(tags, key = { _, t -> t.id }) { _, tag ->
-                    val (todoCount, doneCount) = tagStatsByName[tag.name] ?: (0 to 0)
-                    val countLabel = if (doneCount > 0) {
+                    val (todoCount, doneCount, subCount) = tagStatsByName[tag.name] ?: Triple(0, 0, 0)
+                    val baseLabel = if (doneCount > 0) {
                         "关联 $todoCount 项待办 · $doneCount 项已完成"
                     } else {
                         "关联 $todoCount 项任务"
                     }
+                    val countLabel = if (subCount > 0) "$baseLabel（含 $subCount 条子任务）" else baseLabel
                     EditorialSurfaceCard(
                         onClick = {
                             vm.setTagFilter(tag.name)

@@ -846,7 +846,7 @@ fun TasksHomeScreen(
     }
 
     val filteredTasks by remember(
-        tasks, today, minuteTickMillis, smartFilter, selectedListMode, selectedSmartListId, smartLists, activeTag, prefs.taskSortOrder, prefs.taskSortAscending
+        tasks, subtasksByTask, today, minuteTickMillis, smartFilter, selectedListMode, selectedSmartListId, smartLists, activeTag, prefs.taskSortOrder, prefs.taskSortAscending
     ) {
         derivedStateOf {
             val todayStart = today.toStartOfDayMillis()
@@ -902,7 +902,12 @@ fun TasksHomeScreen(
             }
 
             val tagFiltered = if (!activeTag.isNullOrBlank()) {
-                base.filter { activeTag in parsedTagsByTaskId[it.id].orEmpty() }
+                base.filter { task ->
+                    activeTag in parsedTagsByTaskId[task.id].orEmpty() ||
+                        subtasksByTask[task.id].orEmpty().any { sub ->
+                            activeTag in ShichengRepository.parseTagNames(sub.tagsCsv)
+                        }
+                }
             } else base
 
             if (isTrashView) {
@@ -4120,7 +4125,7 @@ fun TasksHomeScreen(
             initialListId = when {
                 selectedListMode == -1L -> null
                 selectedListMode != null && selectedListMode!! > 0L -> selectedListMode
-                else -> prefs.defaultListId.takeIf { id -> id > 0L && lists.any { it.id == id } }
+                else -> prefs.defaultListId.takeIf { id -> id > 0L && lists.any { it.id == id && !it.isDefault } }
             },
             onCreateBatch = { drafts, targetListId ->
                 scope.launch {

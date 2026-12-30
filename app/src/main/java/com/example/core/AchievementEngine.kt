@@ -242,6 +242,7 @@ object AchievementEngine {
         }
 
         val tasksById = if (excludedGoalKeywords.isNotEmpty()) tasks.associateBy { it.id } else emptyMap()
+        val completedRecordsById = if (excludedGoalKeywords.isNotEmpty()) completedRecords.associateBy { it.taskId } else emptyMap()
         val focusTotalSecsByDate = HashMap<DateYmd, Int>()
         val focusGoalSecsByDate = HashMap<DateYmd, Int>()
         val focusPomosByDate = HashMap<DateYmd, Int>()
@@ -250,7 +251,7 @@ object AchievementEngine {
             val d = DateTimeUtil.fromMillis(s.finishedAt)
             val secs = s.effectiveSeconds.coerceAtLeast(0)
             focusTotalSecsByDate[d] = (focusTotalSecsByDate[d] ?: 0) + secs
-            if (!FocusGoalFilter.isExcludedFromDailyGoal(s, excludedGoalTaskIds, excludedGoalKeywords, tasksById, subtasksById)) {
+            if (!FocusGoalFilter.isExcludedFromDailyGoal(s, excludedGoalTaskIds, excludedGoalKeywords, tasksById, subtasksById, completedRecordsById)) {
                 focusGoalSecsByDate[d] = (focusGoalSecsByDate[d] ?: 0) + secs
             }
             if (s.mode == 0) {

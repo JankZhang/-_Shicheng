@@ -369,7 +369,7 @@ fun KanbanScreen(
             onConfirm = { title ->
                 quickAddColumnTarget = null
                 scope.launch {
-                    val defaultListId = prefs.defaultListId.takeIf { id -> id > 0L && lists.any { it.id == id } }
+                    val defaultListId = prefs.defaultListId.takeIf { id -> id > 0L && lists.any { it.id == id && !it.isDefault } }
                     val defaultDue = vm.defaultDueForNewTask(prefs)
                     val defaultQuad = TaskQuadrant.fromPriority(prefs.defaultPriority)
                     val defaultReminders = if (defaultDue != null && prefs.defaultReminderOffsetMinutes >= 0) {

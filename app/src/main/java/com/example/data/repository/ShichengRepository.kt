@@ -338,12 +338,17 @@ class ShichengRepository(
             }
         } else null
 
+        // Normalize default Inbox list row ID to null so tasks always land in Inbox (listId == null)
+        val normalizedListId = task.listId?.let { lid ->
+            val targetList = orgDao.getListById(lid)
+            if (targetList != null && targetList.isDefault) null else lid
+        }
         // Confirmed rule: if moving to a list where sectionId doesn't match, try matching same-name section, else clear
         var finalSectionId = task.sectionId
-        if (task.listId == null) {
+        if (normalizedListId == null) {
             finalSectionId = null
         } else if (finalSectionId != null) {
-            val targetSections = orgDao.getSectionsForListOnce(task.listId)
+            val targetSections = orgDao.getSectionsForListOnce(normalizedListId)
             if (targetSections.none { it.id == finalSectionId }) {
                 val allSec = orgDao.getAllSectionsOnce()
                 val oldName = allSec.firstOrNull { it.id == finalSectionId }?.name
@@ -363,6 +368,7 @@ class ShichengRepository(
 
         val toSave = if (task.isNote) {
             task.copy(
+                listId = normalizedListId,
                 dueAt = null,
                 isAllDay = false,
                 recurrenceRule = null,
@@ -380,6 +386,7 @@ class ShichengRepository(
             )
         } else {
             task.copy(
+                listId = normalizedListId,
                 quadrant = normalizedQuadrant,
                 priority = normalizedPriority,
                 tagsCsv = normalizedTagsCsv,
@@ -1484,6 +1491,7 @@ class ShichengRepository(
         var anyAlarmRelevant = false
         db.withTransaction {
             val existingTags = orgDao.getTagsOnce()
+            val defaultListIds = orgDao.getListsOnce().filter { it.isDefault }.mapTo(HashSet()) { it.id }
             var nextColorIdx = existingTags.size
             val knownTags = existingTags.mapTo(HashSet(existingTags.size)) { it.name }
             tasks.forEach { raw ->
@@ -1506,12 +1514,14 @@ class ShichengRepository(
                 val anchorDate = if (!raw.recurrenceRule.isNullOrBlank()) {
                     raw.recurrenceAnchorDate ?: nextDueDate?.toIsoString() ?: DateTimeUtil.today().toIsoString()
                 } else null
+                val normalizedListId = raw.listId?.takeUnless { it in defaultListIds }
                 val toSave = raw.copy(
                     id = 0,
+                    listId = normalizedListId,
                     quadrant = normalizedQuadrant,
                     priority = normalizedPriority,
                     tagsCsv = normalizedTagsCsv,
-                    sectionId = if (raw.listId == null) null else raw.sectionId,
+                    sectionId = if (normalizedListId == null) null else raw.sectionId,
                     recurrenceAnchorDate = anchorDate,
                     createdAt = now,
                     updatedAt = now
@@ -1565,7 +1575,7 @@ class ShichengRepository(
      */
     suspend fun bumpTaskProgress(taskId: Long, deltaPercent: Int = 25): Pair<Int?, String?> {
         val task = taskDao.getTaskById(taskId) ?: return null to null
-        if (task.isNote) return null to null
+        if (task.isNote || task.status != TaskStatus.TODO) return null to null
         val next = (task.progress + deltaPercent).coerceIn(0, 100)
         if (next >= 100 && task.status == TaskStatus.TODO) {
             val lockMsg = getBlockingPrerequisitesMessage(taskId)
@@ -1915,6 +1925,19 @@ class ShichengRepository(
 
     suspend fun updateSubtask(subtask: SubtaskEntity): String? {
         val prev = taskDao.getSubtaskById(subtask.id)
+        val parent = taskDao.getTaskById(subtask.taskId)
+        if (parent == null || parent.status == TaskStatus.PURGED_HIDDEN) {
+            return "所属父任务不存在或已删除"
+        }
+        if (parent.isNote) {
+            return "所属父任务已转为笔记，无法编辑子任务"
+        }
+        if (parent.status == TaskStatus.TRASHED) {
+            return "所属父任务位于回收站中，请先恢复父任务后再操作"
+        }
+        if (parent.status == TaskStatus.ARCHIVED) {
+            return "所属父任务已归档，请先取消归档后再操作"
+        }
         val now = System.currentTimeMillis()
         val today = DateTimeUtil.today()
         val encodedSubId = FocusGoalFilter.encodeSubtaskFocusId(subtask.id)

@@ -86,7 +86,8 @@ object FocusGoalFilter {
         excludedTaskIds: Set<Long>,
         excludedKeywords: Set<String>,
         tasksById: Map<Long, TaskEntity> = emptyMap(),
-        subtasksById: Map<Long, SubtaskEntity> = emptyMap()
+        subtasksById: Map<Long, SubtaskEntity> = emptyMap(),
+        completedRecordsById: Map<Long, com.example.data.local.CompletedTaskRecordEntity> = emptyMap()
     ): Boolean {
         val tid = session.taskId
         if (tid != null && tid in excludedTaskIds) return true
@@ -97,14 +98,18 @@ object FocusGoalFilter {
         }
         if (excludedKeywords.isEmpty()) return false
         val task = if (sub != null) tasksById[sub.taskId] else tid?.let { tasksById[it] }
+        val archivedRecord = if (sub == null && task == null && tid != null) completedRecordsById[tid] else null
         val snapshotTitle = session.taskTitleSnapshot?.takeIf { it.isNotBlank() }
-        if (matchingExcludedKeyword(snapshotTitle, sub?.tagsCsv ?: task?.tagsCsv, excludedKeywords) != null) {
+        if (matchingExcludedKeyword(snapshotTitle, sub?.tagsCsv ?: task?.tagsCsv ?: archivedRecord?.tagsCsv, excludedKeywords) != null) {
             return true
         }
         if (sub != null && matchingExcludedKeyword(sub.title, sub.tagsCsv, excludedKeywords) != null) {
             return true
         }
         if (task != null && matchingExcludedKeyword(task.title, task.tagsCsv, excludedKeywords) != null) {
+            return true
+        }
+        if (archivedRecord != null && matchingExcludedKeyword(archivedRecord.title, archivedRecord.tagsCsv, excludedKeywords) != null) {
             return true
         }
         return false
@@ -116,7 +121,8 @@ object FocusGoalFilter {
         excludedTaskIds: Set<Long>,
         excludedKeywords: Set<String>,
         tasksById: Map<Long, TaskEntity> = emptyMap(),
-        subtasksById: Map<Long, SubtaskEntity> = emptyMap()
+        subtasksById: Map<Long, SubtaskEntity> = emptyMap(),
+        completedRecordsById: Map<Long, com.example.data.local.CompletedTaskRecordEntity> = emptyMap()
     ): TodayFocusGoalBreakdown {
         val startMs = date.toStartOfDayMillis()
         val endMs = date.toEndOfDayMillis()
@@ -128,7 +134,7 @@ object FocusGoalFilter {
         var excludedCount = 0
         daySessions.forEach { s ->
             val secs = s.effectiveSeconds.coerceAtLeast(0)
-            if (isExcludedFromDailyGoal(s, excludedTaskIds, excludedKeywords, tasksById, subtasksById)) {
+            if (isExcludedFromDailyGoal(s, excludedTaskIds, excludedKeywords, tasksById, subtasksById, completedRecordsById)) {
                 excludedSecs += secs
                 excludedCount++
             } else {

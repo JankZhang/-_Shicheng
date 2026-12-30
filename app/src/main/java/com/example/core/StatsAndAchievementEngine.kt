@@ -188,13 +188,15 @@ object StatsAndAchievementEngine {
 
         val todaySessions = completedFocus.filter { it.finishedAt in todayStartMs..todayEndMs }
         val tasksById = if (excludedGoalKeywords.isNotEmpty()) tasks.associateBy { it.id } else emptyMap()
+        val completedRecordsById = if (excludedGoalKeywords.isNotEmpty()) completedRecords.associateBy { it.taskId } else emptyMap()
         val todayGoalBreakdown = FocusGoalFilter.computeDayGoalBreakdown(
             sessions = todaySessions,
             date = today,
             excludedTaskIds = excludedGoalTaskIds,
             excludedKeywords = excludedGoalKeywords,
             tasksById = tasksById,
-            subtasksById = subtasksById
+            subtasksById = subtasksById,
+            completedRecordsById = completedRecordsById
         )
         val todayFocusMinutes = todayGoalBreakdown.goalMinutes
         val todayTotalFocusMinutes = todayGoalBreakdown.totalMinutes
@@ -329,7 +331,8 @@ object StatsAndAchievementEngine {
         excludedTaskIds: Set<Long> = emptySet(),
         excludedKeywords: Set<String> = emptySet(),
         tasksById: Map<Long, TaskEntity> = emptyMap(),
-        subtasksById: Map<Long, SubtaskEntity> = emptyMap()
+        subtasksById: Map<Long, SubtaskEntity> = emptyMap(),
+        completedRecordsById: Map<Long, CompletedTaskRecordEntity> = emptyMap()
     ): WeeklyFocusTrend {
         val currentWeekStart = DateTimeUtil.startOfWeek(today, weekStartDay)
         val weekStart = currentWeekStart.plusDays(weekOffset * 7)
@@ -353,7 +356,8 @@ object StatsAndAchievementEngine {
                         excludedTaskIds = excludedTaskIds,
                         excludedKeywords = excludedKeywords,
                         tasksById = tasksById,
-                        subtasksById = subtasksById
+                        subtasksById = subtasksById,
+                        completedRecordsById = completedRecordsById
                     )
                 }
                 .sumOf { it.effectiveSeconds } / 60
@@ -509,6 +513,7 @@ object StatsAndAchievementEngine {
         }
 
         val tasksById = if (excludedGoalKeywords.isNotEmpty()) tasks.associateBy { it.id } else emptyMap()
+        val completedRecordsById = if (excludedGoalKeywords.isNotEmpty()) completedRecords.associateBy { it.taskId } else emptyMap()
         val periodFocus = focusSessions.filter {
             it.completed && it.effectiveSeconds >= FocusGoalFilter.EFFECTIVE_FOCUS_MIN_SECONDS && it.finishedAt in startMs..endMs
         }
@@ -516,7 +521,7 @@ object StatsAndAchievementEngine {
         var excludedSecs = 0
         periodFocus.forEach { s ->
             val secs = s.effectiveSeconds.coerceAtLeast(0)
-            if (FocusGoalFilter.isExcludedFromDailyGoal(s, excludedGoalTaskIds, excludedGoalKeywords, tasksById, subtasksById)) {
+            if (FocusGoalFilter.isExcludedFromDailyGoal(s, excludedGoalTaskIds, excludedGoalKeywords, tasksById, subtasksById, completedRecordsById)) {
                 excludedSecs += secs
             } else {
                 goalSecs += secs

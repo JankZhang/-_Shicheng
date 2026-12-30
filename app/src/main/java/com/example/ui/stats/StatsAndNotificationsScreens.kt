@@ -314,6 +314,7 @@ fun StatsScreen(
     }
     val tasksById = remember(tasks) { tasks.associateBy { it.id } }
     val subtasksById = remember(allSubtasks) { allSubtasks.associateBy { it.id } }
+    val completedRecordsById = remember(completedTaskRecords) { completedTaskRecords.associateBy { it.taskId } }
 
     val activeRange = remember(granularity, periodOffset, prefs.weekStartDay, today) {
         StatsAndAchievementEngine.resolveDateRange(
@@ -843,7 +844,8 @@ fun StatsScreen(
                                     excludedTaskIds = prefs.focusGoalExcludedTaskIds,
                                     excludedKeywords = prefs.focusGoalExcludedKeywords,
                                     tasksById = tasksById,
-                                    subtasksById = subtasksById
+                                    subtasksById = subtasksById,
+                                    completedRecordsById = completedRecordsById
                                 )
                             }
                         }
@@ -956,6 +958,7 @@ fun StatsScreen(
                             excludedGoalKeywords = prefs.focusGoalExcludedKeywords,
                             tasksById = tasksById,
                             subtasksById = subtasksById,
+                            completedRecordsById = completedRecordsById,
                             today = today,
                             embeddedInAccordion = true
                         )

@@ -100,6 +100,7 @@ fun WeeklyFocusTrendCard(
     excludedKeywords: Set<String> = emptySet(),
     tasksById: Map<Long, com.example.data.local.TaskEntity> = emptyMap(),
     subtasksById: Map<Long, com.example.data.local.SubtaskEntity> = emptyMap(),
+    completedRecordsById: Map<Long, com.example.data.local.CompletedTaskRecordEntity> = emptyMap(),
     modifier: Modifier = Modifier
 ) {
     var weekOffset by rememberSaveable { mutableIntStateOf(0) }
@@ -114,7 +115,9 @@ fun WeeklyFocusTrendCard(
         }
     }
 
-    val trend = remember(focusSessions, weekStartDay, weekOffset, excludedTaskIds, excludedKeywords, tasksById, subtasksById) {
+    val trend = remember(
+        focusSessions, weekStartDay, weekOffset, excludedTaskIds, excludedKeywords, tasksById, subtasksById, completedRecordsById
+    ) {
         StatsAndAchievementEngine.computeWeeklyFocusTrend(
             focusSessions = focusSessions,
             weekStartDay = weekStartDay,
@@ -122,7 +125,8 @@ fun WeeklyFocusTrendCard(
             excludedTaskIds = excludedTaskIds,
             excludedKeywords = excludedKeywords,
             tasksById = tasksById,
-            subtasksById = subtasksById
+            subtasksById = subtasksById,
+            completedRecordsById = completedRecordsById
         )
     }
 

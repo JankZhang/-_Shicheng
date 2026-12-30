@@ -109,7 +109,7 @@ fun TaskEditorScreen(
         )
     }
     LaunchedEffect(lists, taskId) {
-        if (taskId == null && listId != null && lists.isNotEmpty() && lists.none { it.id == listId }) {
+        if (taskId == null && listId != null && lists.isNotEmpty() && lists.none { it.id == listId && !it.isDefault }) {
             listId = null
         }
     }

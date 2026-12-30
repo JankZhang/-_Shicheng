@@ -898,6 +898,54 @@ class FocusEngine(
         onCompleted?.invoke()
     }
 
+    /**
+     * Continues from a pending completion (e.g. 5-minute micro-start "+10分") into a fresh countdown,
+     * validating that any currently bound task/subtask is still active and unlocked (degrading to free focus if not).
+     */
+    fun continueCountdownFromCompletion(minutes: Int, onStarted: (() -> Unit)? = null) {
+        if (minutes <= 0) return
+        val cur = _state.value
+        if (cur.pendingCompletion == null) {
+            startCountdown(minutes)
+            onStarted?.invoke()
+            return
+        }
+        cancelCompletionAlert()
+        if (cur.boundTaskId == null) {
+            startTimedPhase(
+                phase = FocusPhase.COUNTDOWN,
+                durationSeconds = minutes * 60,
+                taskId = null,
+                taskTitle = null,
+                resetSessionCount = false,
+                isMicroStart = false
+            )
+            onStarted?.invoke()
+            return
+        }
+        val gen = sessionGeneration.incrementAndGet()
+        scope.launch {
+            val resolved = resolveRunnableBoundTask(
+                boundTaskId = cur.boundTaskId,
+                boundTaskTitle = cur.boundTaskTitle,
+                fallbackToFreeOnLocked = true
+            )
+            withContext(Dispatchers.Main.immediate) {
+                if (sessionGeneration.get() != gen) return@withContext
+                startTimedPhase(
+                    phase = FocusPhase.COUNTDOWN,
+                    durationSeconds = minutes * 60,
+                    taskId = resolved.taskId,
+                    taskTitle = resolved.taskTitle,
+                    resetSessionCount = false,
+                    isMicroStart = false
+                )
+                resolved.unboundNotice?.let { showSprintToast(it) }
+                onStarted?.invoke()
+            }
+        }
+    }
+
     suspend fun confirmStartNextPhaseAndWait() {
         val snapshot = withContext(Dispatchers.Main.immediate) {
             val cur = _state.value

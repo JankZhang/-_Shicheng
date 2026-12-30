@@ -125,6 +125,7 @@ fun FocusScreen(
     val namedTimers by vm.namedTimers.collectAsStateWithLifecycle()
     val allTasks by vm.tasks.collectAsStateWithLifecycle()
     val allSubtasks by vm.subtasks.collectAsStateWithLifecycle()
+    val completedTaskRecords by vm.completedTaskRecords.collectAsStateWithLifecycle()
     val subtasksByTask = remember(allSubtasks) { allSubtasks.groupBy { it.taskId } }
 
     val rewardWallet by vm.rewardWallet.collectAsStateWithLifecycle()
@@ -372,13 +373,15 @@ fun FocusScreen(
     val today by vm.currentDate.collectAsStateWithLifecycle()
     val tasksById = remember(allTasks) { allTasks.associateBy { it.id } }
     val subtasksById = remember(allSubtasks) { allSubtasks.associateBy { it.id } }
+    val completedRecordsById = remember(completedTaskRecords) { completedTaskRecords.associateBy { it.taskId } }
     val todayGoalBreakdown = remember(
         sessions,
         today,
         prefs.focusGoalExcludedTaskIds,
         prefs.focusGoalExcludedKeywords,
         tasksById,
-        subtasksById
+        subtasksById,
+        completedRecordsById
     ) {
         FocusGoalFilter.computeDayGoalBreakdown(
             sessions = sessions,
@@ -386,7 +389,8 @@ fun FocusScreen(
             excludedTaskIds = prefs.focusGoalExcludedTaskIds,
             excludedKeywords = prefs.focusGoalExcludedKeywords,
             tasksById = tasksById,
-            subtasksById = subtasksById
+            subtasksById = subtasksById,
+            completedRecordsById = completedRecordsById
         )
     }
     val todayMinutes = todayGoalBreakdown.goalMinutes
@@ -1019,9 +1023,15 @@ fun FocusScreen(
                             val boundSubtask = remember(focusState.boundTaskId, subtasksById) {
                                 FocusGoalFilter.decodeSubtaskId(focusState.boundTaskId)?.let { subtasksById[it] }
                             }
-                            val boundTask = boundSubtask?.let { tasksById[it.taskId] }
-                                ?: focusState.boundTaskId?.let { tasksById[it] }
-                            if (boundTask != null && !boundTask.isNote) {
+                            val boundTask = (boundSubtask?.let { tasksById[it.taskId] }
+                                ?: focusState.boundTaskId?.let { tasksById[it] })
+                                ?.takeIf {
+                                    !it.isNote &&
+                                        it.status != TaskStatus.TRASHED &&
+                                        it.status != TaskStatus.ARCHIVED &&
+                                        it.status != TaskStatus.PURGED_HIDDEN
+                                }
+                            if (boundTask != null) {
                                 val nextSub = remember(boundSubtask, subtasksByTask, boundTask.id) {
                                     boundSubtask?.takeIf { !it.isDone }
                                         ?: subtasksByTask[boundTask.id]?.firstOrNull { !it.isDone }
@@ -1095,7 +1105,7 @@ fun FocusScreen(
                                     }
                                     Button(
                                         onClick = {
-                                            vm.focusEngine.startCountdown(10, focusState.boundTaskId, focusState.boundTaskTitle)
+                                            vm.focusEngine.continueCountdownFromCompletion(10)
                                         },
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = secondaryActionBg,
