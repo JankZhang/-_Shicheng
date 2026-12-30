@@ -285,6 +285,22 @@ object HabitReminderWorkManager {
     }
 
     /**
+     * Cancels only pending snooze work and optionally dismisses the active status-bar notification
+     * for [habitId], preserving the scheduled daily reminder work for future days.
+     */
+    fun cancelSnoozeAndNotification(
+        context: Context,
+        habitId: Long,
+        cancelNotification: Boolean = true
+    ) {
+        WorkManager.getInstance(context).cancelUniqueWork(snoozeWorkName(habitId))
+        if (cancelNotification) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.cancel(ReminderScheduler.stableNotificationId("habit", habitId))
+        }
+    }
+
+    /**
      * Cancels both daily and snoozed WorkManager tasks and dismisses any active notification for [habitId].
      */
     fun cancelForHabit(context: Context, habitId: Long) {

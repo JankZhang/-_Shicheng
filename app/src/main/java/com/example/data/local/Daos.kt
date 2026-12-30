@@ -106,6 +106,7 @@ interface TaskDao {
         SELECT s.* FROM subtasks s
         INNER JOIN tasks t ON s.taskId = t.id
         WHERE t.status NOT IN (2, 3, 4)
+          AND t.isNote = 0
           AND (s.title LIKE '%' || :query || '%' ESCAPE '\'
             OR s.content LIKE '%' || :query || '%' ESCAPE '\'
             OR s.tagsCsv LIKE '%' || :query || '%' ESCAPE '\')

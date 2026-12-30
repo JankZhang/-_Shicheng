@@ -21,6 +21,21 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.7.7",
+            versionCode = 231,
+            releaseTime = "2026-12-30 03:20",
+            headline = "第三十二轮全链路逻辑优化：习惯多时段提醒撤销重排与旧通知实时撤回、习惯目标修改多周期追平、笔记休眠子任务全面静默、智能清单口径统一、删子任务释放 MIT 坑位及专注通知栏提前完成回执",
+            items = listOf(
+                ChangelogItem("修复", "习惯今日打卡达标、跳过或冻结时即时撤回状态栏旧提醒通知与挂起的稍后提醒（cancelSnoozeAndNotification），同时保留次日正常日程；撤销今日打卡或取消跳过时自动重排恢复当天剩余的多个提醒时段；为数值习惯加次与冻结补齐归档/回收站守卫并合并同日重叠冻结区间"),
+                ChangelogItem("修复", "任务转为笔记（isNote = true）后，在全局子任务搜索 SQL（searchSubtasks）、搜索聚合（searchAll）、标签页统计（TagsScreen）及首页标签筛选中统一排除休眠子任务，杜绝已隐藏子任务继续泄露与虚增标签计数"),
+                ChangelogItem("优化", "智能清单匹配引擎（matchesSmartList）在「未完成 / 已完成」状态过滤中明确排除笔记类型，并在首页智能清单视图与智能清单管理页计数中同步纳入非笔记任务的子任务独立标签，统一全端过滤口径"),
+                ChangelogItem("优化", "编辑已有习惯调整目标天数（goalDays）、数值目标（targetValue）或打卡模式后，自动重算周期完成进度并触发成就评估；同步将周期推进（advanceHabitCycleIfCompleted）升级为多轮追平循环，跨多周期调低目标时可一次性精准结算"),
+                ChangelogItem("修复", "删除子任务（deleteSubtask）时同步将其负 ID 从今日焦点（MIT）列表与完成快照中移除并重算当日全部完成状态（recomputeDailyMitClearedState），避免删除已钉选子任务后全天占用 1 个 MIT 名额"),
+                ChangelogItem("修复", "仓库层模板转存、保存、套用（saveTaskAsTemplate / saveTemplate / createTaskFromTemplate）及批量移动清单（batchMoveTasksToList）统一将默认收集箱实体 ID（isDefault == true）或失效清单 ID 归一化为 null，并跳过延迟彻底清理期任务"),
+                ChangelogItem("优化", "从系统通知栏快捷点击「提前完成」专注或倒计时（ACTION_COMPLETE_EARLY）满 1 分钟结算后，自动发送一条包含实际记录时长及拾光豆退回/赎回摘要的结果通知，支持一键连跑下一项、开启休息或进入专注页查看")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.7.6",
             versionCode = 230,
             releaseTime = "2026-12-30 02:50",

@@ -1217,14 +1217,14 @@ class FocusEngine(
         completePomodoroEarlyInternal()
     }
 
-    suspend fun completePomodoroEarlyAndWait() {
+    suspend fun completePomodoroEarlyAndWait(notifyCompletion: Boolean = true) {
         val job = withContext(Dispatchers.Main.immediate) {
-            completePomodoroEarlyInternal()
+            completePomodoroEarlyInternal(notifyCompletion = notifyCompletion)
         }
         job?.join()
     }
 
-    private fun completePomodoroEarlyInternal(): Job? {
+    private fun completePomodoroEarlyInternal(notifyCompletion: Boolean = false): Job? {
         val cur = _state.value
         if (cur.pendingCompletion != null || phaseCompleting) return null
         if (cur.phase != FocusPhase.FOCUSING && cur.phase != FocusPhase.COUNTDOWN) {
@@ -1294,11 +1294,12 @@ class FocusEngine(
                     else -> (actualMins / 5).coerceIn(3, p.focusShortBreakMinutes.coerceAtLeast(5))
                 }
 
+                val summaryMessage = outcomeParts.joinToString(" · ")
                 enterPendingCompletion(
                     cur = cur.copy(
                         sessionPomodoros = newCount,
                         activeStakeBeans = 0,
-                        lastStakeOutcomeMessage = outcomeParts.joinToString(" · ")
+                        lastStakeOutcomeMessage = summaryMessage
                     ),
                     completion = FocusPhaseCompletion(
                         completedPhase = cur.phase,
@@ -1311,6 +1312,25 @@ class FocusEngine(
                         lastCompletedEffectiveSeconds = activeSecs
                     )
                 )
+                if (notifyCompletion && sessionGeneration.get() == completionGen) {
+                    val notifTitle = when {
+                        isMicro -> "微启动已提前完成"
+                        isCountdown -> "倒计时已提前完成"
+                        else -> "本轮专注已提前完成"
+                    }
+                    val nextLabel = when (nextBreakPhase) {
+                        FocusPhase.FOCUSING -> "番茄专注"
+                        FocusPhase.LONG_BREAK -> "长休息"
+                        FocusPhase.SHORT_BREAK -> "短休息"
+                        else -> null
+                    }
+                    postCompletionNotification(
+                        title = notifTitle,
+                        body = summaryMessage,
+                        suggestedNextPhaseLabel = nextLabel,
+                        hasNextSprintTask = cur.hasNextSprintItem
+                    )
+                }
             } finally {
                 if (sessionGeneration.get() == completionGen) {
                     phaseCompleting = false
@@ -2876,7 +2896,7 @@ class FocusNotificationActionReceiver : android.content.BroadcastReceiver() {
                 kotlinx.coroutines.withTimeoutOrNull(8_500L) {
                     when (action) {
                         ACTION_SKIP_BREAK -> engine.skipBreakAndWait()
-                        ACTION_COMPLETE_EARLY -> engine.completePomodoroEarlyAndWait()
+                        ACTION_COMPLETE_EARLY -> engine.completePomodoroEarlyAndWait(notifyCompletion = true)
                         ACTION_FINISH -> engine.finishEarlyAndWait()
                         ACTION_START_NEXT -> engine.confirmStartNextPhaseAndWait()
                         ACTION_ADVANCE_SPRINT -> engine.advanceSprintToNextAndWait()

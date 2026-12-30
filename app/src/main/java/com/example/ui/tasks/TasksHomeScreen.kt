@@ -865,6 +865,13 @@ fun TasksHomeScreen(
             } else {
                 emptyMap()
             }
+            val parsedSubtaskTagsByTaskId = if (needTagMap) {
+                subtasksByTask.mapValues { (_, subs) ->
+                    subs.flatMap { ShichengRepository.parseTagNames(it.tagsCsv) }.distinct()
+                }
+            } else {
+                emptyMap()
+            }
 
             val base = when {
                 selectedSmartListId != null -> {
@@ -878,7 +885,8 @@ fun TasksHomeScreen(
                             todayStart = todayStart,
                             todayEnd = todayEnd,
                             next7End = next7End,
-                            nowMs = nowMs
+                            nowMs = nowMs,
+                            parsedSubtaskTags = if (t.isNote) emptyList() else parsedSubtaskTagsByTaskId[t.id].orEmpty()
                         )
                     }
                 }
@@ -904,9 +912,7 @@ fun TasksHomeScreen(
             val tagFiltered = if (!activeTag.isNullOrBlank()) {
                 base.filter { task ->
                     activeTag in parsedTagsByTaskId[task.id].orEmpty() ||
-                        subtasksByTask[task.id].orEmpty().any { sub ->
-                            activeTag in ShichengRepository.parseTagNames(sub.tagsCsv)
-                        }
+                        (!task.isNote && activeTag in parsedSubtaskTagsByTaskId[task.id].orEmpty())
                 }
             } else base
 

@@ -180,6 +180,13 @@ class ReminderScheduler(
         if (cancelNotification && sourceId > 0L) {
             nm?.cancel(stableNotificationId(sourceType, sourceId))
         }
+        if (sourceType == "habit" && sourceId > 0L) {
+            HabitReminderWorkManager.cancelSnoozeAndNotification(
+                context = context,
+                habitId = sourceId,
+                cancelNotification = cancelNotification
+            )
+        }
     }
 
     fun cancelAllRetryAlarmsAsync() {

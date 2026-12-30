@@ -1597,7 +1597,11 @@ class ShichengRepository(
     suspend fun batchMoveTasksToList(ids: Set<Long>, targetListId: Long?) {
         if (ids.isEmpty()) return
         val now = System.currentTimeMillis()
-        val targetSections = targetListId?.let { orgDao.getSectionsForListOnce(it) }.orEmpty()
+        val normalizedTargetListId = targetListId?.let { lid ->
+            val targetList = orgDao.getListById(lid)
+            if (targetList == null || targetList.isDefault) null else lid
+        }
+        val targetSections = normalizedTargetListId?.let { orgDao.getSectionsForListOnce(it) }.orEmpty()
         val targetSectionIdByName = if (targetSections.isNotEmpty()) {
             targetSections.associate { it.name to it.id }
         } else {
@@ -1612,12 +1616,13 @@ class ShichengRepository(
             val taskMap = ids.chunked(500).flatMap { taskDao.getTasksByIds(it) }.associateBy { it.id }
             ids.forEach { id ->
                 val t = taskMap[id] ?: return@forEach
-                val newSecId = if (targetListId == null || t.sectionId == null || targetSectionIdByName.isEmpty()) {
+                if (t.status == TaskStatus.PURGED_HIDDEN) return@forEach
+                val newSecId = if (normalizedTargetListId == null || t.sectionId == null || targetSectionIdByName.isEmpty()) {
                     null
                 } else {
                     allSecMap[t.sectionId]?.name?.let { targetSectionIdByName[it] }
                 }
-                taskDao.updateTask(t.copy(listId = targetListId, sectionId = newSecId, updatedAt = now))
+                taskDao.updateTask(t.copy(listId = normalizedTargetListId, sectionId = newSecId, updatedAt = now))
             }
         }
         onDataMutatedNoAlarms()
@@ -2152,6 +2157,7 @@ class ShichengRepository(
 
     suspend fun deleteSubtask(id: Long) {
         val now = System.currentTimeMillis()
+        val todayIso = DateTimeUtil.today().toIsoString()
         db.withTransaction {
             val parentTaskId = taskDao.getTaskIdForSubtask(id)
             taskDao.deleteSubtaskById(id)
@@ -2163,6 +2169,12 @@ class ShichengRepository(
             taskIds = emptyList(),
             subtaskNodeIds = listOf(FocusGoalFilter.encodeSubtaskFocusId(id))
         )
+        prefs.removeTaskFromDailyMitAndDomino(
+            dateIso = todayIso,
+            taskId = 0L,
+            subtaskIds = listOf(id)
+        )
+        recomputeDailyMitClearedState(todayIso)
         onSourceInvalidated("subtask", id)
         onDataMutated()
     }
@@ -2533,12 +2545,16 @@ class ShichengRepository(
         val normalizedQuadrant = task.effectiveQuadrant()
         val normalizedPriority = TaskQuadrant.toPriority(normalizedQuadrant)
         val normalizedTagsCsv = parseTagNames(task.tagsCsv).joinToString(",")
+        val normalizedListId = task.listId?.let { targetId ->
+            val targetList = orgDao.getListById(targetId)
+            if (targetList == null || targetList.isDefault) null else targetId
+        }
         val id = orgDao.insertTemplate(
             TaskTemplateEntity(
                 name = templateName.trim(),
                 title = task.title,
                 content = task.content,
-                listId = task.listId,
+                listId = normalizedListId,
                 priority = normalizedPriority,
                 tagsCsv = normalizedTagsCsv,
                 quadrant = normalizedQuadrant,
@@ -2565,8 +2581,9 @@ class ShichengRepository(
             val hm = tpl.defaultTimeHm?.let { TimeHm.parse(it) } ?: TimeHm(9, 0)
             today.toMillisAt(hm.hour, hm.minute)
         }
-        val validListId = tpl.listId?.takeIf { targetId ->
-            orgDao.getListById(targetId) != null
+        val validListId = tpl.listId?.let { targetId ->
+            val targetList = orgDao.getListById(targetId)
+            if (targetList == null || targetList.isDefault) null else targetId
         }
         val now = System.currentTimeMillis()
         val effectiveRecurrenceRule = if (dueAt != null) tpl.recurrenceRule else null
@@ -2674,10 +2691,15 @@ class ShichengRepository(
             }
             kept.toString()
         }
+        val normalizedListId = template.listId?.let { targetId ->
+            val targetList = orgDao.getListById(targetId)
+            if (targetList == null || targetList.isDefault) null else targetId
+        }
         val normalized = template.copy(
             name = cleanName,
             title = cleanTitle,
             content = template.content.trim(),
+            listId = normalizedListId,
             priority = normalizedPriority,
             quadrant = normalizedQuadrant,
             tagsCsv = parseTagNames(template.tagsCsv).joinToString(","),
@@ -2938,14 +2960,30 @@ class ShichengRepository(
     suspend fun saveHabit(habit: HabitEntity): Long {
         val prev = if (habit.id > 0L) habitDao.getHabitById(habit.id) else null
         val id = habitDao.insertHabit(habit)
+        val savedHabit = if (habit.id > 0L) habit else habit.copy(id = id)
+        val goalOrTargetChanged = prev != null &&
+            !savedHabit.isArchived &&
+            !savedHabit.isTrashed &&
+            savedHabit.purgedAt == null &&
+            (prev.goalDays != savedHabit.goalDays ||
+                prev.targetValue != savedHabit.targetValue ||
+                prev.isNumeric != savedHabit.isNumeric)
+        if (goalOrTargetChanged) {
+            val today = DateTimeUtil.today()
+            db.withTransaction {
+                val freezes = habitDao.getFreezesForHabitOnce(id)
+                advanceHabitCycleIfCompleted(savedHabit, today, freezes, today)
+            }
+            evaluateAndLockAchievements()
+        }
         val alarmRelevantChanged = if (prev == null) {
-            !habit.isArchived && !habit.isTrashed && habit.purgedAt == null && !habit.reminderTimeHm.isNullOrBlank()
+            !savedHabit.isArchived && !savedHabit.isTrashed && savedHabit.purgedAt == null && !savedHabit.reminderTimeHm.isNullOrBlank()
         } else {
-            prev.reminderTimeHm != habit.reminderTimeHm ||
-                prev.repeatDaysCsv != habit.repeatDaysCsv ||
-                prev.isArchived != habit.isArchived ||
-                prev.isTrashed != habit.isTrashed ||
-                prev.purgedAt != habit.purgedAt
+            prev.reminderTimeHm != savedHabit.reminderTimeHm ||
+                prev.repeatDaysCsv != savedHabit.repeatDaysCsv ||
+                prev.isArchived != savedHabit.isArchived ||
+                prev.isTrashed != savedHabit.isTrashed ||
+                prev.purgedAt != savedHabit.purgedAt
         }
         if (alarmRelevantChanged) onDataMutated() else onDataMutatedNoAlarms()
         return id
@@ -3060,6 +3098,7 @@ class ShichengRepository(
     suspend fun undoHabitCheckInToday(habitId: Long, date: DateYmd = DateTimeUtil.today()) {
         val iso = date.toIsoString()
         val today = DateTimeUtil.today()
+        var needsReminderRestore = false
         db.withTransaction {
             val habit = habitDao.getHabitById(habitId)
             val existing = habitDao.getLogForDate(habitId, iso)
@@ -3070,16 +3109,21 @@ class ShichengRepository(
                 val rolledBack = rollbackHabitCycleIfNeeded(habit, date)
                 advanceHabitCycleIfCompleted(rolledBack, date, freezes, today)
             }
+            if (habit != null && date == today && !habit.isTrashed && !habit.isArchived && !habit.reminderTimeHm.isNullOrBlank()) {
+                needsReminderRestore = true
+            }
         }
         evaluateAndLockAchievements()
-        onDataMutatedNoAlarms()
+        if (needsReminderRestore) onDataMutated() else onDataMutatedNoAlarms()
     }
 
     suspend fun incrementNumericHabitExtra(habitId: Long, date: DateYmd = DateTimeUtil.today()): Int? {
         val iso = date.toIsoString()
         val today = DateTimeUtil.today()
+        var completedToday = false
         val nextVal = db.withTransaction {
             val habit = habitDao.getHabitById(habitId) ?: return@withTransaction null
+            if (habit.isTrashed || habit.isArchived) return@withTransaction null
             if (!habit.isNumeric) return@withTransaction null
             val freezes = habitDao.getFreezesForHabitOnce(habitId)
             if (HabitStatsEngine.isFrozenOn(freezes, date) != null) return@withTransaction null
@@ -3095,9 +3139,15 @@ class ShichengRepository(
                     isSkipped = false
                 )
             )
+            if (date == today && computed >= habit.targetValue.coerceAtLeast(1)) {
+                completedToday = true
+            }
             advanceHabitCycleIfCompleted(habit, date, freezes, today)
             computed
         } ?: return null
+        if (completedToday) {
+            onSourceRescheduled("habit", habitId)
+        }
         evaluateAndLockAchievements()
         onDataMutatedNoAlarms()
         return nextVal
@@ -3119,6 +3169,8 @@ class ShichengRepository(
     ): HabitCheckInResult {
         val iso = date.toIsoString()
         val today = DateTimeUtil.today()
+        var completedTodayNow = false
+        var needsReminderRestore = false
         val result = db.withTransaction {
             val habit = habitDao.getHabitById(habitId) ?: return@withTransaction HabitCheckInResult.NOT_FOUND
             if (habit.isTrashed || habit.isArchived) return@withTransaction HabitCheckInResult.NOT_FOUND
@@ -3135,6 +3187,7 @@ class ShichengRepository(
                     logDeleted = true
                 } else {
                     habitDao.insertLog(HabitLogEntity(id = existing?.id ?: 0, habitId = habitId, dateIso = iso, value = 1, isSkipped = false))
+                    if (date == today) completedTodayNow = true
                 }
             } else {
                 val target = habit.targetValue.coerceAtLeast(1)
@@ -3147,6 +3200,7 @@ class ShichengRepository(
                         logDeleted = true
                     } else {
                         habitDao.insertLog(HabitLogEntity(id = existing?.id ?: 0, habitId = habitId, dateIso = iso, value = target, isSkipped = false))
+                        if (date == today) completedTodayNow = true
                     }
                 } else {
                     if (curVal >= target) {
@@ -3156,8 +3210,13 @@ class ShichengRepository(
                     } else {
                         val nextVal = (curVal + step).coerceAtMost(target)
                         habitDao.insertLog(HabitLogEntity(id = existing?.id ?: 0, habitId = habitId, dateIso = iso, value = nextVal, isSkipped = false))
+                        if (date == today && nextVal >= target) completedTodayNow = true
                     }
                 }
+            }
+
+            if (logDeleted && date == today && !habit.reminderTimeHm.isNullOrBlank()) {
+                needsReminderRestore = true
             }
 
             val effectiveHabit = if (logDeleted && wasCompletedBefore) {
@@ -3171,8 +3230,11 @@ class ShichengRepository(
         if (result != HabitCheckInResult.CHECKED_IN && result != HabitCheckInResult.RESET) {
             return result
         }
+        if (completedTodayNow) {
+            onSourceRescheduled("habit", habitId)
+        }
         evaluateAndLockAchievements()
-        onDataMutatedNoAlarms()
+        if (needsReminderRestore) onDataMutated() else onDataMutatedNoAlarms()
         return result
     }
 
@@ -3233,23 +3295,32 @@ class ShichengRepository(
         val goal = habit.goalDays ?: return
         if (goal <= 0) return
         val updatedLogs = habitDao.getLogsForHabitOnce(habit.id)
-        val st = HabitStatsEngine.computeStats(habit, updatedLogs, freezes, today)
-        if (st.isCycleCompleted) {
-            val fallbackStart = DateYmd.parse(habit.createdDateIso) ?: today
-            val cycleStart = habit.cycleStartDateIso?.let { DateYmd.parse(it) } ?: fallbackStart
+        var current = habit
+        var changed = false
+        var guard = 0
+        while (guard < 500) {
+            guard++
+            val st = HabitStatsEngine.computeStats(current, updatedLogs, freezes, today)
+            if (!st.isCycleCompleted) break
+            val fallbackStart = DateYmd.parse(current.createdDateIso) ?: today
+            val cycleStart = current.cycleStartDateIso?.let { DateYmd.parse(it) } ?: fallbackStart
             val cycleCompletedDates = updatedLogs
-                .filter { HabitStatsEngine.isLogCompleted(habit, it) }
+                .filter { HabitStatsEngine.isLogCompleted(current, it) }
                 .mapNotNull { DateYmd.parse(it.dateIso) }
                 .filter { it >= cycleStart && it <= today }
                 .distinct()
                 .sorted()
             val thresholdDate = cycleCompletedDates.getOrNull(goal - 1) ?: minOf(actionDate, today)
-            habitDao.updateHabit(
-                habit.copy(
-                    completedCycles = habit.completedCycles + 1,
-                    cycleStartDateIso = thresholdDate.plusDays(1).toIsoString()
-                )
+            val nextCycleStart = thresholdDate.plusDays(1)
+            if (nextCycleStart <= cycleStart) break
+            current = current.copy(
+                completedCycles = current.completedCycles + 1,
+                cycleStartDateIso = nextCycleStart.toIsoString()
             )
+            changed = true
+        }
+        if (changed) {
+            habitDao.updateHabit(current)
         }
     }
 
@@ -3314,6 +3385,8 @@ class ShichengRepository(
     suspend fun toggleSkipHabit(habitId: Long, date: DateYmd): Boolean {
         val iso = date.toIsoString()
         val today = DateTimeUtil.today()
+        var skippedTodayNow = false
+        var needsReminderRestore = false
         val toggled = db.withTransaction {
             val habit = habitDao.getHabitById(habitId) ?: return@withTransaction false
             if (habit.isTrashed || habit.isArchived) return@withTransaction false
@@ -3323,8 +3396,14 @@ class ShichengRepository(
             val wasCompleted = HabitStatsEngine.isLogCompleted(habit, existing)
             if (existing != null && existing.isSkipped) {
                 habitDao.deleteLogForDate(habitId, iso)
+                if (date == today && !habit.reminderTimeHm.isNullOrBlank()) {
+                    needsReminderRestore = true
+                }
             } else {
                 habitDao.insertLog(HabitLogEntity(id = existing?.id ?: 0, habitId = habitId, dateIso = iso, value = 0, isSkipped = true))
+                if (date == today) {
+                    skippedTodayNow = true
+                }
                 if (wasCompleted) {
                     val rolledBack = rollbackHabitCycleIfNeeded(habit, date)
                     advanceHabitCycleIfCompleted(rolledBack, date, freezes, today)
@@ -3333,16 +3412,55 @@ class ShichengRepository(
             true
         }
         if (toggled) {
+            if (skippedTodayNow) {
+                onSourceRescheduled("habit", habitId)
+            }
             evaluateAndLockAchievements()
-            onDataMutatedNoAlarms()
+            if (needsReminderRestore) onDataMutated() else onDataMutatedNoAlarms()
         }
         return toggled
     }
 
     suspend fun freezeHabit(habitId: Long, durationDays: Int?) {
         val today = DateTimeUtil.today()
-        val endIso = durationDays?.let { today.plusDays(it - 1).toIsoString() }
-        habitDao.insertFreeze(HabitFreezeEntity(habitId = habitId, startDateIso = today.toIsoString(), endDateIso = endIso))
+        val todayIso = today.toIsoString()
+        val newEndDate = durationDays?.let { today.plusDays((it - 1).coerceAtLeast(0)) }
+        val endIso = newEndDate?.toIsoString()
+        val frozen = db.withTransaction {
+            val habit = habitDao.getHabitById(habitId) ?: return@withTransaction false
+            if (habit.isTrashed || habit.isArchived) return@withTransaction false
+            val existing = habitDao.getFreezesForHabitOnce(habitId)
+            val activeToday = existing.filter { f ->
+                val start = DateYmd.parse(f.startDateIso) ?: return@filter false
+                val end = f.endDateIso?.let { DateYmd.parse(it) }
+                today >= start && (end == null || today <= end)
+            }
+            if (activeToday.isEmpty()) {
+                habitDao.insertFreeze(HabitFreezeEntity(habitId = habitId, startDateIso = todayIso, endDateIso = endIso))
+            } else {
+                val primary = activeToday.minBy { it.startDateIso }
+                var mergedEnd: DateYmd? = newEndDate
+                var indefinite = newEndDate == null
+                activeToday.forEach { f ->
+                    val fEnd = f.endDateIso?.let { DateYmd.parse(it) }
+                    if (fEnd == null) {
+                        indefinite = true
+                    } else if (!indefinite && (mergedEnd == null || fEnd > mergedEnd!!)) {
+                        mergedEnd = fEnd
+                    }
+                    if (f.id != primary.id) {
+                        habitDao.deleteFreezeById(f.id)
+                    }
+                }
+                val finalEndIso = if (indefinite) null else mergedEnd?.toIsoString()
+                if (primary.endDateIso != finalEndIso) {
+                    habitDao.insertFreeze(primary.copy(endDateIso = finalEndIso))
+                }
+            }
+            true
+        }
+        if (!frozen) return
+        onSourceRescheduled("habit", habitId)
         evaluateAndLockAchievements()
         onDataMutated()
     }
@@ -3988,12 +4106,15 @@ class ShichengRepository(
                 .associateBy { it.id }
             for (parentId in missingParentIds) {
                 val parent = parentsById[parentId]
-                if (parent != null && parent.status != TaskStatus.ARCHIVED && parent.status != TaskStatus.TRASHED && parent.status != TaskStatus.PURGED_HIDDEN) {
+                if (parent != null && !parent.isNote && parent.status != TaskStatus.ARCHIVED && parent.status != TaskStatus.TRASHED && parent.status != TaskStatus.PURGED_HIDDEN) {
                     mergedTasks[parent.id] = parent
                 }
             }
         }
-        val validMatchedSubtasks = subtasksByTaskId.filterKeys { it in mergedTasks }
+        val validMatchedSubtasks = subtasksByTaskId.filterKeys { id ->
+            val parent = mergedTasks[id]
+            parent != null && !parent.isNote
+        }
 
         return SearchResultBundle(
             tasks = mergedTasks.values.toList(),
@@ -4186,11 +4307,12 @@ class ShichengRepository(
             todayStart: Long = today.toStartOfDayMillis(),
             todayEnd: Long = today.toEndOfDayMillis(),
             next7End: Long = today.plusDays(6).toEndOfDayMillis(),
-            nowMs: Long = System.currentTimeMillis()
+            nowMs: Long = System.currentTimeMillis(),
+            parsedSubtaskTags: Collection<String> = emptyList()
         ): Boolean {
             val statusOk = when (smartList.statusFilter) {
-                1 -> task.status == TaskStatus.TODO
-                2 -> task.status == TaskStatus.DONE
+                1 -> !task.isNote && task.status == TaskStatus.TODO
+                2 -> !task.isNote && task.status == TaskStatus.DONE
                 else -> task.status != TaskStatus.ARCHIVED &&
                     task.status != TaskStatus.TRASHED &&
                     task.status != TaskStatus.PURGED_HIDDEN
@@ -4206,7 +4328,9 @@ class ShichengRepository(
             }
             if (!dueOk) return false
             val cleanTag = normalizeSmartListTag(smartList.tagContains)
-            return cleanTag.isBlank() || parsedTaskTags.any { it.equals(cleanTag, ignoreCase = true) }
+            return cleanTag.isBlank() ||
+                parsedTaskTags.any { it.equals(cleanTag, ignoreCase = true) } ||
+                (!task.isNote && parsedSubtaskTags.any { it.equals(cleanTag, ignoreCase = true) })
         }
 
         fun escapeLikeQuery(raw: String): String =

@@ -1110,12 +1110,13 @@ fun SmartListScreen(
     val scope = rememberCoroutineScope()
     val smartLists by vm.smartLists.collectAsStateWithLifecycle()
     val tasks by vm.tasks.collectAsStateWithLifecycle()
+    val subtasks by vm.subtasks.collectAsStateWithLifecycle()
     val tags by vm.tags.collectAsStateWithLifecycle()
     val today by vm.currentDate.collectAsStateWithLifecycle()
     var showEditor by remember { mutableStateOf(false) }
     var editingSmartList by remember { mutableStateOf<SmartListEntity?>(null) }
 
-    val matchCountById = remember(smartLists, tasks, today) {
+    val matchCountById = remember(smartLists, tasks, subtasks, today) {
         if (smartLists.isEmpty()) {
             emptyMap()
         } else {
@@ -1124,6 +1125,11 @@ fun SmartListScreen(
             val next7End = today.plusDays(6).toEndOfDayMillis()
             val nowMs = System.currentTimeMillis()
             val parsedTagsByTaskId = tasks.associate { it.id to ShichengRepository.parseTagNames(it.tagsCsv) }
+            val parsedSubtaskTagsByTaskId = subtasks
+                .groupBy { it.taskId }
+                .mapValues { (_, subs) ->
+                    subs.flatMap { ShichengRepository.parseTagNames(it.tagsCsv) }.distinct()
+                }
             smartLists.associate { sl ->
                 sl.id to tasks.count { t ->
                     ShichengRepository.matchesSmartList(
@@ -1134,7 +1140,8 @@ fun SmartListScreen(
                         todayStart = todayStart,
                         todayEnd = todayEnd,
                         next7End = next7End,
-                        nowMs = nowMs
+                        nowMs = nowMs,
+                        parsedSubtaskTags = if (t.isNote) emptyList() else parsedSubtaskTagsByTaskId[t.id].orEmpty()
                     )
                 }
             }
@@ -1415,9 +1422,11 @@ fun TagsScreen(
                     if (!isTodo && !isDone) return@forEach
                     val parentTags = ShichengRepository.parseTagNames(t.tagsCsv).toSet()
                     val subTagCounts = mutableMapOf<String, Int>()
-                    subtasksByTask[t.id].orEmpty().forEach { sub ->
-                        ShichengRepository.parseTagNames(sub.tagsCsv).forEach { subTag ->
-                            subTagCounts[subTag] = (subTagCounts[subTag] ?: 0) + 1
+                    if (!t.isNote) {
+                        subtasksByTask[t.id].orEmpty().forEach { sub ->
+                            ShichengRepository.parseTagNames(sub.tagsCsv).forEach { subTag ->
+                                subTagCounts[subTag] = (subTagCounts[subTag] ?: 0) + 1
+                            }
                         }
                     }
                     val allTagsForTask = parentTags + subTagCounts.keys
