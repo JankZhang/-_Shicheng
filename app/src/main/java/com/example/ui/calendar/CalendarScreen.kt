@@ -474,7 +474,7 @@ fun CalendarScreen(
                             ) {
                                 CalendarSearchInput(
                                     query = searchQuery,
-                                    events = activeEvents,
+                                    events = activeEvents.filterNot { TimeboxEventUtil.isTaskTimeboxEvent(it) },
                                     tasks = tasks,
                                     scope = searchScope,
                                     dateFilter = searchDateFilter,

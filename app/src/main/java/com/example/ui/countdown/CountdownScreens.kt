@@ -939,29 +939,32 @@ fun CountdownEditorScreen(
     LaunchedEffect(countdownId) {
         if (countdownId != null) {
             val c = vm.repo.getCountdownById(countdownId)
-            if (c != null) {
-                existing = c
-                name = c.name
-                icon = c.icon
-                targetDate = DateYmd.parse(c.targetDateIso) ?: today
-                isLunar = c.isLunar
-                lunarMonth = c.lunarMonth
-                lunarDay = c.lunarDay
-                repeatYearly = c.repeatYearly
-                reminderDays = CountdownEngine.parseReminderDays(c)
-                milestoneMode = CountdownEngine.resolvedMilestoneMode(c)
-                if (c.customMilestoneCount != null) {
-                    val evalNow = CountdownEngine.evaluate(c, today)
-                    useCustomMilestone = true
-                    customMilestoneText = (evalNow.milestoneCount ?: c.customMilestoneCount).toString()
-                } else {
-                    useCustomMilestone = false
-                    customMilestoneText = ""
-                }
-                note = c.note
-                cardStyle = c.cardStyle
-                colorArgb = c.colorArgb
+            if (c == null || c.purgedAt != null) {
+                vm.showMessage("该倒计时已不存在")
+                onBack()
+                return@LaunchedEffect
             }
+            existing = c
+            name = c.name
+            icon = c.icon
+            targetDate = DateYmd.parse(c.targetDateIso) ?: today
+            isLunar = c.isLunar
+            lunarMonth = c.lunarMonth
+            lunarDay = c.lunarDay
+            repeatYearly = c.repeatYearly
+            reminderDays = CountdownEngine.parseReminderDays(c)
+            milestoneMode = CountdownEngine.resolvedMilestoneMode(c)
+            if (c.customMilestoneCount != null) {
+                val evalNow = CountdownEngine.evaluate(c, today)
+                useCustomMilestone = true
+                customMilestoneText = (evalNow.milestoneCount ?: c.customMilestoneCount).toString()
+            } else {
+                useCustomMilestone = false
+                customMilestoneText = ""
+            }
+            note = c.note
+            cardStyle = c.cardStyle
+            colorArgb = c.colorArgb
             loaded = true
         }
     }
@@ -1033,8 +1036,10 @@ fun CountdownEditorScreen(
             initialFingerprint = currentFingerprint
         }
     }
-    val hasUnsavedChanges = loaded && initialFingerprint != null && currentFingerprint != initialFingerprint
+    val isTrashed = existing?.isTrashed == true
+    val hasUnsavedChanges = loaded && !isTrashed && initialFingerprint != null && currentFingerprint != initialFingerprint
     var showDiscardDialog by remember { mutableStateOf(false) }
+    var showPermanentDeleteConfirm by remember { mutableStateOf(false) }
     var isSaving by remember(countdownId) { mutableStateOf(false) }
 
     UnsavedChangesGuard(
@@ -1044,6 +1049,21 @@ fun CountdownEditorScreen(
         onDismissDialog = { showDiscardDialog = false },
         onConfirmDiscard = onBack
     )
+
+    if (showPermanentDeleteConfirm && countdownId != null) {
+        ConfirmDialog(
+            title = "彻底删除倒计时",
+            message = "彻底删除后无法从回收站恢复该倒计时，是否继续？",
+            confirmText = "彻底删除",
+            isDestructive = true,
+            onDismiss = { showPermanentDeleteConfirm = false },
+            onConfirm = {
+                showPermanentDeleteConfirm = false
+                vm.deleteCountdownPermanently(countdownId)
+                onBack()
+            }
+        )
+    }
 
     var showDateSheet by remember { mutableStateOf(false) }
     var showReminderSheet by remember { mutableStateOf(false) }
@@ -1085,7 +1105,7 @@ fun CountdownEditorScreen(
                     }
                 },
                 actions = {
-                    if (countdownId != null) {
+                    if (countdownId != null && !isTrashed) {
                         IconButton(
                             enabled = loaded && !isSaving,
                             onClick = {
@@ -1103,9 +1123,10 @@ fun CountdownEditorScreen(
                         }
                     }
                     Button(
-                        enabled = !isSaving,
+                        enabled = loaded && !isSaving && !isTrashed,
                         onClick = {
-                            if (isSaving) return@Button
+                            if (isSaving || isTrashed) return@Button
+                            if (countdownId != null && existing == null) return@Button
                             val clean = name.trim()
                             if (clean.isEmpty()) {
                                 vm.showMessage("请输入名称")
@@ -1187,6 +1208,43 @@ fun CountdownEditorScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            if (isTrashed && countdownId != null) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
+                    modifier = Modifier.fillMaxWidth().testTag("countdown_editor_trash_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.DeleteOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            "该倒计时位于回收站中，请先恢复后再编辑",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = {
+                                vm.restoreCountdown(countdownId)
+                                onBack()
+                            },
+                            modifier = Modifier.testTag("countdown_editor_restore_button")
+                        ) { Text("恢复") }
+                        TextButton(
+                            onClick = { showPermanentDeleteConfirm = true },
+                            modifier = Modifier.testTag("countdown_editor_purge_button")
+                        ) { Text("彻底删除", color = MaterialTheme.colorScheme.error) }
+                    }
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,

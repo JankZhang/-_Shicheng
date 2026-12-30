@@ -980,8 +980,10 @@ class ShichengRepository(
             }
             inserted
         }
-        val needsAlarms = (original.dueAt != null && reminders.isNotEmpty()) ||
-            subtasks.any { it.dueAt != null && (!it.reminderTimeHm.isNullOrBlank() || it.remindersCsv.isNotBlank()) }
+        val needsAlarms = !original.isNote && (
+            reminders.isNotEmpty() ||
+                subtasks.any { !it.reminderTimeHm.isNullOrBlank() || it.remindersCsv.isNotBlank() }
+        )
         if (needsAlarms) onDataMutated() else onDataMutatedNoAlarms()
         return newId
     }
@@ -2120,7 +2122,7 @@ class ShichengRepository(
             taskDao.touchTaskUpdatedAt(src.taskId, now)
             inserted
         }
-        val needsAlarms = src.dueAt != null && (!src.reminderTimeHm.isNullOrBlank() || src.remindersCsv.isNotBlank())
+        val needsAlarms = !src.reminderTimeHm.isNullOrBlank() || src.remindersCsv.isNotBlank()
         if (needsAlarms) onDataMutated() else onDataMutatedNoAlarms()
         return newId
     }
@@ -2334,13 +2336,22 @@ class ShichengRepository(
         val now = System.currentTimeMillis()
         db.withTransaction {
             orgDao.updateTag(tag.copy(name = clean))
-            val allTasks = taskDao.getAllTasksOnce()
+            val allTasks = taskDao.getAllTasksOnce() + taskDao.getHiddenPurgedTasksOnce()
             allTasks.forEach { task ->
                 if (!task.tagsCsv.contains(tag.name)) return@forEach
                 val tags = parseTagNames(task.tagsCsv)
                 if (tag.name in tags) {
                     val replaced = tags.map { if (it == tag.name) clean else it }.distinct()
                     taskDao.updateTask(task.copy(tagsCsv = replaced.joinToString(","), updatedAt = now))
+                }
+            }
+            val allCompletedRecords = taskDao.getAllCompletedTaskRecordsOnce()
+            allCompletedRecords.forEach { rec ->
+                if (!rec.tagsCsv.contains(tag.name)) return@forEach
+                val tags = parseTagNames(rec.tagsCsv)
+                if (tag.name in tags) {
+                    val replaced = tags.map { if (it == tag.name) clean else it }.distinct()
+                    taskDao.upsertCompletedTaskRecord(rec.copy(tagsCsv = replaced.joinToString(",")))
                 }
             }
             val allSubtasks = taskDao.getAllSubtasksOnce()
@@ -2379,13 +2390,22 @@ class ShichengRepository(
         val now = System.currentTimeMillis()
         db.withTransaction {
             orgDao.deleteTagById(tag.id)
-            val allTasks = taskDao.getAllTasksOnce()
+            val allTasks = taskDao.getAllTasksOnce() + taskDao.getHiddenPurgedTasksOnce()
             allTasks.forEach { task ->
                 if (!task.tagsCsv.contains(tag.name)) return@forEach
                 val tags = parseTagNames(task.tagsCsv)
                 if (tag.name in tags) {
                     val remaining = tags.filterNot { it == tag.name }
                     taskDao.updateTask(task.copy(tagsCsv = remaining.joinToString(","), updatedAt = now))
+                }
+            }
+            val allCompletedRecords = taskDao.getAllCompletedTaskRecordsOnce()
+            allCompletedRecords.forEach { rec ->
+                if (!rec.tagsCsv.contains(tag.name)) return@forEach
+                val tags = parseTagNames(rec.tagsCsv)
+                if (tag.name in tags) {
+                    val remaining = tags.filterNot { it == tag.name }
+                    taskDao.upsertCompletedTaskRecord(rec.copy(tagsCsv = remaining.joinToString(",")))
                 }
             }
             val allSubtasks = taskDao.getAllSubtasksOnce()
@@ -3290,6 +3310,7 @@ class ShichengRepository(
             true
         }
         if (toggled) {
+            evaluateAndLockAchievements()
             onDataMutatedNoAlarms()
         }
         return toggled
@@ -3299,6 +3320,7 @@ class ShichengRepository(
         val today = DateTimeUtil.today()
         val endIso = durationDays?.let { today.plusDays(it - 1).toIsoString() }
         habitDao.insertFreeze(HabitFreezeEntity(habitId = habitId, startDateIso = today.toIsoString(), endDateIso = endIso))
+        evaluateAndLockAchievements()
         onDataMutated()
     }
 

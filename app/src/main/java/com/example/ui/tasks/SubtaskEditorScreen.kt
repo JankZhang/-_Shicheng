@@ -90,9 +90,10 @@ fun SubtaskEditorScreen(
 
     LaunchedEffect(subtaskId) {
         val sub = vm.repo.getSubtaskById(subtaskId)
-        if (sub != null) {
+        val parent = sub?.let { vm.repo.getTaskById(it.taskId) }
+        if (sub != null && parent != null && parent.status != TaskStatus.PURGED_HIDDEN) {
             existingSubtask = sub
-            parentTask = vm.repo.getTaskById(sub.taskId)
+            parentTask = parent
             title = sub.title
             content = sub.content
             isDone = sub.isDone
@@ -141,7 +142,8 @@ fun SubtaskEditorScreen(
             initialFingerprint = currentFingerprint
         }
     }
-    val hasUnsavedChanges = loaded && initialFingerprint != null && currentFingerprint != initialFingerprint
+    val isParentTrashed = parentTask?.status == TaskStatus.TRASHED
+    val hasUnsavedChanges = loaded && !isParentTrashed && initialFingerprint != null && currentFingerprint != initialFingerprint
     var showDiscardDialog by remember { mutableStateOf(false) }
 
     var showWheelPicker by remember { mutableStateOf(false) }
@@ -193,6 +195,10 @@ fun SubtaskEditorScreen(
 
     fun saveAndExit() {
         if (isSaving) return
+        if (isParentTrashed) {
+            vm.showMessage("所属父任务位于回收站中，请先恢复父任务后再编辑")
+            return
+        }
         val current = existingSubtask ?: run {
             onBack()
             return
@@ -271,13 +277,13 @@ fun SubtaskEditorScreen(
                 },
                 actions = {
                     Button(
-                        enabled = existingSubtask != null && title.trim().isNotEmpty() && !isSaving,
+                        enabled = existingSubtask != null && !isParentTrashed && title.trim().isNotEmpty() && !isSaving,
                         onClick = { saveAndExit() },
                         modifier = Modifier.testTag("subtask_save_button")
                     ) {
                         Text(if (isSaving) "保存中…" else "保存")
                     }
-                    if (existingSubtask != null) {
+                    if (existingSubtask != null && !isParentTrashed) {
                         Box {
                             IconButton(
                                 onClick = { showMoreMenu = true },
@@ -370,6 +376,41 @@ fun SubtaskEditorScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            if (isParentTrashed) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
+                    modifier = Modifier.fillMaxWidth().testTag("subtask_editor_parent_trash_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.DeleteOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            "所属父任务位于回收站中，请先恢复父任务后再编辑或完成子任务",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        parentTask?.id?.let { pid ->
+                            TextButton(
+                                onClick = {
+                                    vm.restoreTaskFromTrash(pid)
+                                    onBack()
+                                },
+                                modifier = Modifier.testTag("subtask_editor_restore_parent_button")
+                            ) { Text("恢复父任务") }
+                        }
+                    }
+                }
+            }
             // Inherited parent task info banner (read-only: list & section follow parent task)
             EditorialSurfaceCard(
                 containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),

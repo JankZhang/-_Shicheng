@@ -96,7 +96,7 @@ class SystemCalendarSyncManager(
                 val idxExdate = cursor.getColumnIndex(CalendarContract.Events.EXDATE)
 
                 val now = System.currentTimeMillis()
-                val allLocalEvents = calDao.getAllEventsOnce()
+                val allLocalEvents = calDao.getHiddenPurgedEventsOnce() + calDao.getAllEventsOnce()
                 val existingBySysId = allLocalEvents
                     .filter { it.systemEventId != null }
                     .associateBy { it.systemEventId!! }
@@ -148,7 +148,7 @@ class SystemCalendarSyncManager(
                         // Deduplicate repeated systemEventId rows within the same cursor scan
                         existingBySysId[sysId] = newEvent
                         importedOrUpdated++
-                    } else if (!existing.isTrashed && existing.id > 0L && existing.updatedAt <= existing.lastSyncedAt) {
+                    } else if (!existing.isTrashed && existing.purgedAt == null && existing.id > 0L && existing.updatedAt <= existing.lastSyncedAt) {
                         // Local-first: only overwrite if active, unmodified locally, and any synced field actually changed.
                         // Preserve local LUNAR: recurrence rules & timing because Android Calendar Provider doesn't support LUNAR RRULEs.
                         val localIsLunarRule = existing.recurrenceRule?.trim()?.startsWith("LUNAR:", ignoreCase = true) == true

@@ -854,7 +854,7 @@ class FocusEngine(
                         showSprintToast("剩余连跑任务均已完成、归档或受前置任务锁定，已结束连跑")
                     }
                 } else {
-                    val targetTaskId = resolvedBound?.taskId ?: latest.boundTaskId
+                    val targetTaskId = if (resolvedBound != null) resolvedBound.taskId else latest.boundTaskId
                     val targetTaskTitle = if (resolvedBound != null) resolvedBound.taskTitle else latest.boundTaskTitle
                     startTimedPhase(
                         FocusPhase.FOCUSING,

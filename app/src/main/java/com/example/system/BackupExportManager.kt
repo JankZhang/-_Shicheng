@@ -680,7 +680,10 @@ class BackupExportManager(
                             purgedAt = o.optNullableLong("purgedAt")
                         )
                     )
-                    if (o.optInt("status") != TaskStatus.TRASHED && o.optInt("status") != TaskStatus.PURGED_HIDDEN) {
+                    if (o.optInt("status") != TaskStatus.TRASHED &&
+                        o.optInt("status") != TaskStatus.PURGED_HIDDEN &&
+                        o.optNullableLong("purgedAt") == null
+                    ) {
                         importedVisibleCount++
                     }
                     val taskIdVal = o.getLong("id")
@@ -746,7 +749,7 @@ class BackupExportManager(
                             createdAt = o.optLong("createdAt"), updatedAt = o.optLong("updatedAt")
                         )
                     )
-                    if (!o.optBoolean("isTrashed", false)) {
+                    if (!o.optBoolean("isTrashed", false) && o.optNullableLong("purgedAt") == null) {
                         importedVisibleCount++
                     }
                 }
@@ -1134,7 +1137,7 @@ class BackupExportManager(
     private suspend fun writeBackupSnapshot(writer: BufferedWriter): Int {
         val snap = db.withTransaction {
             BackupDbSnapshot(
-                tasks = db.taskDao().getAllTasksOnce(),
+                tasks = db.taskDao().getAllTasksOnce() + db.taskDao().getHiddenPurgedTasksOnce(),
                 subtasks = db.taskDao().getAllSubtasksOnce(),
                 reminders = db.taskDao().getAllRemindersOnce(),
                 attachments = db.taskDao().getAllAttachmentsOnce(),
@@ -1145,14 +1148,14 @@ class BackupExportManager(
                 smartLists = db.organizationDao().getSmartListsOnce(),
                 kanbanCols = db.organizationDao().getKanbanColumnsOnce(),
                 templates = db.organizationDao().getTemplatesOnce(),
-                events = db.calendarDao().getAllEventsOnce(),
+                events = db.calendarDao().getAllEventsOnce() + db.calendarDao().getHiddenPurgedEventsOnce(),
                 busyBlocks = db.calendarDao().getAllBusyBlocksOnce(),
                 habitGroups = db.habitDao().getHabitGroupsOnce(),
-                habits = db.habitDao().getAllHabitsOnce(),
+                habits = db.habitDao().getAllHabitsOnce() + db.habitDao().getHiddenPurgedHabitsOnce(),
                 habitLogs = db.habitDao().getAllLogsOnce(),
                 habitFreezes = db.habitDao().getAllFreezesOnce(),
-                countdowns = db.utilityDao().getAllCountdownsOnce(),
-                courses = db.utilityDao().getAllCoursesOnce(),
+                countdowns = db.utilityDao().getAllCountdownsOnce() + db.utilityDao().getHiddenPurgedCountdownsOnce(),
+                courses = db.utilityDao().getAllCoursesOnce() + db.utilityDao().getHiddenPurgedCoursesOnce(),
                 periodTimes = db.utilityDao().getPeriodTimesOnce(),
                 focusSessions = db.utilityDao().getFocusSessionsOnce(),
                 namedTimers = db.utilityDao().getNamedTimersOnce(),
@@ -1161,8 +1164,9 @@ class BackupExportManager(
             )
         }
         val prefSnapshot = prefs.getSnapshot()
-        val activeCount = snap.tasks.count { it.status != TaskStatus.TRASHED && it.status != TaskStatus.PURGED_HIDDEN } +
-            snap.events.count { !it.isTrashed }
+        val activeCount = snap.tasks.count {
+            it.status != TaskStatus.TRASHED && it.status != TaskStatus.PURGED_HIDDEN && it.purgedAt == null
+        } + snap.events.count { !it.isTrashed && it.purgedAt == null }
 
         writer.write("{\"app\":\"shicheng\",\"schemaVersion\":")
         writer.write(CURRENT_SCHEMA_VERSION.toString())

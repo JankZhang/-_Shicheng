@@ -1317,6 +1317,7 @@ fun CourseEditorScreen(
     var pendingConflictAction by remember { mutableStateOf<Triple<CourseEntity, List<CourseEntity>, Boolean>?>(null) }
 
     var initialFingerprint by remember(courseId, templateCourseId) { mutableStateOf<String?>(null) }
+    var existingCourse by remember(courseId, templateCourseId) { mutableStateOf<CourseEntity?>(null) }
 
     LaunchedEffect(activeCourseId, activeTemplateId) {
         val cid = activeCourseId
@@ -1324,58 +1325,66 @@ fun CourseEditorScreen(
         if (cid != null) {
             loaded = false
             val c = vm.repo.getCourseById(cid)
-            if (c != null) {
-                originalName = c.name
-                originalTeacher = c.teacher
-                originalColorArgb = c.colorArgb
-                originalReminderMinutes = c.reminderMinutes
-                originalGroupKey = c.groupKey
-                name = c.name
-                teacher = c.teacher
-                location = c.location
-                dayOfWeek = c.dayOfWeek
-                startPeriod = c.startPeriod
-                endPeriod = c.endPeriod
-                selectedWeeks = CourseScheduleEngine.resolvedWeeks(c).toSet().ifEmpty { (1..16).toSet() }
-                colorArgb = c.colorArgb
-                reminderMinutes = c.reminderMinutes
-                val effKey = CourseScheduleEngine.effectiveGroupKey(c)
-                linkedGroupKey = if (
-                    c.groupKey.isNotBlank() ||
-                    CourseScheduleEngine.findCoursesInGroup(effKey, allCourses).any { it.id != c.id }
-                ) effKey else null
-                explicitlyUnlinked = false
-                lastAutoLinkedName = c.name.trim()
+            if (c == null || c.purgedAt != null) {
+                vm.showMessage("该课程已不存在")
+                onBack()
+                return@LaunchedEffect
             }
+            existingCourse = c
+            originalName = c.name
+            originalTeacher = c.teacher
+            originalColorArgb = c.colorArgb
+            originalReminderMinutes = c.reminderMinutes
+            originalGroupKey = c.groupKey
+            name = c.name
+            teacher = c.teacher
+            location = c.location
+            dayOfWeek = c.dayOfWeek
+            startPeriod = c.startPeriod
+            endPeriod = c.endPeriod
+            selectedWeeks = CourseScheduleEngine.resolvedWeeks(c).toSet().ifEmpty { (1..16).toSet() }
+            colorArgb = c.colorArgb
+            reminderMinutes = c.reminderMinutes
+            val effKey = CourseScheduleEngine.effectiveGroupKey(c)
+            linkedGroupKey = if (
+                c.groupKey.isNotBlank() ||
+                CourseScheduleEngine.findCoursesInGroup(effKey, allCourses).any { it.id != c.id }
+            ) effKey else null
+            explicitlyUnlinked = false
+            lastAutoLinkedName = c.name.trim()
             initialFingerprint = null
             loaded = true
         } else if (tid != null) {
             loaded = false
+            existingCourse = null
             val t = vm.repo.getCourseById(tid)
-            if (t != null) {
-                val distinctColor = CourseScheduleEngine.pickDistinctCourseColor(
-                    existingCourses = allCourses,
-                    palette = PresetCourseColors,
-                    extraExcludedColors = setOf(t.colorArgb)
-                )
-                originalName = t.name
-                originalTeacher = t.teacher
-                originalColorArgb = distinctColor
-                originalReminderMinutes = t.reminderMinutes
-                originalGroupKey = t.groupKey
-                name = t.name
-                teacher = t.teacher
-                location = t.location
-                dayOfWeek = initialDayOfWeek?.coerceIn(1, 7) ?: ((t.dayOfWeek % 7) + 1)
-                startPeriod = initialStartPeriod?.coerceIn(1, 12) ?: t.startPeriod
-                endPeriod = initialEndPeriod?.coerceIn(startPeriod, 12) ?: t.endPeriod.coerceAtLeast(startPeriod)
-                selectedWeeks = CourseScheduleEngine.resolvedWeeks(t).toSet().ifEmpty { (1..16).toSet() }
-                colorArgb = distinctColor
-                reminderMinutes = t.reminderMinutes
-                linkedGroupKey = CourseScheduleEngine.effectiveGroupKey(t)
-                explicitlyUnlinked = false
-                lastAutoLinkedName = t.name.trim()
+            if (t == null || t.isTrashed || t.purgedAt != null) {
+                vm.showMessage("原参考课程已不存在")
+                onBack()
+                return@LaunchedEffect
             }
+            val distinctColor = CourseScheduleEngine.pickDistinctCourseColor(
+                existingCourses = allCourses,
+                palette = PresetCourseColors,
+                extraExcludedColors = setOf(t.colorArgb)
+            )
+            originalName = t.name
+            originalTeacher = t.teacher
+            originalColorArgb = distinctColor
+            originalReminderMinutes = t.reminderMinutes
+            originalGroupKey = t.groupKey
+            name = t.name
+            teacher = t.teacher
+            location = t.location
+            dayOfWeek = initialDayOfWeek?.coerceIn(1, 7) ?: ((t.dayOfWeek % 7) + 1)
+            startPeriod = initialStartPeriod?.coerceIn(1, 12) ?: t.startPeriod
+            endPeriod = initialEndPeriod?.coerceIn(startPeriod, 12) ?: t.endPeriod.coerceAtLeast(startPeriod)
+            selectedWeeks = CourseScheduleEngine.resolvedWeeks(t).toSet().ifEmpty { (1..16).toSet() }
+            colorArgb = distinctColor
+            reminderMinutes = t.reminderMinutes
+            linkedGroupKey = CourseScheduleEngine.effectiveGroupKey(t)
+            explicitlyUnlinked = false
+            lastAutoLinkedName = t.name.trim()
             initialFingerprint = null
             loaded = true
         }
@@ -1484,8 +1493,10 @@ fun CourseEditorScreen(
             initialFingerprint = currentFingerprint
         }
     }
-    val hasUnsavedChanges = loaded && initialFingerprint != null && currentFingerprint != initialFingerprint
+    val isTrashed = existingCourse?.isTrashed == true
+    val hasUnsavedChanges = loaded && !isTrashed && initialFingerprint != null && currentFingerprint != initialFingerprint
     var showDiscardDialog by remember { mutableStateOf(false) }
+    var showPermanentDeleteConfirm by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
 
     fun persistCourse(cand: CourseEntity, continueAddSlot: Boolean) {
@@ -1565,6 +1576,11 @@ fun CourseEditorScreen(
 
     fun attemptSave(continueAddSlot: Boolean) {
         if (isSaving) return
+        if (isTrashed) {
+            vm.showMessage("该课程位于回收站中，请先恢复后再编辑")
+            return
+        }
+        if (activeCourseId != null && existingCourse == null) return
         if (name.trim().isEmpty()) {
             vm.showMessage("请输入课程名称")
             return
@@ -1590,6 +1606,22 @@ fun CourseEditorScreen(
         onConfirmDiscard = onBack
     )
 
+    val trashedCourseId = activeCourseId
+    if (showPermanentDeleteConfirm && trashedCourseId != null) {
+        ConfirmDialog(
+            title = "彻底删除课程",
+            message = "彻底删除后无法从回收站恢复该课程时段，是否继续？",
+            confirmText = "彻底删除",
+            isDestructive = true,
+            onDismiss = { showPermanentDeleteConfirm = false },
+            onConfirm = {
+                showPermanentDeleteConfirm = false
+                vm.deleteCoursePermanently(trashedCourseId)
+                onBack()
+            }
+        )
+    }
+
     Scaffold(
         containerColor = Color.Transparent,
         topBar = {
@@ -1610,21 +1642,23 @@ fun CourseEditorScreen(
                     }
                 },
                 actions = {
-                    activeCourseId?.let { cid ->
-                        IconButton(
-                            enabled = loaded && !isSaving,
-                            onClick = {
-                                if (isSaving) return@IconButton
-                                vm.trashCourseWithUndo(cid)
-                                onBack()
-                            },
-                            modifier = Modifier.testTag("course_editor_trash_button")
-                        ) {
-                            Icon(Icons.Default.DeleteOutline, contentDescription = "移入回收站", tint = MaterialTheme.colorScheme.error)
+                    if (!isTrashed) {
+                        activeCourseId?.let { cid ->
+                            IconButton(
+                                enabled = loaded && !isSaving,
+                                onClick = {
+                                    if (isSaving) return@IconButton
+                                    vm.trashCourseWithUndo(cid)
+                                    onBack()
+                                },
+                                modifier = Modifier.testTag("course_editor_trash_button")
+                            ) {
+                                Icon(Icons.Default.DeleteOutline, contentDescription = "移入回收站", tint = MaterialTheme.colorScheme.error)
+                            }
                         }
                     }
                     Button(
-                        enabled = !isSaving,
+                        enabled = loaded && !isSaving && !isTrashed,
                         onClick = { attemptSave(continueAddSlot = false) },
                         modifier = Modifier.testTag("course_save_button")
                     ) { Text("保存") }
@@ -1673,6 +1707,43 @@ fun CourseEditorScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (isTrashed && trashedCourseId != null) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
+                    modifier = Modifier.fillMaxWidth().testTag("course_editor_trash_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.DeleteOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            "该课程位于回收站中，请先恢复后再编辑",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = {
+                                vm.restoreCourseFromTrash(trashedCourseId)
+                                onBack()
+                            },
+                            modifier = Modifier.testTag("course_editor_restore_button")
+                        ) { Text("恢复") }
+                        TextButton(
+                            onClick = { showPermanentDeleteConfirm = true },
+                            modifier = Modifier.testTag("course_editor_purge_button")
+                        ) { Text("彻底删除", color = MaterialTheme.colorScheme.error) }
+                    }
+                }
+            }
             // Top live preview card
             EditorialSurfaceCard(
                 cornerRadius = 20.dp,

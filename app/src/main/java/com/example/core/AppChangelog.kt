@@ -21,6 +21,33 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.7.5",
+            versionCode = 229,
+            releaseTime = "2026-12-30 02:20",
+            headline = "第三十轮全链路逻辑优化：专注跳过休息解绑校准、系统日历隐藏清理期防复活、JSON 备份恢复池无损闭环、标签全账本联动、任务前置保存修复及习惯跳过/冻结即时成就结算",
+            items = listOf(
+                ChangelogItem("修复", "专注引擎「跳过休息」自动续接下一轮番茄钟（skipBreakAndWait）时，若原绑定任务已完成、失效或受前置依赖锁定，彻底清除底层 boundTaskId 切换为自由专注，不再错误回退保留失效任务 ID"),
+                ChangelogItem("修复", "系统日历同步（syncNow）在识别本地已同步日程时纳入处于回收站延迟清理期（purgedAt != null）的隐藏日程，避免已删系统日程在下次同步时复活为重复活跃日程"),
+                ChangelogItem("修复", "JSON 全量备份（writeBackupSnapshot）同步导出隐藏待清理期内的任务、日程、习惯、倒计时与课程主表记录，确保备份恢复后延迟清理恢复池不丢失且杜绝子任务/提醒/附件/习惯日志产生永久孤儿数据；同时导出与导入可见计数严格排除隐藏项"),
+                ChangelogItem("修复", "重命名或删除标签时，在同一事务内同步更新历史已完成账本（completed_task_records）与隐藏待清理任务中的标签字段，保持目标牵引、周/月报及统计标签分布一致且恢复旧数据时不再回弹失效标签"),
+                ChangelogItem("修复", "任务编辑页通过快捷操作（开始专注、2 分钟秒杀、排入时间块）即时同步前置依赖后，若再次改回原值并点击「保存」，改为对比实时持久化值 savedTaskDirectPrereqs，避免前置依赖还原被静默跳过"),
+                ChangelogItem("优化", "执行习惯「今日跳过（toggleSkipHabit）」或「冻结（freezeHabit）」后同步触发成就重算（evaluateAndLockAchievements），确保剩余习惯满足当日「习惯全勤」时即时解锁并发送成就通知")
+            )
+        ),
+        AppReleaseNote(
+            versionName = "2.7.4",
+            versionCode = 228,
+            releaseTime = "2026-12-30 01:55",
+            headline = "第二十九轮全链路逻辑优化：日历搜索去重时间盒、桌面小组件焦点子任务精准展示、习惯详情与全量编辑页回收站守卫及复制任务闹钟即时注册",
+            items = listOf(
+                ChangelogItem("修复", "日历搜索（CalendarSearchEngine 与 CalendarScreen）统一过滤任务时间盒镜像日程，避免已排时间盒的任务在搜索结果中同时作为「任务」与「日程」重复出现"),
+                ChangelogItem("优化", "今日待办桌面小组件展示「焦点子任务（MIT）」行时，排序与右侧元数据全面改用子任务自身的截止时间、逾期状态与优先级，不再混入父任务子任务完成进度或父任务截止信息"),
+                ChangelogItem("修复", "习惯详情页（HabitDetailScreen）监听当前习惯移入回收站后自动退出，杜绝从编辑页删除返回详情页后的僵尸交互；直达回收站中的习惯详情页时隐藏活跃操作与提醒配置，改以回收站恢复/彻底删除提示横幅接管"),
+                ChangelogItem("修复", "统一补齐习惯、倒计时、课程、日程、任务及子任务 6 类编辑页对延迟彻底清理（purgedAt / PURGED_HIDDEN）与回收站状态（isTrashed / TRASHED）的加载守卫，防止失效深链误插新记录或在回收站状态下继续保存修改"),
+                ChangelogItem("修复", "复制任务（duplicateTask）与复制子任务（duplicateSubtask）放宽闹钟调度触发条件，确保无独立截止日期但含自定义时间提醒或继承父任务截止日期的副本立即可触发闹钟同步")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.7.3",
             versionCode = 227,
             releaseTime = "2026-12-30 01:15",

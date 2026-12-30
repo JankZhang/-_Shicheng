@@ -150,7 +150,7 @@ fun TaskEditorScreen(
     LaunchedEffect(taskId) {
         if (taskId != null) {
             val t = vm.repo.getTaskById(taskId)
-            if (t == null) {
+            if (t == null || t.status == TaskStatus.PURGED_HIDDEN) {
                 vm.showMessage("该任务已不存在")
                 onBack()
                 return@LaunchedEffect
@@ -285,6 +285,7 @@ fun TaskEditorScreen(
         if (savedTaskDirectPrereqs != prerequisiteIds) {
             scope.launch {
                 vm.syncTaskPrerequisitesNow(taskId, prerequisiteIds, allSubtasksById)
+                initialPrerequisiteIds = prerequisiteIds
                 onAllowed()
             }
             return
@@ -331,7 +332,7 @@ fun TaskEditorScreen(
                     if (shouldWriteWoop) {
                         vm.prefs.setTaskWoopPlan(savedId, woopPlan)
                     }
-                    val shouldWritePrereqs = if (taskId == null) prerequisiteIds.isNotEmpty() else prerequisiteIds != initialPrerequisiteIds
+                    val shouldWritePrereqs = if (taskId == null) prerequisiteIds.isNotEmpty() else prerequisiteIds != savedTaskDirectPrereqs
                     if (shouldWritePrereqs) {
                         vm.prefs.setTaskPrerequisites(savedId, prerequisiteIds, allSubtasksById)
                     }

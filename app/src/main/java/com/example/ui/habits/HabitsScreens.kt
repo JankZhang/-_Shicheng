@@ -2310,26 +2310,29 @@ fun HabitEditorScreen(
     LaunchedEffect(habitId) {
         if (habitId != null) {
             val h = vm.repo.getHabitById(habitId)
+            if (h == null || h.purgedAt != null) {
+                vm.showMessage("该习惯已不存在")
+                onBack()
+                return@LaunchedEffect
+            }
             val cueMap = com.example.core.MotivationAdvancedEngine.parseHabitCueAndFallbackMap(prefs.habitCueAndFallbackJson)
             val routineMap = com.example.core.RetentionAndRitualEngine.parseHabitRoutineGroups(prefs.habitRoutineGroupsJson)
             val meta = cueMap[habitId]
             triggerCue = meta?.cue.orEmpty()
             lowEnergyFallback = meta?.fallback.orEmpty()
             routineSlot = routineMap[habitId] ?: com.example.core.HabitRoutineSlot.ANY
-            if (h != null) {
-                existing = h
-                name = h.name
-                icon = h.icon
-                colorArgb = h.colorArgb
-                isNumeric = h.isNumeric
-                targetValue = h.targetValue.toString()
-                stepValue = h.stepValue.toString()
-                unit = h.unit
-                repeatDays = HabitStatsEngine.scheduledWeekdays(h)
-                groupId = h.groupId
-                reminderTimes = HabitReminderWorkManager.parseReminderTimes(h.reminderTimeHm)
-                goalDays = h.goalDays
-            }
+            existing = h
+            name = h.name
+            icon = h.icon
+            colorArgb = h.colorArgb
+            isNumeric = h.isNumeric
+            targetValue = h.targetValue.toString()
+            stepValue = h.stepValue.toString()
+            unit = h.unit
+            repeatDays = HabitStatsEngine.scheduledWeekdays(h)
+            groupId = h.groupId
+            reminderTimes = HabitReminderWorkManager.parseReminderTimes(h.reminderTimeHm)
+            goalDays = h.goalDays
             loaded = true
         }
     }
@@ -2357,8 +2360,10 @@ fun HabitEditorScreen(
             initialFingerprint = currentFingerprint
         }
     }
-    val hasUnsavedChanges = loaded && initialFingerprint != null && currentFingerprint != initialFingerprint
+    val isTrashed = existing?.isTrashed == true
+    val hasUnsavedChanges = loaded && !isTrashed && initialFingerprint != null && currentFingerprint != initialFingerprint
     var showDiscardDialog by remember { mutableStateOf(false) }
+    var showPermanentDeleteConfirm by remember { mutableStateOf(false) }
 
     UnsavedChangesGuard(
         hasUnsavedChanges = hasUnsavedChanges,
@@ -2367,6 +2372,21 @@ fun HabitEditorScreen(
         onDismissDialog = { showDiscardDialog = false },
         onConfirmDiscard = onBack
     )
+
+    if (showPermanentDeleteConfirm && habitId != null) {
+        ConfirmDialog(
+            title = "彻底删除习惯",
+            message = "彻底删除后无法从回收站恢复该习惯，是否继续？",
+            confirmText = "彻底删除",
+            isDestructive = true,
+            onDismiss = { showPermanentDeleteConfirm = false },
+            onConfirm = {
+                showPermanentDeleteConfirm = false
+                vm.deleteHabitPermanently(habitId)
+                onBack()
+            }
+        )
+    }
 
     Scaffold(
         containerColor = Color.Transparent,
@@ -2380,7 +2400,7 @@ fun HabitEditorScreen(
                     }
                 },
                 actions = {
-                    if (habitId != null) {
+                    if (habitId != null && !isTrashed) {
                         IconButton(
                             enabled = loaded && !isSaving,
                             onClick = {
@@ -2398,9 +2418,10 @@ fun HabitEditorScreen(
                         }
                     }
                     Button(
-                        enabled = !isSaving,
+                        enabled = loaded && !isSaving && !isTrashed,
                         onClick = {
-                            if (isSaving) return@Button
+                            if (isSaving || isTrashed) return@Button
+                            if (habitId != null && existing == null) return@Button
                             val cleanName = name.trim()
                             if (cleanName.isEmpty()) {
                                 vm.showMessage("请输入习惯名称")
@@ -2492,6 +2513,43 @@ fun HabitEditorScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            if (isTrashed && habitId != null) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
+                    modifier = Modifier.fillMaxWidth().testTag("habit_editor_trash_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.DeleteOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            "该习惯位于回收站中，请先恢复后再编辑",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = {
+                                vm.restoreHabitFromTrash(habitId)
+                                onBack()
+                            },
+                            modifier = Modifier.testTag("habit_editor_restore_button")
+                        ) { Text("恢复") }
+                        TextButton(
+                            onClick = { showPermanentDeleteConfirm = true },
+                            modifier = Modifier.testTag("habit_editor_purge_button")
+                        ) { Text("彻底删除", color = MaterialTheme.colorScheme.error) }
+                    }
+                }
+            }
             // Compact identity row: tappable icon/color badge + habit name input
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -3124,12 +3182,22 @@ fun HabitDetailScreen(
     if (liveHabit != null) {
         cachedHabit = liveHabit
     }
+    var wasActiveOnEntry by remember(habitId) { mutableStateOf(false) }
+    LaunchedEffect(liveHabit?.id, liveHabit?.isTrashed) {
+        val current = liveHabit
+        if (current != null && !current.isTrashed) {
+            wasActiveOnEntry = true
+        } else if (wasActiveOnEntry && (current == null || current.isTrashed)) {
+            onBack()
+        }
+    }
 
     val logs = remember(allLogs, habitId) { allLogs.filter { it.habitId == habitId } }
     val freezes = remember(allFreezes, habitId) { allFreezes.filter { it.habitId == habitId } }
     val today by vm.currentDate.collectAsStateWithLifecycle()
 
     var showFreezeDialog by remember { mutableStateOf(false) }
+    var showPermanentDeleteConfirm by remember { mutableStateOf(false) }
     var detailAchievement by remember { mutableStateOf<HabitAchievementEvent?>(null) }
 
     val h = liveHabit ?: cachedHabit
@@ -3170,33 +3238,35 @@ fun HabitDetailScreen(
                 title = { Text("${h.icon} ${h.name}", fontWeight = FontWeight.SemiBold) },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回") } },
                 actions = {
-                    IconButton(onClick = {
-                        val last14 = (13 downTo 0).map { offset ->
-                            val d = today.plusDays(-offset)
-                            val stLabel = when (HabitStatsEngine.dayState(h, d, logMap, freezes, today)) {
-                                HabitDayState.CHECKED -> "☑ 已打卡"
-                                HabitDayState.FROZEN -> "❄ 已冻结"
-                                HabitDayState.SKIPPED -> "⏭ 已跳过"
-                                HabitDayState.UNSCHEDULED -> "· 休息日"
-                                else -> "☐ 未打卡"
+                    if (!h.isTrashed) {
+                        IconButton(onClick = {
+                            val last14 = (13 downTo 0).map { offset ->
+                                val d = today.plusDays(-offset)
+                                val stLabel = when (HabitStatsEngine.dayState(h, d, logMap, freezes, today)) {
+                                    HabitDayState.CHECKED -> "☑ 已打卡"
+                                    HabitDayState.FROZEN -> "❄ 已冻结"
+                                    HabitDayState.SKIPPED -> "⏭ 已跳过"
+                                    HabitDayState.UNSCHEDULED -> "· 休息日"
+                                    else -> "☐ 未打卡"
+                                }
+                                d.toMmDd() to stLabel
                             }
-                            d.toMmDd() to stLabel
-                        }
-                        ShareCardRenderer.shareHabitCard(
-                            context = context,
-                            habitName = "${h.icon} ${h.name}",
-                            streak = stats.currentStreak,
-                            longest = stats.longestStreak,
-                            total = stats.totalCheckIns,
-                            last14States = last14,
-                            onFailure = { vm.showMessage("分享失败：${it.message}") }
-                        )
-                    }) { Icon(Icons.Default.Share, contentDescription = "分享打卡卡片") }
-                    IconButton(onClick = { onEdit(h.id) }) { Icon(Icons.Default.Edit, contentDescription = "编辑习惯") }
-                    IconButton(onClick = {
-                        vm.deleteHabitWithUndo(h.id)
-                        onBack()
-                    }) { Icon(Icons.Default.DeleteOutline, contentDescription = "删除习惯", tint = MaterialTheme.colorScheme.error) }
+                            ShareCardRenderer.shareHabitCard(
+                                context = context,
+                                habitName = "${h.icon} ${h.name}",
+                                streak = stats.currentStreak,
+                                longest = stats.longestStreak,
+                                total = stats.totalCheckIns,
+                                last14States = last14,
+                                onFailure = { vm.showMessage("分享失败：${it.message}") }
+                            )
+                        }) { Icon(Icons.Default.Share, contentDescription = "分享打卡卡片") }
+                        IconButton(onClick = { onEdit(h.id) }) { Icon(Icons.Default.Edit, contentDescription = "编辑习惯") }
+                        IconButton(onClick = {
+                            vm.deleteHabitWithUndo(h.id)
+                            onBack()
+                        }) { Icon(Icons.Default.DeleteOutline, contentDescription = "删除习惯", tint = MaterialTheme.colorScheme.error) }
+                    }
                 }
             )
         }
@@ -3234,7 +3304,40 @@ fun HabitDetailScreen(
                 }
             }
 
-            if (h.isArchived) {
+            if (h.isTrashed) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
+                    modifier = Modifier.fillMaxWidth().testTag("habit_detail_trash_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.DeleteOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            "该习惯位于回收站中，请先恢复后再打卡或设置提醒",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = { vm.restoreHabitFromTrash(h.id) },
+                            modifier = Modifier.testTag("habit_detail_restore_trash_btn")
+                        ) { Text("恢复") }
+                        TextButton(
+                            onClick = { showPermanentDeleteConfirm = true },
+                            modifier = Modifier.testTag("habit_detail_purge_trash_btn")
+                        ) { Text("彻底删除", color = MaterialTheme.colorScheme.error) }
+                    }
+                }
+            } else if (h.isArchived) {
                 EditorialSurfaceCard(
                     cornerRadius = 16.dp,
                     containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
@@ -3326,32 +3429,34 @@ fun HabitDetailScreen(
                 }
             }
 
-            HabitDetailReminderCard(
-                habit = h,
-                freezes = freezes,
-                isTodayChecked = stats.isTodayChecked,
-                notificationsGranted = perms.hasNotificationPermission,
-                accent = accent,
-                onRefreshPermissions = { vm.refreshPermissions() },
-                onUpdateReminder = { newHm ->
-                    scope.launch {
-                        vm.repo.updateHabitReminder(h.id, newHm)
-                        val nextMillis = vm.reminderScheduler.syncHabitReminder(h.id)
-                        val display = HabitReminderWorkManager.formatReminderDisplay(newHm)
-                        if (display.isEmpty()) {
-                            vm.showMessage("已关闭「${h.name}」的每日提醒")
-                        } else if (nextMillis != null) {
-                            val summary = HabitReminderWorkManager.formatNextTriggerSummary(nextMillis)
-                            vm.showMessage("已设置每日 $display 提醒（$summary）")
-                        } else {
-                            vm.showMessage("已设置每日 $display 提醒")
+            if (!h.isTrashed) {
+                HabitDetailReminderCard(
+                    habit = h,
+                    freezes = freezes,
+                    isTodayChecked = stats.isTodayChecked,
+                    notificationsGranted = perms.hasNotificationPermission,
+                    accent = accent,
+                    onRefreshPermissions = { vm.refreshPermissions() },
+                    onUpdateReminder = { newHm ->
+                        scope.launch {
+                            vm.repo.updateHabitReminder(h.id, newHm)
+                            val nextMillis = vm.reminderScheduler.syncHabitReminder(h.id)
+                            val display = HabitReminderWorkManager.formatReminderDisplay(newHm)
+                            if (display.isEmpty()) {
+                                vm.showMessage("已关闭「${h.name}」的每日提醒")
+                            } else if (nextMillis != null) {
+                                val summary = HabitReminderWorkManager.formatNextTriggerSummary(nextMillis)
+                                vm.showMessage("已设置每日 $display 提醒（$summary）")
+                            } else {
+                                vm.showMessage("已设置每日 $display 提醒")
+                            }
                         }
+                    },
+                    onPermissionDenied = {
+                        vm.showMessage("未授予通知权限，请在系统设置中开启通知后重试")
                     }
-                },
-                onPermissionDenied = {
-                    vm.showMessage("未授予通知权限，请在系统设置中开启通知后重试")
-                }
-            )
+                )
+            }
 
             EditorialSurfaceCard {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -3377,6 +3482,10 @@ fun HabitDetailScreen(
                                         .clip(RoundedCornerShape(11.dp))
                                         .background(bg)
                                         .clickable {
+                                            if (h.isTrashed) {
+                                                vm.showMessage("该习惯位于回收站中，请先恢复后再操作")
+                                                return@clickable
+                                            }
                                             if (h.isArchived) {
                                                 vm.showMessage("已归档习惯处于暂停状态，请先恢复后再补卡或修改")
                                                 return@clickable
@@ -3424,7 +3533,7 @@ fun HabitDetailScreen(
                             }
                         }
                     }
-                    if (!h.isArchived && !stats.isTodayFrozen) {
+                    if (!h.isTrashed && !h.isArchived && !stats.isTodayFrozen) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                             TextButton(onClick = { scope.launch { vm.repo.toggleSkipHabit(h.id, today) } }) {
                                 Text(if (stats.isTodaySkipped) "取消今日跳过" else "标记今日为跳过（不中断连续）")
@@ -3440,6 +3549,21 @@ fun HabitDetailScreen(
         event = detailAchievement,
         onDismissed = { detailAchievement = null }
     )
+    }
+
+    if (showPermanentDeleteConfirm) {
+        ConfirmDialog(
+            title = "彻底删除习惯",
+            message = "彻底删除后无法从回收站恢复该习惯，是否继续？",
+            confirmText = "彻底删除",
+            isDestructive = true,
+            onDismiss = { showPermanentDeleteConfirm = false },
+            onConfirm = {
+                showPermanentDeleteConfirm = false
+                vm.deleteHabitPermanently(h.id)
+                onBack()
+            }
+        )
     }
 
     if (showFreezeDialog) {

@@ -183,6 +183,10 @@ internal object WidgetListQueries {
         val mitSubtasksByParent = activeMitItems.filter { it.isSubtask }.groupBy { it.taskId }
         val mitParentTaskIdsToday = activeMitItems.map { it.taskId }.toSet()
         val end7 = today.plusDays(6)
+        fun targetMitSubFor(task: TaskEntity): com.example.core.TodayMitItem? {
+            if (task.id in mitDirectTaskIds) return null
+            return mitSubtasksByParent[task.id]?.firstOrNull()
+        }
         val all = allTasksRaw
             .filter { t ->
                 if (t.status != TaskStatus.TODO || t.isNote) return@filter false
@@ -203,27 +207,41 @@ internal object WidgetListQueries {
             .sortedWith(
                 compareByDescending<TaskEntity> { it.id in mitParentTaskIdsToday }
                     .thenByDescending { it.isPinned }
-                    .thenBy { it.dueAt == null }
-                    .thenBy { it.dueAt ?: Long.MAX_VALUE }
-                    .thenByDescending { it.effectivePriority() }
+                    .thenBy { (targetMitSubFor(it)?.dueAt ?: it.dueAt) == null }
+                    .thenBy { targetMitSubFor(it)?.dueAt ?: it.dueAt ?: Long.MAX_VALUE }
+                    .thenByDescending { targetMitSubFor(it)?.priority ?: it.effectivePriority() }
                     .thenByDescending { it.createdAt }
             )
         val cap = resolveCap(pref.widgetDisplayCount)
         val visible = if (cap != null) all.take(cap) else all
         val rows = visible.map { t ->
-            val dueAt = t.dueAt
+            val baseTitle = t.title.ifBlank { "(无标题)" }
+            val focusSubs = mitSubtasksByParent[t.id].orEmpty()
+            val isMit = t.id in mitParentTaskIdsToday
+            val targetMitSub = targetMitSubFor(t)
+            val targetMitSubId = targetMitSub?.subtaskId
+            val dueAt = targetMitSub?.dueAt ?: t.dueAt
+            val isAllDay = targetMitSub?.isAllDay ?: t.isAllDay
             val dueDate = dueAt?.let { DateTimeUtil.fromMillis(it) }
-            val isOverdue = TaskScheduleEngine.isTaskOverdue(t, today, nowMs)
+            val isOverdue = if (targetMitSub != null) {
+                dueAt != null && dueDate != null && (if (isAllDay) dueDate < today else dueAt < nowMs)
+            } else {
+                TaskScheduleEngine.isTaskOverdue(t, today, nowMs)
+            }
             val dateMeta = when {
                 dueAt == null || dueDate == null -> "无日期"
-                isOverdue && dueDate == today && !t.isAllDay -> "逾期 ${DateTimeUtil.timeFromMillis(dueAt).toHmString()}"
+                isOverdue && dueDate == today && !isAllDay -> "逾期 ${DateTimeUtil.timeFromMillis(dueAt).toHmString()}"
                 isOverdue -> "逾期"
                 dueDate > today -> "${dueDate.toMmDd()}止"
-                !t.isAllDay -> DateTimeUtil.timeFromMillis(dueAt).toHmString()
+                !isAllDay -> DateTimeUtil.timeFromMillis(dueAt).toHmString()
                 else -> "全天"
             }
             val subs = subtasksByTask[t.id].orEmpty()
-            val subProgress = if (subs.isNotEmpty()) "${subs.count { it.isDone }}/${subs.size}" else null
+            val subProgress = if (targetMitSub == null && subs.isNotEmpty()) {
+                "${subs.count { it.isDone }}/${subs.size}"
+            } else {
+                null
+            }
             val meta = when {
                 subProgress != null && (dateMeta == "全天" || dateMeta == "无日期") -> subProgress
                 subProgress != null -> "$subProgress · $dateMeta"
@@ -234,11 +252,6 @@ internal object WidgetListQueries {
                 subProgress != null -> palette.accentText
                 else -> palette.secondaryText
             }
-            val baseTitle = t.title.ifBlank { "(无标题)" }
-            val focusSubs = mitSubtasksByParent[t.id].orEmpty()
-            val isMit = t.id in mitParentTaskIdsToday
-            val targetMitSub = if (t.id !in mitDirectTaskIds && focusSubs.isNotEmpty()) focusSubs.first() else null
-            val targetMitSubId = targetMitSub?.subtaskId
             val displayTitle = if (targetMitSub != null) {
                 val subTitle = targetMitSub.title.ifBlank { "(无标题子任务)" }
                 if (focusSubs.size > 1) "$subTitle (+${focusSubs.size - 1}) · $baseTitle" else "$subTitle · $baseTitle"

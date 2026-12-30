@@ -195,7 +195,7 @@ object CalendarSearchEngine {
             }
 
             events.asSequence()
-                .filter { !it.isTrashed }
+                .filter { !it.isTrashed && !com.example.core.TimeboxEventUtil.isTaskTimeboxEvent(it) }
                 .forEach { ev ->
                     if (nonDateTextTokens.isNotEmpty()) {
                         var allNonDateMatched = true

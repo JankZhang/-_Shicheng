@@ -112,8 +112,13 @@ fun EventEditorScreen(
     LaunchedEffect(eventId, splitInstanceDateIso) {
         if (eventId != null) {
             val ev = vm.repo.getEventById(eventId)
-            if (ev == null) {
+            if (ev == null || ev.purgedAt != null) {
                 vm.showMessage("该日程已不存在")
+                onBack()
+                return@LaunchedEffect
+            }
+            if (splitInstanceDate != null && ev.isTrashed) {
+                vm.showMessage("该日程位于回收站中，无法拆分实例")
                 onBack()
                 return@LaunchedEffect
             }
@@ -176,8 +181,10 @@ fun EventEditorScreen(
             initialFingerprint = currentFingerprint
         }
     }
-    val hasUnsavedChanges = loaded && initialFingerprint != null && currentFingerprint != initialFingerprint
+    val isTrashed = existing?.isTrashed == true
+    val hasUnsavedChanges = loaded && !isTrashed && initialFingerprint != null && currentFingerprint != initialFingerprint
     var showDiscardDialog by remember { mutableStateOf(false) }
+    var showPermanentDeleteConfirm by remember { mutableStateOf(false) }
 
     UnsavedChangesGuard(
         hasUnsavedChanges = hasUnsavedChanges,
@@ -186,6 +193,21 @@ fun EventEditorScreen(
         onDismissDialog = { showDiscardDialog = false },
         onConfirmDiscard = onBack
     )
+
+    if (showPermanentDeleteConfirm && eventId != null) {
+        com.example.ui.components.ConfirmDialog(
+            title = "彻底删除日程",
+            message = "彻底删除后无法从回收站恢复该日程，是否继续？",
+            confirmText = "彻底删除",
+            isDestructive = true,
+            onDismiss = { showPermanentDeleteConfirm = false },
+            onConfirm = {
+                showPermanentDeleteConfirm = false
+                vm.deleteEventPermanently(eventId)
+                onBack()
+            }
+        )
+    }
 
     val atmosphere = LocalShichengAtmosphere.current
     val totalReminderCount = reminderOffsets.size + customReminderTokens.size
@@ -221,7 +243,7 @@ fun EventEditorScreen(
                     }
                 },
                 actions = {
-                    if (eventId != null) {
+                    if (eventId != null && !isTrashed) {
                         IconButton(
                             enabled = loaded && !isSaving,
                             onClick = {
@@ -252,9 +274,10 @@ fun EventEditorScreen(
                         }
                     }
                     Button(
-                        enabled = loaded && !isSaving,
+                        enabled = loaded && !isSaving && !isTrashed,
                         onClick = {
-                            if (isSaving) return@Button
+                            if (isSaving || isTrashed) return@Button
+                            if (eventId != null && existing == null) return@Button
                             if (entryType == EventEditorEntryType.BUSY) {
                                 isSaving = true
                                 scope.launch {
@@ -394,6 +417,43 @@ fun EventEditorScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            if (isTrashed && eventId != null) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
+                    modifier = Modifier.fillMaxWidth().testTag("event_editor_trash_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.DeleteOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            "该日程位于回收站中，请先恢复后再编辑",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = {
+                                vm.restoreEventFromTrash(eventId)
+                                onBack()
+                            },
+                            modifier = Modifier.testTag("event_editor_restore_button")
+                        ) { Text("恢复") }
+                        TextButton(
+                            onClick = { showPermanentDeleteConfirm = true },
+                            modifier = Modifier.testTag("event_editor_purge_button")
+                        ) { Text("彻底删除", color = MaterialTheme.colorScheme.error) }
+                    }
+                }
+            }
             TonalSegmentedTabs(
                 items = EventEditorEntryType.entries,
                 selectedItem = entryType,
