@@ -47,6 +47,17 @@ class AppContainer(context: Context) {
         }
     )
 
+    val systemCalendarSync: SystemCalendarSyncManager = SystemCalendarSyncManager(
+        context = appContext,
+        db = db,
+        prefs = prefs,
+        onDataMutated = {
+            reminderScheduler.scheduleDebouncedRebuild()
+            backupManager.notifyDataMutated()
+            widgetUpdateBus.requestRefresh()
+        }
+    )
+
     val repository: ShichengRepository = ShichengRepository(
         db = db,
         prefs = prefs,
@@ -67,6 +78,9 @@ class AppContainer(context: Context) {
         },
         onAchievementUnlocked = { event ->
             AchievementNotifier.notifyUnlocked(appContext, event)
+        },
+        onSystemCalendarEventsPurged = { systemEventIds ->
+            systemCalendarSync.deleteRemoteEventsIfEnabled(systemEventIds)
         }
     )
 
@@ -77,17 +91,6 @@ class AppContainer(context: Context) {
         onWidgetTick = {
             widgetUpdateBus.refreshFocusWidgetOnly()
             FocusQuickTileService.requestSync(appContext)
-        }
-    )
-
-    val systemCalendarSync: SystemCalendarSyncManager = SystemCalendarSyncManager(
-        context = appContext,
-        db = db,
-        prefs = prefs,
-        onDataMutated = {
-            reminderScheduler.scheduleDebouncedRebuild()
-            backupManager.notifyDataMutated()
-            widgetUpdateBus.requestRefresh()
         }
     )
 }

@@ -37,7 +37,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AchievementLockEntity::class,
         CompletedTaskRecordEntity::class
     ],
-    version = 11,
+    version = 12,
     exportSchema = false
 )
 abstract class ShichengDatabase : RoomDatabase() {
@@ -156,6 +156,15 @@ abstract class ShichengDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE scheduled_alarms ADD COLUMN channelId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE scheduled_alarms ADD COLUMN title TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE scheduled_alarms ADD COLUMN body TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE scheduled_alarms ADD COLUMN route TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         @Volatile
         private var INSTANCE: ShichengDatabase? = null
 
@@ -176,7 +185,8 @@ abstract class ShichengDatabase : RoomDatabase() {
                         MIGRATION_7_8,
                         MIGRATION_8_9,
                         MIGRATION_9_10,
-                        MIGRATION_10_11
+                        MIGRATION_10_11,
+                        MIGRATION_11_12
                     )
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                     .fallbackToDestructiveMigration(dropAllTables = false)

@@ -264,10 +264,14 @@ object FocusOverlayShield {
         val appCtx = context.applicationContext
         mainHandler.post {
             val focusState = (appCtx as? ShichengApp)?.container?.focusEngine?.state?.value
-            val isBreakPhase = focusState?.phase == FocusPhase.SHORT_BREAK || focusState?.phase == FocusPhase.LONG_BREAK
+            if (focusState?.isBlockingEligible != true) {
+                dismissInternal()
+                return@post
+            }
+            val isBreakPhase = focusState.phase == FocusPhase.SHORT_BREAK || focusState.phase == FocusPhase.LONG_BREAK
             val titleText = if (isBreakPhase) "正在休息防干扰中" else "正在专注中"
             val labelText = if (!appLabel.isNullOrBlank()) "「$appLabel」已被屏蔽" else "该应用已被屏蔽"
-            val hintText = if (focusState?.breakKeepBlocking == true) {
+            val hintText = if (focusState.breakKeepBlocking) {
                 "专注暂停或整轮结束后自动解除（已开启休息仍防干扰）；白名单应用不受影响"
             } else {
                 "专注暂停、休息或结束后自动解除；白名单应用不受影响"
@@ -385,14 +389,19 @@ object FocusOverlayShield {
     fun dismiss() {
         isShowing = false
         mainHandler.post {
-            val v = overlayView ?: return@post
-            runCatching { currentWindowManager?.removeViewImmediate(v) }
-            overlayView = null
-            titleView = null
-            appLabelView = null
-            hintView = null
-            currentWindowManager = null
+            dismissInternal()
         }
+    }
+
+    private fun dismissInternal() {
+        isShowing = false
+        val v = overlayView ?: return
+        runCatching { currentWindowManager?.removeViewImmediate(v) }
+        overlayView = null
+        titleView = null
+        appLabelView = null
+        hintView = null
+        currentWindowManager = null
     }
 }
 

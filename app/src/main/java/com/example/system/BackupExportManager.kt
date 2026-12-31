@@ -781,6 +781,9 @@ class BackupExportManager(
                             createdAt = o.optLong("createdAt")
                         )
                     )
+                    if (!o.optBoolean("isTrashed", false) && o.optNullableLong("purgedAt") == null) {
+                        importedVisibleCount++
+                    }
                 }
                 root.optJSONArray("habitLogs")?.forEachObj { o ->
                     db.habitDao().insertLog(
@@ -830,6 +833,9 @@ class BackupExportManager(
                             createdAt = o.optLong("createdAt")
                         )
                     )
+                    if (!o.optBoolean("isTrashed", false) && o.optNullableLong("purgedAt") == null) {
+                        importedVisibleCount++
+                    }
                 }
                 coursesArr?.forEachObj { o ->
                     db.utilityDao().insertCourse(
@@ -848,6 +854,9 @@ class BackupExportManager(
                             purgedAt = o.optNullableLong("purgedAt")
                         )
                     )
+                    if (!o.optBoolean("isTrashed", false) && o.optNullableLong("purgedAt") == null) {
+                        importedVisibleCount++
+                    }
                 }
                 root.optJSONArray("periodTimes")?.forEachObj { o ->
                     db.utilityDao().insertPeriodTime(PeriodTimeEntity(o.getInt("period"), o.getString("startHm"), o.getString("endHm")))
@@ -875,8 +884,10 @@ class BackupExportManager(
                     runCatching { File(oldPath).delete() }
                 }
             }
+            RitualReminderWorker.clearNotifiedCapsuleIds(context)
             root.optJSONObject("preferences")?.let { pObj ->
                 val current = prefs.getSnapshot()
+                val defaults = AppPreferences()
                 val restored = current.copy(
                     themeMode = runCatching { AppThemeMode.valueOf(pObj.optString("themeMode", current.themeMode.name)) }.getOrDefault(current.themeMode),
                     themeStyle = runCatching { com.example.ui.theme.AppThemeStyle.valueOf(pObj.optString("themeStyle", current.themeStyle.name)) }.getOrDefault(current.themeStyle),
@@ -890,7 +901,7 @@ class BackupExportManager(
                     appBlockerEnabled = pObj.optBoolean("appBlockerEnabled", current.appBlockerEnabled),
                     blockerWhitelist = pObj.optJSONArray("blockerWhitelist")?.toStringSet() ?: current.blockerWhitelist,
                     defaultReminderOffsetMinutes = pObj.optInt("defaultReminderOffsetMinutes", current.defaultReminderOffsetMinutes),
-                    defaultListId = pObj.optLong("defaultListId", current.defaultListId),
+                    defaultListId = pObj.optLong("defaultListId", defaults.defaultListId),
                     defaultPriority = pObj.optInt("defaultPriority", current.defaultPriority),
                     defaultDueRule = runCatching { DefaultDueRule.valueOf(pObj.optString("defaultDueRule", current.defaultDueRule.name)) }.getOrDefault(current.defaultDueRule),
                     autoNlpOnSave = pObj.optBoolean("autoNlpOnSave", current.autoNlpOnSave),
@@ -918,9 +929,9 @@ class BackupExportManager(
                     focusWhiteNoiseEnabled = pObj.optBoolean("focusWhiteNoiseEnabled", current.focusWhiteNoiseEnabled),
                     focusMinimalNightTheme = pObj.optBoolean("focusMinimalNightTheme", current.focusMinimalNightTheme),
                     focusVibrateOnComplete = pObj.optBoolean("focusVibrateOnComplete", current.focusVibrateOnComplete),
-                    focusGoalExcludedTaskIds = pObj.optJSONArray("focusGoalExcludedTaskIds")?.toLongSet() ?: current.focusGoalExcludedTaskIds,
-                    focusGoalExcludedKeywords = pObj.optJSONArray("focusGoalExcludedKeywords")?.toStringSet() ?: current.focusGoalExcludedKeywords,
-                    semesterStartDateIso = pObj.optString("semesterStartDateIso", current.semesterStartDateIso),
+                    focusGoalExcludedTaskIds = pObj.optJSONArray("focusGoalExcludedTaskIds")?.toLongSet() ?: defaults.focusGoalExcludedTaskIds,
+                    focusGoalExcludedKeywords = pObj.optJSONArray("focusGoalExcludedKeywords")?.toStringSet() ?: defaults.focusGoalExcludedKeywords,
+                    semesterStartDateIso = pObj.optString("semesterStartDateIso", defaults.semesterStartDateIso),
                     systemCalendarTwoWaySync = pObj.optBoolean("systemCalendarTwoWaySync", current.systemCalendarTwoWaySync),
                     widgetDisplayCount = pObj.optInt("widgetDisplayCount", current.widgetDisplayCount),
                     widgetThemeMode = runCatching { WidgetThemeMode.valueOf(pObj.optString("widgetThemeMode", current.widgetThemeMode.name)) }.getOrDefault(current.widgetThemeMode),
@@ -937,33 +948,33 @@ class BackupExportManager(
                                 if (k.isNotBlank() && v.isNotBlank()) put(k, v)
                             }
                         }
-                    } ?: current.achievementRewards,
+                    } ?: defaults.achievementRewards,
                     claimedAchievementRewards = pObj.optJSONArray("claimedAchievementRewards")?.toStringSet()
-                        ?: current.claimedAchievementRewards,
+                        ?: defaults.claimedAchievementRewards,
                     focusCalmAbortEnabled = pObj.optBoolean("focusCalmAbortEnabled", current.focusCalmAbortEnabled),
-                    focusAbortReasonsJson = pObj.optString("focusAbortReasonsJson", current.focusAbortReasonsJson),
-                    streakShieldDatesCsv = pObj.optString("streakShieldDatesCsv", current.streakShieldDatesCsv),
+                    focusAbortReasonsJson = pObj.optString("focusAbortReasonsJson", defaults.focusAbortReasonsJson),
+                    streakShieldDatesCsv = pObj.optString("streakShieldDatesCsv", defaults.streakShieldDatesCsv),
                     eveningWindDownTimeHm = pObj.optString("eveningWindDownTimeHm", current.eveningWindDownTimeHm),
-                    eveningReflectionsJson = pObj.optString("eveningReflectionsJson", current.eveningReflectionsJson),
-                    morningEnergyDateIso = pObj.optString("morningEnergyDateIso", current.morningEnergyDateIso),
-                    morningEnergyLevel = pObj.optInt("morningEnergyLevel", current.morningEnergyLevel),
-                    morningStartDismissedDateIso = pObj.optString("morningStartDismissedDateIso", current.morningStartDismissedDateIso),
-                    taskEstimatedPomodorosJson = pObj.optString("taskEstimatedPomodorosJson", current.taskEstimatedPomodorosJson),
-                    habitCueAndFallbackJson = pObj.optString("habitCueAndFallbackJson", current.habitCueAndFallbackJson),
-                    rewardShopItemsJson = pObj.optString("rewardShopItemsJson", current.rewardShopItemsJson),
-                    rewardRedemptionsJson = pObj.optString("rewardRedemptionsJson", current.rewardRedemptionsJson),
-                    rewardArchivedSpentBeans = pObj.optInt("rewardArchivedSpentBeans", current.rewardArchivedSpentBeans).coerceAtLeast(0),
-                    archivedEveningReflectionCount = pObj.optInt("archivedEveningReflectionCount", current.archivedEveningReflectionCount).coerceAtLeast(0),
-                    archivedUnplannedWinsCount = pObj.optInt("archivedUnplannedWinsCount", current.archivedUnplannedWinsCount).coerceAtLeast(0),
-                    archivedNotToDoKeptCount = pObj.optInt("archivedNotToDoKeptCount", current.archivedNotToDoKeptCount).coerceAtLeast(0),
-                    pinnedGoalCountdownId = pObj.optLong("pinnedGoalCountdownId", current.pinnedGoalCountdownId),
-                    pinnedGoalLinkTag = pObj.optString("pinnedGoalLinkTag", current.pinnedGoalLinkTag),
-                    weeklyPlanWeekIso = pObj.optString("weeklyPlanWeekIso", current.weeklyPlanWeekIso),
-                    weeklyBig3Json = pObj.optString("weeklyBig3Json", current.weeklyBig3Json),
-                    taskPostponeCountsJson = pObj.optString("taskPostponeCountsJson", current.taskPostponeCountsJson),
+                    eveningReflectionsJson = pObj.optString("eveningReflectionsJson", defaults.eveningReflectionsJson),
+                    morningEnergyDateIso = pObj.optString("morningEnergyDateIso", defaults.morningEnergyDateIso),
+                    morningEnergyLevel = pObj.optInt("morningEnergyLevel", defaults.morningEnergyLevel),
+                    morningStartDismissedDateIso = pObj.optString("morningStartDismissedDateIso", defaults.morningStartDismissedDateIso),
+                    taskEstimatedPomodorosJson = pObj.optString("taskEstimatedPomodorosJson", defaults.taskEstimatedPomodorosJson),
+                    habitCueAndFallbackJson = pObj.optString("habitCueAndFallbackJson", defaults.habitCueAndFallbackJson),
+                    rewardShopItemsJson = pObj.optString("rewardShopItemsJson", defaults.rewardShopItemsJson),
+                    rewardRedemptionsJson = pObj.optString("rewardRedemptionsJson", defaults.rewardRedemptionsJson),
+                    rewardArchivedSpentBeans = pObj.optInt("rewardArchivedSpentBeans", defaults.rewardArchivedSpentBeans).coerceAtLeast(0),
+                    archivedEveningReflectionCount = pObj.optInt("archivedEveningReflectionCount", defaults.archivedEveningReflectionCount).coerceAtLeast(0),
+                    archivedUnplannedWinsCount = pObj.optInt("archivedUnplannedWinsCount", defaults.archivedUnplannedWinsCount).coerceAtLeast(0),
+                    archivedNotToDoKeptCount = pObj.optInt("archivedNotToDoKeptCount", defaults.archivedNotToDoKeptCount).coerceAtLeast(0),
+                    pinnedGoalCountdownId = pObj.optLong("pinnedGoalCountdownId", defaults.pinnedGoalCountdownId),
+                    pinnedGoalLinkTag = pObj.optString("pinnedGoalLinkTag", defaults.pinnedGoalLinkTag),
+                    weeklyPlanWeekIso = pObj.optString("weeklyPlanWeekIso", defaults.weeklyPlanWeekIso),
+                    weeklyBig3Json = pObj.optString("weeklyBig3Json", defaults.weeklyBig3Json),
+                    taskPostponeCountsJson = pObj.optString("taskPostponeCountsJson", defaults.taskPostponeCountsJson),
                     focusAutoDndEnabled = pObj.optBoolean("focusAutoDndEnabled", current.focusAutoDndEnabled),
-                    habitRoutineGroupsJson = pObj.optString("habitRoutineGroupsJson", current.habitRoutineGroupsJson),
-                    unplannedWinsJson = pObj.optString("unplannedWinsJson", current.unplannedWinsJson),
+                    habitRoutineGroupsJson = pObj.optString("habitRoutineGroupsJson", defaults.habitRoutineGroupsJson),
+                    unplannedWinsJson = pObj.optString("unplannedWinsJson", defaults.unplannedWinsJson),
                     morningReminderEnabled = pObj.optBoolean("morningReminderEnabled", current.morningReminderEnabled),
                     morningReminderTimeHm = pObj.optString("morningReminderTimeHm", current.morningReminderTimeHm),
                     eveningReminderEnabled = pObj.optBoolean("eveningReminderEnabled", current.eveningReminderEnabled),
@@ -972,38 +983,38 @@ class BackupExportManager(
                     streakRescueReminderEnabled = pObj.optBoolean("streakRescueReminderEnabled", current.streakRescueReminderEnabled),
                     flipToFocusEnabled = pObj.optBoolean("flipToFocusEnabled", current.flipToFocusEnabled),
                     breakKeepBlockingEnabled = pObj.optBoolean("breakKeepBlockingEnabled", current.breakKeepBlockingEnabled),
-                    focusNoteToSelf = pObj.optString("focusNoteToSelf", current.focusNoteToSelf),
+                    focusNoteToSelf = pObj.optString("focusNoteToSelf", defaults.focusNoteToSelf),
                     focusCompanionEnabled = pObj.optBoolean("focusCompanionEnabled", current.focusCompanionEnabled),
                     focusSecondarySoundTrack = pObj.optString("focusSecondarySoundTrack", current.focusSecondarySoundTrack),
                     focusSecondarySoundVolume = pObj.optDouble("focusSecondarySoundVolume", current.focusSecondarySoundVolume.toDouble()).toFloat().coerceIn(0f, 1f),
                     minimalHomeWorkspace = pObj.optBoolean("minimalHomeWorkspace", current.minimalHomeWorkspace),
-                    stakeRecoveryPoolBeans = pObj.optInt("stakeRecoveryPoolBeans", current.stakeRecoveryPoolBeans).coerceAtLeast(0),
-                    stakeBonusBeansEarned = pObj.optInt("stakeBonusBeansEarned", current.stakeBonusBeansEarned).coerceAtLeast(0),
-                    weeklyChallengeWeekIso = pObj.optString("weeklyChallengeWeekIso", current.weeklyChallengeWeekIso),
-                    weeklyChallengeClaimedIdsCsv = pObj.optString("weeklyChallengeClaimedIdsCsv", current.weeklyChallengeClaimedIdsCsv),
-                    activeDisciplineContractJson = pObj.optString("activeDisciplineContractJson", current.activeDisciplineContractJson),
-                    completedContractsJson = pObj.optString("completedContractsJson", current.completedContractsJson),
-                    timeCapsulesJson = pObj.optString("timeCapsulesJson", current.timeCapsulesJson),
-                    dailyMitClearedDateIso = pObj.optString("dailyMitClearedDateIso", current.dailyMitClearedDateIso),
-                    dailyMitDoneSnapshotsJson = pObj.optString("dailyMitDoneSnapshotsJson", current.dailyMitDoneSnapshotsJson),
+                    stakeRecoveryPoolBeans = pObj.optInt("stakeRecoveryPoolBeans", defaults.stakeRecoveryPoolBeans).coerceAtLeast(0),
+                    stakeBonusBeansEarned = pObj.optInt("stakeBonusBeansEarned", defaults.stakeBonusBeansEarned).coerceAtLeast(0),
+                    weeklyChallengeWeekIso = pObj.optString("weeklyChallengeWeekIso", defaults.weeklyChallengeWeekIso),
+                    weeklyChallengeClaimedIdsCsv = pObj.optString("weeklyChallengeClaimedIdsCsv", defaults.weeklyChallengeClaimedIdsCsv),
+                    activeDisciplineContractJson = pObj.optString("activeDisciplineContractJson", defaults.activeDisciplineContractJson),
+                    completedContractsJson = pObj.optString("completedContractsJson", defaults.completedContractsJson),
+                    timeCapsulesJson = pObj.optString("timeCapsulesJson", defaults.timeCapsulesJson),
+                    dailyMitClearedDateIso = pObj.optString("dailyMitClearedDateIso", defaults.dailyMitClearedDateIso),
+                    dailyMitDoneSnapshotsJson = pObj.optString("dailyMitDoneSnapshotsJson", defaults.dailyMitDoneSnapshotsJson),
                     trashPurgeDelayDays = pObj.optInt("trashPurgeDelayDays", current.trashPurgeDelayDays).coerceIn(0, 90),
-                    notToDoJson = pObj.optString("notToDoJson", current.notToDoJson),
-                    nextMorningDominoDateIso = pObj.optString("nextMorningDominoDateIso", current.nextMorningDominoDateIso),
-                    nextMorningDominoTaskId = pObj.optLong("nextMorningDominoTaskId", current.nextMorningDominoTaskId),
-                    nextMorningDominoTitle = pObj.optString("nextMorningDominoTitle", current.nextMorningDominoTitle),
-                    nextMorningDominoFirstStep = pObj.optString("nextMorningDominoFirstStep", current.nextMorningDominoFirstStep),
-                    taskWoopPlansJson = pObj.optString("taskWoopPlansJson", current.taskWoopPlansJson),
-                    taskPrerequisitesJson = pObj.optString("taskPrerequisitesJson", current.taskPrerequisitesJson),
+                    notToDoJson = pObj.optString("notToDoJson", defaults.notToDoJson),
+                    nextMorningDominoDateIso = pObj.optString("nextMorningDominoDateIso", defaults.nextMorningDominoDateIso),
+                    nextMorningDominoTaskId = pObj.optLong("nextMorningDominoTaskId", defaults.nextMorningDominoTaskId),
+                    nextMorningDominoTitle = pObj.optString("nextMorningDominoTitle", defaults.nextMorningDominoTitle),
+                    nextMorningDominoFirstStep = pObj.optString("nextMorningDominoFirstStep", defaults.nextMorningDominoFirstStep),
+                    taskWoopPlansJson = pObj.optString("taskWoopPlansJson", defaults.taskWoopPlansJson),
+                    taskPrerequisitesJson = pObj.optString("taskPrerequisitesJson", defaults.taskPrerequisitesJson),
                     focusBreathPreludeEnabled = pObj.optBoolean("focusBreathPreludeEnabled", current.focusBreathPreludeEnabled),
                     focusFlowtimeAutoOvertime = pObj.optBoolean("focusFlowtimeAutoOvertime", current.focusFlowtimeAutoOvertime),
-                    lastActiveDateIso = pObj.optString("lastActiveDateIso", current.lastActiveDateIso),
-                    welcomeBackDismissedDateIso = pObj.optString("welcomeBackDismissedDateIso", current.welcomeBackDismissedDateIso),
-                    unlockedSealIdsCsv = pObj.optString("unlockedSealIdsCsv", current.unlockedSealIdsCsv),
-                    equippedSealId = pObj.optString("equippedSealId", current.equippedSealId),
-                    dailyRoutineJson = pObj.optString("dailyRoutineJson", current.dailyRoutineJson),
-                    dailyMitDateIso = pObj.optString("dailyMitDateIso", current.dailyMitDateIso),
+                    lastActiveDateIso = pObj.optString("lastActiveDateIso", defaults.lastActiveDateIso),
+                    welcomeBackDismissedDateIso = pObj.optString("welcomeBackDismissedDateIso", defaults.welcomeBackDismissedDateIso),
+                    unlockedSealIdsCsv = pObj.optString("unlockedSealIdsCsv", defaults.unlockedSealIdsCsv),
+                    equippedSealId = pObj.optString("equippedSealId", defaults.equippedSealId),
+                    dailyRoutineJson = pObj.optString("dailyRoutineJson", defaults.dailyRoutineJson),
+                    dailyMitDateIso = pObj.optString("dailyMitDateIso", defaults.dailyMitDateIso),
                     dailyMitTaskIds = pObj.optJSONArray("dailyMitTaskIds")?.toLongSet()?.toList()?.take(3)
-                        ?: current.dailyMitTaskIds,
+                        ?: defaults.dailyMitTaskIds,
                     homeShowHeroCard = pObj.optBoolean("homeShowHeroCard", current.homeShowHeroCard),
                     homeShowQuickTools = pObj.optBoolean("homeShowQuickTools", current.homeShowQuickTools),
                     homeShowGoalBanner = pObj.optBoolean("homeShowGoalBanner", current.homeShowGoalBanner),
@@ -1011,9 +1022,9 @@ class BackupExportManager(
                     homeShowWeeklyBig3 = pObj.optBoolean("homeShowWeeklyBig3", current.homeShowWeeklyBig3),
                     calendarDayHourHeightDp = pObj.optDouble("calendarDayHourHeightDp", current.calendarDayHourHeightDp.toDouble()).toFloat().coerceIn(36f, 110f),
                     expandedSubtaskTaskIds = pObj.optJSONArray("expandedSubtaskTaskIds")?.toLongSet()
-                        ?: current.expandedSubtaskTaskIds,
+                        ?: defaults.expandedSubtaskTaskIds,
                     expandedHabitGroupIds = pObj.optJSONArray("expandedHabitGroupIds")?.toLongSet()
-                        ?: current.expandedHabitGroupIds,
+                        ?: defaults.expandedHabitGroupIds,
                     focusCountdownMinutes = pObj.optInt("focusCountdownMinutes", current.focusCountdownMinutes).coerceIn(1, 360),
                     coursesHideWeekend = pObj.optBoolean("coursesHideWeekend", current.coursesHideWeekend),
                     calendarViewMode = pObj.optString("calendarViewMode", current.calendarViewMode),
@@ -1166,7 +1177,10 @@ class BackupExportManager(
         val prefSnapshot = prefs.getSnapshot()
         val activeCount = snap.tasks.count {
             it.status != TaskStatus.TRASHED && it.status != TaskStatus.PURGED_HIDDEN && it.purgedAt == null
-        } + snap.events.count { !it.isTrashed && it.purgedAt == null }
+        } + snap.events.count { !it.isTrashed && it.purgedAt == null } +
+            snap.habits.count { !it.isTrashed && it.purgedAt == null } +
+            snap.countdowns.count { !it.isTrashed && it.purgedAt == null } +
+            snap.courses.count { !it.isTrashed && it.purgedAt == null }
 
         writer.write("{\"app\":\"shicheng\",\"schemaVersion\":")
         writer.write(CURRENT_SCHEMA_VERSION.toString())

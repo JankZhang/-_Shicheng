@@ -361,6 +361,12 @@ interface CalendarDao {
     @Update
     suspend fun updateEvent(event: CalendarEventEntity)
 
+    @Query("UPDATE calendar_events SET lastSyncedAt = :lastSyncedAt WHERE id = :id AND updatedAt = :expectedUpdatedAt AND isTrashed = 0 AND purgedAt IS NULL")
+    suspend fun updateEventSyncTimestampIfUnchanged(id: Long, lastSyncedAt: Long, expectedUpdatedAt: Long): Int
+
+    @Query("UPDATE calendar_events SET systemEventId = NULL, systemCalendarId = NULL, lastSyncedAt = :lastSyncedAt WHERE id = :id AND systemEventId = :expectedSysId")
+    suspend fun unlinkSystemEventIfMatching(id: Long, expectedSysId: Long, lastSyncedAt: Long): Int
+
     @Query("DELETE FROM calendar_events WHERE id = :id")
     suspend fun deleteEventById(id: Long)
 
@@ -593,6 +599,9 @@ interface UtilityDao {
 
     @Query("SELECT * FROM focus_sessions WHERE id = :id LIMIT 1")
     suspend fun getFocusSessionById(id: Long): FocusSessionEntity?
+
+    @Query("SELECT * FROM focus_sessions WHERE mode = :mode AND startedAt = :startedAt AND finishedAt = :finishedAt AND completed = 1 LIMIT 1")
+    suspend fun findCompletedFocusSession(mode: Int, startedAt: Long, finishedAt: Long): FocusSessionEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertFocusSession(session: FocusSessionEntity): Long

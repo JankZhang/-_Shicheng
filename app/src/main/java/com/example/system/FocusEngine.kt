@@ -2586,6 +2586,9 @@ class FocusEngine(
         }
 
         if (phase != FocusPhase.STOPWATCH && phase != FocusPhase.FLOW_OVERTIME && savedTargetMs > 0L && totalElapsedMs >= savedTargetMs) {
+            // Immediately consume the runtime snapshot synchronously before async DB settlement so a
+            // subsequent process kill or concurrent session start can never replay and double-record/double-pay.
+            clearRuntimeSnapshot(synchronous = true)
             // Timed session already finished while app was killed; record completion, settle stakes,
             // and surface pendingCompletion so Pomodoro counts & Sprint queues remain intact.
             if (phase == FocusPhase.FOCUSING || phase == FocusPhase.COUNTDOWN) {
@@ -2615,21 +2618,34 @@ class FocusEngine(
                 phaseCompleting = true
                 scope.launch {
                     try {
-                        val entity = FocusSessionEntity(
+                        val existing = repository.findCompletedFocusSession(
                             mode = modeInt,
-                            taskId = savedTaskId,
-                            taskTitleSnapshot = savedTaskTitle,
                             startedAt = savedStartedWall,
-                            finishedAt = finishedWall,
-                            effectiveSeconds = effectiveSecs,
-                            completed = true
+                            finishedAt = finishedWall
                         )
-                        val insertedId = repository.recordFocusSession(entity)
+                        val entity: FocusSessionEntity
+                        val stakeMsg: String?
+                        if (existing != null) {
+                            entity = existing
+                            stakeMsg = null
+                        } else {
+                            val newEntity = FocusSessionEntity(
+                                mode = modeInt,
+                                taskId = savedTaskId,
+                                taskTitleSnapshot = savedTaskTitle,
+                                startedAt = savedStartedWall,
+                                finishedAt = finishedWall,
+                                effectiveSeconds = effectiveSecs,
+                                completed = true
+                            )
+                            val insertedId = repository.recordFocusSession(newEntity)
+                            entity = newEntity.copy(id = insertedId)
+                            val p = prefs.getSnapshot()
+                            stakeMsg = settleStakeOnCompletion(savedStakeBeans, effectiveSecs, p.stakeRecoveryPoolBeans)
+                        }
                         val p = prefs.getSnapshot()
-                        val stakeMsg = settleStakeOnCompletion(savedStakeBeans, effectiveSecs, p.stakeRecoveryPoolBeans)
                         if (sessionGeneration.get() == restoreGen) {
-                            clearRuntimeSnapshot()
-                            lastCompletedSessionEntity = entity.copy(id = insertedId)
+                            lastCompletedSessionEntity = entity
                             val completion = if (phase == FocusPhase.FOCUSING) {
                                 val isLong = newPomodoros % p.focusLongBreakInterval.coerceAtLeast(1) == 0
                                 val nextBreakPhase = if (isLong) FocusPhase.LONG_BREAK else FocusPhase.SHORT_BREAK
@@ -2706,7 +2722,6 @@ class FocusEngine(
                             }
                         } else null
                         if (sessionGeneration.get() == restoreGen) {
-                            clearRuntimeSnapshot()
                             val sprintExhausted = hadPendingSprint && resolvedNext == null
                             if (sprintExhausted) {
                                 _state.value = restoredCur.copy(
@@ -2738,8 +2753,6 @@ class FocusEngine(
                         }
                     }
                 }
-            } else {
-                clearRuntimeSnapshot()
             }
             return
         }

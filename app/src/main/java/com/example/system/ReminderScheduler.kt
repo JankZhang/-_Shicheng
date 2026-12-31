@@ -275,9 +275,11 @@ class ReminderScheduler(
         val utilDao = db.utilityDao()
         val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return@withLock 0
 
-        val oldPrimaryByReqCode = utilDao.getAllScheduledAlarms()
+        val allOldAlarms = utilDao.getAllScheduledAlarms()
+        val oldPrimaryByReqCode = allOldAlarms
             .filter { it.retryCount == 0 }
             .associateBy { it.requestCode }
+        val oldRetryAlarms = allOldAlarms.filter { it.retryCount > 0 }
 
         data class Candidate(
             val sourceType: String,
@@ -416,7 +418,8 @@ class ReminderScheduler(
         val habitWorkCount = HabitReminderWorkManager.syncAll(context, db, force = forceReRegister)
 
         // 4. Countdowns (09:00 on selected days-before offsets: 0, 1, 3, 7)
-        db.utilityDao().getAllCountdownsOnce().filter { !it.isTrashed }.forEach { cd ->
+        val activeCountdowns = db.utilityDao().getAllCountdownsOnce().filter { !it.isTrashed }
+        activeCountdowns.forEach { cd ->
             val daysOffsets = CountdownEngine.parseReminderDays(cd)
             if (daysOffsets.isEmpty()) return@forEach
             val info = CountdownEngine.evaluate(cd, today)
@@ -675,6 +678,119 @@ class ReminderScheduler(
             scheduledCount++
         }
 
+        // Reconcile pending snooze & persistent retry alarms (retryCount > 0):
+        // - Prune expired rows (missed while powered off) and rows whose source entity is no longer active
+        // - Re-register still-future active snooze/retry alarms in AlarmManager on reboot / time-change / self-check
+        if (oldRetryAlarms.isNotEmpty()) {
+            val activeTasksById = tasks.associateBy { it.id }
+            val activeSubtasksById = tasks.flatMap { t ->
+                subtasksByTask[t.id].orEmpty().filter { !it.isDone }
+            }.associateBy { it.id }
+            val activeEventsById = events.associateBy { it.id }
+            val activeCountdownsById = activeCountdowns.associateBy { it.id }
+            val activeCoursesById = courses.associateBy { it.id }
+
+            oldRetryAlarms.forEach { rec ->
+                val isExpired = rec.triggerAtMillis <= minTrigger
+                val isSourceValid = when (rec.sourceType) {
+                    "task" -> rec.sourceId in activeTasksById
+                    "subtask" -> rec.sourceId in activeSubtasksById
+                    "event" -> rec.sourceId in activeEventsById
+                    "countdown" -> rec.sourceId in activeCountdownsById
+                    "course" -> rec.sourceId in activeCoursesById
+                    "digest" -> pref.dailyDigestEnabled
+                    else -> false
+                }
+                if (isExpired || !isSourceValid) {
+                    val pi = buildAlarmPendingIntent(
+                        requestCode = rec.requestCode,
+                        sourceType = rec.sourceType,
+                        sourceId = rec.sourceId,
+                        channelId = rec.channelId.ifBlank { NotificationChannels.TASK },
+                        title = rec.title,
+                        body = rec.body,
+                        route = rec.route.ifBlank { DeepLinkRouter.ROUTE_TASKS },
+                        retryCount = rec.retryCount,
+                        createIfMissing = false
+                    )
+                    if (pi != null) {
+                        am.cancel(pi)
+                        pi.cancel()
+                    }
+                    reqCodesToDelete.add(rec.requestCode)
+                    scheduledSignatures.remove(rec.requestCode)
+                } else {
+                    val fallbackChannel = when (rec.sourceType) {
+                        "task" -> NotificationChannels.TASK
+                        "subtask" -> NotificationChannels.SUBTASK
+                        "event" -> NotificationChannels.EVENT
+                        "countdown" -> NotificationChannels.COUNTDOWN
+                        "course" -> NotificationChannels.COURSE
+                        "digest" -> NotificationChannels.DAILY_DIGEST
+                        else -> NotificationChannels.TASK
+                    }
+                    val fallbackTitle = when (rec.sourceType) {
+                        "task" -> "任务提醒"
+                        "subtask" -> "子任务提醒"
+                        "event" -> "日程提醒"
+                        "countdown" -> "倒计时提醒"
+                        "course" -> activeCoursesById[rec.sourceId]?.name?.ifBlank { "课程提醒" } ?: "课程提醒"
+                        "digest" -> "拾程 · 每日日报"
+                        else -> "拾程提醒"
+                    }
+                    val fallbackBody = when (rec.sourceType) {
+                        "task" -> activeTasksById[rec.sourceId]?.title?.ifBlank { "(无标题)" }.orEmpty()
+                        "subtask" -> activeSubtasksById[rec.sourceId]?.title?.ifBlank { "(未命名)" }.orEmpty()
+                        "event" -> activeEventsById[rec.sourceId]?.title?.ifBlank { "(无标题)" }.orEmpty()
+                        "countdown" -> activeCountdownsById[rec.sourceId]?.name.orEmpty()
+                        "course" -> activeCoursesById[rec.sourceId]?.location.orEmpty()
+                        else -> ""
+                    }
+                    val fallbackRoute = when (rec.sourceType) {
+                        "task" -> DeepLinkRouter.ROUTE_TASK_EDITOR
+                        "subtask" -> DeepLinkRouter.ROUTE_SUBTASK_EDITOR
+                        "event" -> DeepLinkRouter.ROUTE_EVENT_EDITOR
+                        "countdown" -> DeepLinkRouter.ROUTE_COUNTDOWN
+                        "course" -> DeepLinkRouter.ROUTE_COURSES
+                        else -> DeepLinkRouter.ROUTE_TASKS
+                    }
+                    val resolvedChannel = rec.channelId.ifBlank { fallbackChannel }
+                    val resolvedTitle = rec.title.ifBlank { fallbackTitle }
+                    val resolvedBody = rec.body.ifBlank { fallbackBody }
+                    val resolvedRoute = rec.route.ifBlank { fallbackRoute }
+                    val retrySig = AlarmSignature(
+                        sourceType = rec.sourceType,
+                        sourceId = rec.sourceId,
+                        triggerAtMillis = rec.triggerAtMillis,
+                        channelId = resolvedChannel,
+                        title = resolvedTitle,
+                        body = resolvedBody,
+                        route = resolvedRoute,
+                        exactMode = exactMode
+                    )
+                    if (forceReRegister || scheduledSignatures[rec.requestCode] != retrySig) {
+                        val pi = buildAlarmPendingIntent(
+                            requestCode = rec.requestCode,
+                            sourceType = rec.sourceType,
+                            sourceId = rec.sourceId,
+                            channelId = resolvedChannel,
+                            title = resolvedTitle,
+                            body = resolvedBody,
+                            route = resolvedRoute,
+                            retryCount = rec.retryCount,
+                            createIfMissing = true,
+                            triggerAtMillis = rec.triggerAtMillis
+                        )
+                        if (pi != null) {
+                            setAlarmCompat(am, rec.triggerAtMillis, pi)
+                            scheduledSignatures[rec.requestCode] = retrySig
+                        }
+                    }
+                    scheduledCount++
+                }
+            }
+        }
+
         if (reqCodesToDelete.isNotEmpty() || alarmsToInsert.isNotEmpty()) {
             db.withTransaction {
                 reqCodesToDelete.chunked(500).forEach { utilDao.deleteScheduledAlarmsByRequestCodes(it) }
@@ -741,9 +857,20 @@ class ReminderScheduler(
             body = body,
             route = route,
             retryCount = retryCount,
-            createIfMissing = true
+            createIfMissing = true,
+            triggerAtMillis = triggerAt
         ) ?: return
         setAlarmCompat(am, triggerAt, pi)
+        scheduledSignatures[reqCode] = AlarmSignature(
+            sourceType = sourceType,
+            sourceId = sourceId,
+            triggerAtMillis = triggerAt,
+            channelId = channelId,
+            title = title,
+            body = body,
+            route = route,
+            exactMode = canScheduleExactAlarms()
+        )
         db.utilityDao().insertScheduledAlarm(
             ScheduledAlarmEntity(
                 requestCode = reqCode,
@@ -751,7 +878,11 @@ class ReminderScheduler(
                 sourceId = sourceId,
                 triggerAtMillis = triggerAt,
                 notificationId = notifId,
-                retryCount = retryCount
+                retryCount = retryCount,
+                channelId = channelId,
+                title = title,
+                body = body,
+                route = route
             )
         )
     }

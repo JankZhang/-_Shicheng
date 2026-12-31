@@ -88,7 +88,8 @@ class ShichengRepository(
     private val onDataMutatedNoAlarms: () -> Unit = onDataMutated,
     private val onSourceInvalidated: (String, Long) -> Unit = { _, _ -> },
     private val onSourceRescheduled: (String, Long) -> Unit = { _, _ -> },
-    private val onAchievementUnlocked: (AchievementCelebrationEvent) -> Unit = {}
+    private val onAchievementUnlocked: (AchievementCelebrationEvent) -> Unit = {},
+    private val onSystemCalendarEventsPurged: suspend (Collection<Long>) -> Set<Long> = { emptySet() }
 ) {
     private val _achievementCelebrations = MutableSharedFlow<AchievementCelebrationEvent>(extraBufferCapacity = 16)
     val achievementCelebrations: SharedFlow<AchievementCelebrationEvent> = _achievementCelebrations.asSharedFlow()
@@ -935,6 +936,9 @@ class ShichengRepository(
                 deletedTimeboxIds = linkedIds
             }
         }
+        if (!task.isNote) {
+            recomputeDailyMitClearedState(DateTimeUtil.today().toIsoString())
+        }
         onSourceInvalidated("task", taskId)
         subIds.forEach { onSourceInvalidated("subtask", it) }
         deletedTimeboxIds.forEach { onSourceInvalidated("event", it) }
@@ -1038,6 +1042,7 @@ class ShichengRepository(
             }
         }
         if (!task.isNote) {
+            val todayIso = DateTimeUtil.today().toIsoString()
             val mitSyncItems = buildList {
                 if (task.completedAt != null) add(task.id to task.title)
                 subs.forEach { sub ->
@@ -1047,8 +1052,9 @@ class ShichengRepository(
                 }
             }
             if (mitSyncItems.isNotEmpty()) {
-                recordMitCompletionsIfApplicable(mitSyncItems, DateTimeUtil.today().toIsoString())
+                recordMitCompletionsIfApplicable(mitSyncItems, todayIso)
             }
+            recomputeDailyMitClearedState(todayIso)
         }
         onSourceInvalidated("task", taskId)
         subIds.forEach { onSourceInvalidated("subtask", it) }
@@ -1679,8 +1685,12 @@ class ShichengRepository(
                     }
             }
         }
+        val todayIso = DateTimeUtil.today().toIsoString()
         if (doneTasksToSync.isNotEmpty()) {
-            recordMitCompletionsIfApplicable(doneTasksToSync, DateTimeUtil.today().toIsoString())
+            recordMitCompletionsIfApplicable(doneTasksToSync, todayIso)
+        }
+        if (trashedTaskIds.isNotEmpty()) {
+            recomputeDailyMitClearedState(todayIso)
         }
         ids.forEach { onSourceInvalidated("task", it) }
         subtaskIdsToInvalidate.forEach { onSourceInvalidated("subtask", it) }
@@ -2848,8 +2858,20 @@ class ShichengRepository(
         val isTimebox = TimeboxEventUtil.isTaskTimeboxEvent(ev)
         val delayDays = if (forceImmediate || isTimebox) 0 else prefs.getSnapshot().trashPurgeDelayDays
         val now = System.currentTimeMillis()
+        val sysId = if (!isTimebox) ev.systemEventId else null
+        val deletedRemoteIds = if (sysId != null) onSystemCalendarEventsPurged(listOf(sysId)) else emptySet()
         if (delayDays > 0) {
-            calDao.updateEvent(ev.copy(isTrashed = true, trashedAt = ev.trashedAt ?: now, purgedAt = now, updatedAt = now))
+            val unlinkRemote = sysId != null && sysId in deletedRemoteIds
+            calDao.updateEvent(
+                ev.copy(
+                    isTrashed = true,
+                    trashedAt = ev.trashedAt ?: now,
+                    purgedAt = now,
+                    systemEventId = if (unlinkRemote) null else ev.systemEventId,
+                    systemCalendarId = if (unlinkRemote) null else ev.systemCalendarId,
+                    updatedAt = now
+                )
+            )
         } else {
             calDao.deleteEventById(eventId)
         }
@@ -2869,6 +2891,8 @@ class ShichengRepository(
         if (trashed.isEmpty() && legacyZombieTimeboxes.isEmpty()) return 0
         val delayDays = prefs.getSnapshot().trashPurgeDelayDays
         val now = System.currentTimeMillis()
+        val remoteSysIds = trashed.mapNotNull { it.systemEventId }
+        val deletedRemoteIds = if (remoteSysIds.isNotEmpty()) onSystemCalendarEventsPurged(remoteSysIds) else emptySet()
         db.withTransaction {
             if (legacyZombieTimeboxes.isNotEmpty()) {
                 legacyZombieTimeboxes.map { it.id }.chunked(500).forEach { calDao.deleteEventsByIds(it) }
@@ -2876,7 +2900,17 @@ class ShichengRepository(
             if (trashed.isNotEmpty()) {
                 if (delayDays > 0) {
                     trashed.forEach { ev ->
-                        calDao.updateEvent(ev.copy(isTrashed = true, trashedAt = ev.trashedAt ?: now, purgedAt = now, updatedAt = now))
+                        val unlinkRemote = ev.systemEventId != null && ev.systemEventId in deletedRemoteIds
+                        calDao.updateEvent(
+                            ev.copy(
+                                isTrashed = true,
+                                trashedAt = ev.trashedAt ?: now,
+                                purgedAt = now,
+                                systemEventId = if (unlinkRemote) null else ev.systemEventId,
+                                systemCalendarId = if (unlinkRemote) null else ev.systemCalendarId,
+                                updatedAt = now
+                            )
+                        )
                     }
                 } else {
                     trashed.map { it.id }.chunked(500).forEach { calDao.deleteEventsByIds(it) }
@@ -3333,8 +3367,9 @@ class ShichengRepository(
     }
 
     /**
-     * Rolls back the most recently completed goal cycle when a completed log inside that cycle
-     * is deleted/unchecked via any direct uncheck path (menu undo, matrix toggle, detail reset, calendar).
+     * Recalculates completed goal cycles chronologically whenever a completed log before
+     * [HabitEntity.cycleStartDateIso] is deleted/unchecked, so unchecking a date in either the
+     * latest cycle or any earlier historical cycle keeps completedCycles and cycleStartDateIso exact.
      */
     private suspend fun rollbackHabitCycleIfNeeded(
         habit: HabitEntity,
@@ -3345,31 +3380,34 @@ class ShichengRepository(
         val curCycleStart = habit.cycleStartDateIso?.let { DateYmd.parse(it) } ?: return habit
         if (removedDate >= curCycleStart) return habit
 
+        val today = DateTimeUtil.today()
         val updatedLogs = habitDao.getLogsForHabitOnce(habit.id)
-        val priorCompletedDates = updatedLogs
+        val completedDates = updatedLogs
             .filter { HabitStatsEngine.isLogCompleted(habit, it) }
             .mapNotNull { DateYmd.parse(it.dateIso) }
-            .filter { it < curCycleStart }
+            .filter { it <= today }
             .distinct()
             .sorted()
 
-        val newCompletedCycles = (habit.completedCycles - 1).coerceAtLeast(0)
-        val keepInRolledBackCycle = (goal - 1).coerceAtLeast(0)
-        val prevCycleEndIdx = priorCompletedDates.size - keepInRolledBackCycle - 1
-        val prevCycleEnd = if (newCompletedCycles > 0 && prevCycleEndIdx >= 0) {
-            priorCompletedDates[prevCycleEndIdx]
-        } else {
-            null
+        var recomputedCycles = 0
+        var lastCycleEnd: DateYmd? = null
+        var idx = 0
+        while (recomputedCycles < habit.completedCycles && idx + goal <= completedDates.size) {
+            lastCycleEnd = completedDates[idx + goal - 1]
+            recomputedCycles++
+            idx += goal
         }
-        if (prevCycleEnd != null && removedDate <= prevCycleEnd) return habit
 
-        val newCycleStartIso = if (newCompletedCycles == 0) {
+        val newCycleStartIso = if (recomputedCycles == 0) {
             null
         } else {
-            prevCycleEnd?.plusDays(1)?.toIsoString()
+            lastCycleEnd?.plusDays(1)?.toIsoString()
+        }
+        if (recomputedCycles == habit.completedCycles && newCycleStartIso == habit.cycleStartDateIso) {
+            return habit
         }
         val rolledBack = habit.copy(
-            completedCycles = newCompletedCycles,
+            completedCycles = recomputedCycles,
             cycleStartDateIso = newCycleStartIso
         )
         habitDao.updateHabit(rolledBack)
@@ -4035,6 +4073,13 @@ class ShichengRepository(
         val hiddenCountdowns = utilDao.getHiddenPurgedCountdownsOnce().filter { (it.purgedAt ?: 0L) <= cutoff }
         val hiddenCourses = utilDao.getHiddenPurgedCoursesOnce().filter { (it.purgedAt ?: 0L) <= cutoff }
 
+        val hiddenEventRemoteIds = hiddenEvents
+            .filter { !TimeboxEventUtil.isTaskTimeboxEvent(it) }
+            .mapNotNull { it.systemEventId }
+        if (hiddenEventRemoteIds.isNotEmpty()) {
+            onSystemCalendarEventsPurged(hiddenEventRemoteIds)
+        }
+
         if (hiddenEvents.isNotEmpty() || hiddenHabits.isNotEmpty() || hiddenCountdowns.isNotEmpty() || hiddenCourses.isNotEmpty()) {
             db.withTransaction {
                 if (hiddenEvents.isNotEmpty()) {
@@ -4133,6 +4178,9 @@ class ShichengRepository(
     }
 
     suspend fun getFocusSessionById(id: Long): FocusSessionEntity? = utilDao.getFocusSessionById(id)
+
+    suspend fun findCompletedFocusSession(mode: Int, startedAt: Long, finishedAt: Long): FocusSessionEntity? =
+        utilDao.findCompletedFocusSession(mode, startedAt, finishedAt)
 
     suspend fun updateFocusSession(session: FocusSessionEntity) {
         utilDao.updateFocusSession(session)

@@ -488,7 +488,11 @@ data class ScheduledAlarmEntity(
     val sourceId: Long,
     val triggerAtMillis: Long,
     val notificationId: Int,
-    val retryCount: Int = 0
+    val retryCount: Int = 0,
+    val channelId: String = "",
+    val title: String = "",
+    val body: String = "",
+    val route: String = ""
 )
 
 @Entity(

@@ -21,6 +21,22 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.8.0",
+            versionCode = 234,
+            releaseTime = "2026-12-31 04:38",
+            headline = "第三十五轮全链路逻辑优化：离线专注结算去重、重启推迟/追提醒重建、系统日历双向同步并发加固、备份恢复洁净重置、习惯跨周期撤销重算及专注盾/快捷磁贴/MIT 状态闭环",
+            items = listOf(
+                ChangelogItem("修复", "专注引擎后台离线到期恢复（restoreRuntimeSnapshot）改为在启动结算前立即同步清除运行快照，并在写库与发放押注拾光豆前通过数据库查询（findCompletedFocusSession）按模式与起止时间做幂等去重，彻底杜绝极速重启或双恢复导致的重复专注记录与双倍押注发豆"),
+                ChangelogItem("优化", "数据库升级至 v12（MIGRATION_11_12），为 scheduled_alarms 持久化通知渠道、标题、正文与跳转路由；设备重启或全量重排提醒（rebuildAllAlarms）时自动清理已过期或原对象失效的旧推迟/追提醒记录，并完整重建尚未到点的稍后提醒与 10 分钟追提醒闹钟"),
+                ChangelogItem("修复", "系统日历双向同步（SystemCalendarSyncManager）过滤已取消（STATUS_CANCELED）远端日程并在更新本地或写回远端时引入 syncMutex 互斥锁、updatedAt 并发复核及局部安全更新（updateEventSyncTimestampIfUnchanged / unlinkSystemEventIfMatching），防止写回覆盖并发编辑；永久删除或清空日程回收站时同步删除远端双向日历事件，避免误删重拉"),
+                ChangelogItem("修复", "JSON 备份恢复（BackupExportManager）落库后自动清空时间胶囊已提醒去重缓存（clearNotifiedCapsuleIds），旧版缺失的用户数据/实体关联/账本与仪式感偏好项统一回落至干净默认值（AppPreferences）而非继承当前设备残留数据，并在备份与导入计数中补齐活跃习惯、倒计时与课程统计"),
+                ChangelogItem("修复", "习惯取消打卡后的周期回滚（rollbackHabitCycleIfNeeded）改为按全部有效打卡记录时间顺序重算已完成周期数与当前周期起始日，修复取消更早历史周期内打卡时周期数未同步回退的问题"),
+                ChangelogItem("修复", "应用锁专注遮罩盾（FocusOverlayShield.show）在主线程真正挂载悬浮窗前二次复核 focusState.isBlockingEligible 状态，避免专注刚好结束或取消时的异步切线程延迟导致遮罩残留"),
+                ChangelogItem("修复", "系统快捷设置「快速专注」磁贴（FocusQuickTileService）将 IDLE 分支的异步启动统一收口至单一 pendingClickJob 串行协程中并通过 startPomodoroAndWait 等待实际启动完成再刷新磁贴，消除快速连点造成的竞态重复触发"),
+                ChangelogItem("修复", "任务归档、单条移入回收站及批量移入回收站后实时重算当日 MIT 全部清空达成态（recomputeDailyMitClearedState），同时校准任务首页的清空回补判定（纳入今日已完成但随后移入回收站的 MIT 快照），确保「今日要事已清零」横幅与成就状态始终准确")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.7.9",
             versionCode = 233,
             releaseTime = "2026-12-31 04:05",

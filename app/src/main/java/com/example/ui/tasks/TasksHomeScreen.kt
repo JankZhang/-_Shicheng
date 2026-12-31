@@ -440,7 +440,9 @@ fun TasksHomeScreen(
         val doneLive = mitItemsToday.filter { it.isDone }
         val snapIds = mitDoneSnapshotsToday.map { it.taskId }.toSet()
         val missingSnaps = doneLive.filter { it.mitId !in snapIds }
-        val shouldMarkCleared = !hasLiveUndoneMit && doneLive.isNotEmpty() && prefs.dailyMitClearedDateIso != todayIso
+        val shouldMarkCleared = !hasLiveUndoneMit &&
+            (doneLive.isNotEmpty() || deletedDoneMitSnaps.isNotEmpty()) &&
+            prefs.dailyMitClearedDateIso != todayIso
         if (missingSnaps.isNotEmpty() || shouldMarkCleared) {
             vm.prefs.recordDailyMitDoneSnapshots(
                 dateIso = todayIso,

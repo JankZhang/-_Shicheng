@@ -465,5 +465,13 @@ class RitualReminderWorker(
     companion object {
         internal const val PREFS_RITUAL_STATE = "shicheng_ritual_state"
         internal const val KEY_NOTIFIED_CAPSULE_IDS = "notified_capsule_ids"
+
+        fun clearNotifiedCapsuleIds(context: Context) {
+            context.applicationContext
+                .getSharedPreferences(PREFS_RITUAL_STATE, Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY_NOTIFIED_CAPSULE_IDS)
+                .apply()
+        }
     }
 }

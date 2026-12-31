@@ -18,6 +18,7 @@ import com.example.data.local.PreferencesRepository
 import com.example.data.local.ShichengDatabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -74,12 +75,13 @@ class SystemCalendarSyncManager(
                 CalendarContract.Events.ALL_DAY,
                 CalendarContract.Events.RRULE,
                 CalendarContract.Events.EXDATE,
-                CalendarContract.Events.DELETED
+                CalendarContract.Events.DELETED,
+                CalendarContract.Events.STATUS
             )
             context.contentResolver.query(
                 CalendarContract.Events.CONTENT_URI,
                 projection,
-                "${CalendarContract.Events.DELETED} != 1",
+                "${CalendarContract.Events.DELETED} != 1 AND (${CalendarContract.Events.STATUS} IS NULL OR ${CalendarContract.Events.STATUS} != ${CalendarContract.Events.STATUS_CANCELED})",
                 null,
                 "${CalendarContract.Events.DTSTART} ASC"
             )?.use { cursor ->
@@ -94,6 +96,7 @@ class SystemCalendarSyncManager(
                 val idxAllDay = cursor.getColumnIndex(CalendarContract.Events.ALL_DAY)
                 val idxRrule = cursor.getColumnIndex(CalendarContract.Events.RRULE)
                 val idxExdate = cursor.getColumnIndex(CalendarContract.Events.EXDATE)
+                val idxStatus = cursor.getColumnIndex(CalendarContract.Events.STATUS)
 
                 val now = System.currentTimeMillis()
                 val allLocalEvents = calDao.getHiddenPurgedEventsOnce() + calDao.getAllEventsOnce()
@@ -102,10 +105,15 @@ class SystemCalendarSyncManager(
                     .associateBy { it.systemEventId!! }
                     .toMutableMap()
                 val toInsert = mutableListOf<CalendarEventEntity>()
-                val toUpdate = mutableListOf<CalendarEventEntity>()
+                val toUpdate = mutableListOf<Pair<Long, CalendarEventEntity>>()
                 val overwrittenLocalIds = mutableSetOf<Long>()
 
                 while (cursor.moveToNext()) {
+                    if (idxStatus >= 0 && !cursor.isNull(idxStatus) &&
+                        cursor.getInt(idxStatus) == CalendarContract.Events.STATUS_CANCELED
+                    ) {
+                        continue
+                    }
                     val sysId = cursor.getLong(idxId)
                     val sysCalId = cursor.getLong(idxCalId)
                     val title = cursor.getString(idxTitle)?.takeIf { it.isNotBlank() } ?: "(无标题)"
@@ -178,10 +186,9 @@ class SystemCalendarSyncManager(
                                 lastSyncedAt = now,
                                 updatedAt = now
                             )
-                            toUpdate.add(updated)
+                            toUpdate.add(existing.updatedAt to updated)
                             existingBySysId[sysId] = updated
                             overwrittenLocalIds.add(existing.id)
-                            importedOrUpdated++
                         }
                     }
                 }
@@ -189,15 +196,28 @@ class SystemCalendarSyncManager(
                 if (toInsert.isNotEmpty() || toUpdate.isNotEmpty()) {
                     db.withTransaction {
                         toInsert.forEach { calDao.insertEvent(it) }
-                        toUpdate.forEach { calDao.updateEvent(it) }
+                        toUpdate.forEach { (expectedUpdatedAt, updated) ->
+                            val latest = calDao.getEventById(updated.id)
+                            if (latest != null && !latest.isTrashed && latest.purgedAt == null && latest.updatedAt == expectedUpdatedAt) {
+                                calDao.updateEvent(updated)
+                                importedOrUpdated++
+                            } else {
+                                overwrittenLocalIds.remove(updated.id)
+                            }
+                        }
                     }
                 }
 
                 // Optional two-way write-back for linked locally-modified events
                 val pref = prefs.getSnapshot()
+                val latestCandidates = if (pref.systemCalendarTwoWaySync) {
+                    calDao.getAllEventsOnce().filter { it.id !in overwrittenLocalIds }
+                } else {
+                    emptyList()
+                }
                 val (writtenBack, writeErr) = writeBackModifiedLocalEvents(
                     calDao = calDao,
-                    candidates = allLocalEvents.filter { it.id !in overwrittenLocalIds },
+                    candidates = latestCandidates,
                     twoWayEnabled = pref.systemCalendarTwoWaySync
                 )
                 if (importedOrUpdated > 0) {
@@ -240,23 +260,22 @@ class SystemCalendarSyncManager(
         var writtenBack = 0
         var unlinkedCount = 0
         var failedCount = 0
-        val updatedBack = mutableListOf<CalendarEventEntity>()
-        linkedModified.forEach { ev ->
+        val syncTimestampUpdates = mutableListOf<Triple<Long, Long, Long>>()
+        val unlinkUpdates = mutableListOf<Triple<Long, Long, Long>>()
+        linkedModified.forEach { candidate ->
+            // Re-read latest row right before IPC so concurrent edits or trash actions are respected
+            val ev = calDao.getEventById(candidate.id) ?: return@forEach
+            val sysId = ev.systemEventId ?: return@forEach
+            if (ev.isTrashed || ev.purgedAt != null || ev.updatedAt <= ev.lastSyncedAt) return@forEach
             when (writeBackSingleEvent(ev)) {
                 WriteBackOutcome.UPDATED -> {
                     val syncedAt = maxOf(System.currentTimeMillis(), ev.updatedAt)
-                    updatedBack.add(ev.copy(lastSyncedAt = syncedAt))
+                    syncTimestampUpdates.add(Triple(ev.id, syncedAt, ev.updatedAt))
                     writtenBack++
                 }
                 WriteBackOutcome.REMOTE_DELETED -> {
                     val syncedAt = maxOf(System.currentTimeMillis(), ev.updatedAt)
-                    updatedBack.add(
-                        ev.copy(
-                            systemEventId = null,
-                            systemCalendarId = null,
-                            lastSyncedAt = syncedAt
-                        )
-                    )
+                    unlinkUpdates.add(Triple(ev.id, sysId, syncedAt))
                     unlinkedCount++
                 }
                 WriteBackOutcome.FAILED -> {
@@ -264,9 +283,14 @@ class SystemCalendarSyncManager(
                 }
             }
         }
-        if (updatedBack.isNotEmpty()) {
+        if (syncTimestampUpdates.isNotEmpty() || unlinkUpdates.isNotEmpty()) {
             db.withTransaction {
-                updatedBack.forEach { calDao.updateEvent(it) }
+                syncTimestampUpdates.forEach { (id, syncedAt, expectedUpdatedAt) ->
+                    calDao.updateEventSyncTimestampIfUnchanged(id, syncedAt, expectedUpdatedAt)
+                }
+                unlinkUpdates.forEach { (id, sysId, syncedAt) ->
+                    calDao.unlinkSystemEventIfMatching(id, sysId, syncedAt)
+                }
             }
         }
         if (unlinkedCount > 0) {
@@ -295,41 +319,66 @@ class SystemCalendarSyncManager(
     }
 
     suspend fun writeBackIfEnabled(event: CalendarEventEntity) = withContext(Dispatchers.IO) {
-        val pref = prefs.getSnapshot()
-        val latest = if (event.id > 0L) db.calendarDao().getEventById(event.id) ?: event else event
-        if (!pref.systemCalendarTwoWaySync || latest.isTrashed || latest.systemEventId == null || com.example.core.TimeboxEventUtil.isTaskTimeboxEvent(latest)) return@withContext
-        if (!hasWritePermission()) return@withContext
-        when (writeBackSingleEvent(latest)) {
-            WriteBackOutcome.UPDATED -> {
-                val syncedAt = maxOf(System.currentTimeMillis(), latest.updatedAt)
-                db.calendarDao().updateEvent(latest.copy(lastSyncedAt = syncedAt))
+        syncMutex.withLock {
+            val pref = prefs.getSnapshot()
+            if (!pref.systemCalendarTwoWaySync || !hasWritePermission()) return@withLock
+            val latest = if (event.id > 0L) db.calendarDao().getEventById(event.id) ?: event else event
+            val sysId = latest.systemEventId ?: return@withLock
+            if (latest.isTrashed || latest.purgedAt != null || com.example.core.TimeboxEventUtil.isTaskTimeboxEvent(latest)) {
+                return@withLock
             }
-            WriteBackOutcome.REMOTE_DELETED -> {
-                val syncedAt = maxOf(System.currentTimeMillis(), latest.updatedAt)
-                db.calendarDao().updateEvent(
-                    latest.copy(
-                        systemEventId = null,
-                        systemCalendarId = null,
-                        lastSyncedAt = syncedAt
+            when (writeBackSingleEvent(latest)) {
+                WriteBackOutcome.UPDATED -> {
+                    val syncedAt = maxOf(System.currentTimeMillis(), latest.updatedAt)
+                    db.calendarDao().updateEventSyncTimestampIfUnchanged(latest.id, syncedAt, latest.updatedAt)
+                }
+                WriteBackOutcome.REMOTE_DELETED -> {
+                    val syncedAt = maxOf(System.currentTimeMillis(), latest.updatedAt)
+                    db.calendarDao().unlinkSystemEventIfMatching(latest.id, sysId, syncedAt)
+                    db.utilityDao().insertNotification(
+                        NotificationRecordEntity(
+                            category = NotificationCategory.SYSTEM,
+                            title = "系统日历关联已自动清理",
+                            body = "日程「${latest.title}」在系统日历中已不存在，已自动解除同步关联并保留本地副本。"
+                        )
                     )
-                )
-                db.utilityDao().insertNotification(
-                    NotificationRecordEntity(
-                        category = NotificationCategory.SYSTEM,
-                        title = "系统日历关联已自动清理",
-                        body = "日程「${latest.title}」在系统日历中已不存在，已自动解除同步关联并保留本地副本。"
+                }
+                WriteBackOutcome.FAILED -> {
+                    db.utilityDao().insertNotification(
+                        NotificationRecordEntity(
+                            category = NotificationCategory.SYSTEM,
+                            title = "系统日历回写失败",
+                            body = "日程「${latest.title}」未能回写到系统日历，请检查日历权限。"
+                        )
                     )
-                )
+                }
             }
-            WriteBackOutcome.FAILED -> {
-                db.utilityDao().insertNotification(
-                    NotificationRecordEntity(
-                        category = NotificationCategory.SYSTEM,
-                        title = "系统日历回写失败",
-                        body = "日程「${latest.title}」未能回写到系统日历，请检查日历权限。"
-                    )
-                )
+        }
+    }
+
+    /**
+     * Propagates permanent local event deletions to Android's CalendarProvider when two-way sync
+     * is enabled and write permission is granted. Returns the subset of systemEventIds that were
+     * deleted (or were already deleted/cancelled remotely).
+     */
+    suspend fun deleteRemoteEventsIfEnabled(systemEventIds: Collection<Long>): Set<Long> = withContext(Dispatchers.IO) {
+        val uniqueIds = systemEventIds.filter { it > 0L }.toSet()
+        if (uniqueIds.isEmpty()) return@withContext emptySet()
+        syncMutex.withLock {
+            val pref = prefs.getSnapshot()
+            if (!pref.systemCalendarTwoWaySync || !hasWritePermission()) return@withLock emptySet()
+            val removed = HashSet<Long>(uniqueIds.size)
+            uniqueIds.forEach { sysId ->
+                val outcome = runCatching {
+                    val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, sysId)
+                    val deletedRows = context.contentResolver.delete(uri, null, null)
+                    deletedRows > 0 || isRemoteEventDeletedOrMissing(sysId)
+                }.getOrDefault(false)
+                if (outcome) {
+                    removed.add(sysId)
+                }
             }
+            removed
         }
     }
 
@@ -343,11 +392,19 @@ class SystemCalendarSyncManager(
         if (!hasReadPermission()) return false
         return try {
             val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, sysId)
-            val projection = arrayOf(CalendarContract.Events._ID, CalendarContract.Events.DELETED)
+            val projection = arrayOf(
+                CalendarContract.Events._ID,
+                CalendarContract.Events.DELETED,
+                CalendarContract.Events.STATUS
+            )
             context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
                 if (!cursor.moveToFirst()) return true
                 val delIdx = cursor.getColumnIndex(CalendarContract.Events.DELETED)
-                delIdx >= 0 && cursor.getInt(delIdx) == 1
+                val statusIdx = cursor.getColumnIndex(CalendarContract.Events.STATUS)
+                val isDeleted = delIdx >= 0 && cursor.getInt(delIdx) == 1
+                val isCanceled = statusIdx >= 0 && !cursor.isNull(statusIdx) &&
+                    cursor.getInt(statusIdx) == CalendarContract.Events.STATUS_CANCELED
+                isDeleted || isCanceled
             } ?: false
         } catch (_: Throwable) {
             false
