@@ -2236,14 +2236,47 @@ class ShichengRepository(
         return id
     }
 
-    suspend fun updateAttachment(att: TaskAttachmentEntity) {
-        if (!isParentTaskEditableForAttachment(att.taskId)) return
+    suspend fun isAttachmentParentEditable(taskId: Long): Boolean = isParentTaskEditableForAttachment(taskId)
+
+    suspend fun updateAttachment(att: TaskAttachmentEntity): Boolean {
+        if (!isParentTaskEditableForAttachment(att.taskId)) return false
         val now = System.currentTimeMillis()
-        db.withTransaction {
+        val updated = db.withTransaction {
+            val existing = taskDao.getAttachmentById(att.id) ?: return@withTransaction false
+            if (existing.taskId != att.taskId) return@withTransaction false
             taskDao.updateAttachment(att)
             taskDao.touchTaskUpdatedAt(att.taskId, now)
+            true
         }
-        onDataMutatedNoAlarms()
+        if (updated) {
+            onDataMutatedNoAlarms()
+        }
+        return updated
+    }
+
+    suspend fun computeAvailableRewardBeans(
+        pref: AppPreferences,
+        activeHeldStakeBeans: Int = 0
+    ): Int = withContext(Dispatchers.IO) {
+        val wallet = com.example.core.MotivationAdvancedEngine.computeRewardWallet(
+            tasks = taskDao.getAllTasksOnce(),
+            focusSessions = utilDao.getFocusSessionsOnce(),
+            habitLogs = habitDao.getAllLogsOnce(),
+            reflectionsJson = pref.eveningReflectionsJson,
+            redemptionsJson = pref.rewardRedemptionsJson,
+            unplannedWinsJson = pref.unplannedWinsJson,
+            extraBonusBeans = pref.stakeBonusBeansEarned,
+            heldStakeBeans = pref.stakeRecoveryPoolBeans + activeHeldStakeBeans.coerceAtLeast(0),
+            habits = habitDao.getAllHabitsOnce(),
+            completedRecords = taskDao.getAllCompletedTaskRecordsOnce(),
+            notToDoJson = pref.notToDoJson,
+            unlockedSealIdsCsv = pref.unlockedSealIdsCsv,
+            archivedSpentBeans = pref.rewardArchivedSpentBeans,
+            archivedReflectionCount = pref.archivedEveningReflectionCount,
+            archivedUnplannedWinsCount = pref.archivedUnplannedWinsCount,
+            archivedNotToDoKeptCount = pref.archivedNotToDoKeptCount
+        )
+        wallet.availablePoints
     }
 
     suspend fun getAttachmentById(id: Long): TaskAttachmentEntity? = taskDao.getAttachmentById(id)

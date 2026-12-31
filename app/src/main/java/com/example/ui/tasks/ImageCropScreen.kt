@@ -62,6 +62,14 @@ fun ImageCropScreen(
     LaunchedEffect(attachmentId) {
         isLoading = true
         val att = vm.repo.getAttachmentById(attachmentId)
+        if (att != null && !vm.repo.isAttachmentParentEditable(att.taskId)) {
+            attachment = null
+            bitmap = null
+            isLoading = false
+            vm.showMessage("所属任务位于回收站或已删除，无法裁剪图片")
+            onBack()
+            return@LaunchedEffect
+        }
         attachment = att
         bitmap = if (att != null) {
             withContext(Dispatchers.IO) { decodeSampledBitmap(att.filePath, maxDimensionPx = 2048) }
@@ -101,10 +109,13 @@ fun ImageCropScreen(
                             val att = attachment ?: return@Button
                             saving = true
                             scope.launch {
-                                val ok = withContext(Dispatchers.IO) {
+                                val errorMsg: String? = withContext(Dispatchers.IO) {
                                     runCatching {
+                                        if (!vm.repo.isAttachmentParentEditable(att.taskId)) {
+                                            return@runCatching "所属任务已移入回收站或已删除，未保存裁剪"
+                                        }
                                         val cropped = synchronized(bitmapLock) {
-                                            if (bmp.isRecycled) return@runCatching false
+                                            if (bmp.isRecycled) return@runCatching "图片资源已释放，请重试"
                                             val x = (bmp.width * leftFrac).toInt().coerceIn(0, bmp.width - 1)
                                             val y = (bmp.height * topFrac).toInt().coerceIn(0, bmp.height - 1)
                                             val w = (bmp.width * (rightFrac - leftFrac)).toInt().coerceIn(1, bmp.width - x)
@@ -122,7 +133,7 @@ fun ImageCropScreen(
                                         val compressedOk = try {
                                             if (cropped === bmp) {
                                                 synchronized(bitmapLock) {
-                                                    if (bmp.isRecycled) return@runCatching false
+                                                    if (bmp.isRecycled) return@runCatching "图片资源已释放，请重试"
                                                     FileOutputStream(croppedFile).use { fos ->
                                                         if (isPng) bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
                                                         else bmp.compress(Bitmap.CompressFormat.JPEG, 85, fos)
@@ -141,9 +152,9 @@ fun ImageCropScreen(
                                         }
                                         if (!compressedOk || !croppedFile.exists() || croppedFile.length() <= 0L) {
                                             runCatching { croppedFile.delete() }
-                                            return@runCatching false
+                                            return@runCatching "裁剪保存失败"
                                         }
-                                        try {
+                                        val updated = try {
                                             vm.repo.updateAttachment(
                                                 att.copy(
                                                     filePath = croppedFile.absolutePath,
@@ -154,18 +165,22 @@ fun ImageCropScreen(
                                             runCatching { croppedFile.delete() }
                                             throw t
                                         }
+                                        if (!updated) {
+                                            runCatching { croppedFile.delete() }
+                                            return@runCatching "所属任务已移入回收站或附件已失效，未保存裁剪"
+                                        }
                                         if (oldFile.absolutePath != croppedFile.absolutePath) {
                                             runCatching { oldFile.delete() }
                                         }
-                                        true
-                                    }.getOrDefault(false)
+                                        null
+                                    }.getOrElse { "裁剪保存失败" }
                                 }
                                 saving = false
-                                if (ok) {
+                                if (errorMsg == null) {
                                     vm.showMessage("图片裁剪已保存")
                                     onBack()
                                 } else {
-                                    vm.showMessage("裁剪保存失败")
+                                    vm.showMessage(errorMsg)
                                 }
                             }
                         },

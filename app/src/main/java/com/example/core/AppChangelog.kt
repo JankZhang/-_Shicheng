@@ -21,6 +21,22 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.7.9",
+            versionCode = 233,
+            releaseTime = "2026-12-31 04:05",
+            headline = "第三十四轮全链路逻辑优化：附件裁剪防误删、专注押注冻结防双花、备份恢复线程安全与小组件撤销清理、离线专注恢复加固、日历搜索交集修复及年报日记墙异步化",
+            items = listOf(
+                ChangelogItem("修复", "图片附件裁剪（ImageCropScreen）与仓库更新（updateAttachment）改为返回布尔结果并校验父任务可编辑状态：若父任务已移入回收站或附件失效，自动回滚清理新裁剪文件并保留原图，避免静默失败后误删原图与遗留孤儿文件"),
+                ChangelogItem("修复", "专注押注（拾光豆）进行中余额实时冻结（activeHeldStakeBeans 计入 rewardWalletFlow、犒劳小店兑换与印章解锁校验），并在番茄钟/倒计时各类启动入口启动前通过数据库权威余额二次复核押注额，彻底杜绝进行中双花透支及余额不足误开跑"),
+                ChangelogItem("修复", "备份恢复前置/后置回调（onBeforeRestore / onRestored）支持挂起并显式切回主线程执行 FocusEngine 重置与声景重载，消除 IO 线程并发修改主线程专有字段的竞态风险；恢复前同步取消并清空桌面小组件 6.5 秒任务撤销条，防止旧库 ID 误写新数据"),
+                ChangelogItem("优化", "专注引擎后台被杀后的离线到时恢复（restoreRuntimeSnapshot）补齐 phaseCompleting 并发保护、异步落库完成后再清除运行快照（附带 sessionGeneration 校验），并在连跑休息离线到期后复核下一项任务的有效性与前置依赖锁"),
+                ChangelogItem("修复", "日历搜索（CalendarSearchEngine）在开启「仅选中日」筛选并输入其他日期关键词时，日程分支同步执行日期交集校验，与任务搜索分支保持严格一致的 AND 过滤语义"),
+                ChangelogItem("修复", "倒计时桌面小组件配置页（CountdownWidgetConfigActivity）加载活跃倒计时后自动识别原绑定已删或回收站中的失效 ID 并回退为「自动跟随」模式，附带明确提示且防止点击应用时回写失效 ID"),
+                ChangelogItem("修复", "桌面习惯小组件点击打卡（handleHabitCheckIn）先校验习惯未归档/未进回收站并待 repository.checkInHabit 实际返回 CHECKED_IN 后再触发震动反馈，消除过期小组件视图误震动；同步将小组件快捷倒计时切换为 startCountdownAndWait"),
+                ChangelogItem("优化", "统计页「年」视图的拾光复盘日记墙改为折叠态门控 + Dispatchers.Default 异步构建（produceState），并将关键词搜索过滤从全年重计算中解耦，避免主线程卡顿掉帧")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.7.8",
             versionCode = 232,
             releaseTime = "2026-12-31 03:35",

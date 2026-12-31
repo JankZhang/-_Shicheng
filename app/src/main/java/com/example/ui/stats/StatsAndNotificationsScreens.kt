@@ -1259,35 +1259,55 @@ fun StatsScreen(
                         }
 
                         StatsPeriodGranularity.YEAR -> {
-                            val yearWallEntries = remember(
-                                tasks, completedTaskRecords, focusSessions, habits, habitLogs,
-                                prefs.eveningReflectionsJson, prefs.unplannedWinsJson, prefs.notToDoJson,
-                                selectedYear, reflectionWallQuery
+                            val yearWallExpanded = expandedSections[StatsSectionId.REFLECTION_JOURNAL_WALL] == true
+                            val rawYearWallEntries by produceState<List<com.example.core.ReflectionWallEntry>>(
+                                initialValue = emptyList(),
+                                key1 = yearWallExpanded,
+                                key2 = selectedYear,
+                                key3 = Pair(baseStatsKey, Triple(prefs.eveningReflectionsJson, prefs.unplannedWinsJson, prefs.notToDoJson))
                             ) {
-                                com.example.core.DisciplinePlusEngine.buildReflectionJournalWall(
-                                    tasks = tasks,
-                                    completedRecords = completedTaskRecords,
-                                    focusSessions = focusSessions,
-                                    habits = habits,
-                                    habitLogs = habitLogs,
-                                    reflectionsJson = prefs.eveningReflectionsJson,
-                                    unplannedWinsJson = prefs.unplannedWinsJson,
-                                    notToDoJson = prefs.notToDoJson,
-                                    year = selectedYear,
-                                    month = null,
-                                    query = reflectionWallQuery
-                                )
+                                value = if (!yearWallExpanded) {
+                                    emptyList()
+                                } else {
+                                    withContext(Dispatchers.Default) {
+                                        com.example.core.DisciplinePlusEngine.buildReflectionJournalWall(
+                                            tasks = tasks,
+                                            completedRecords = completedTaskRecords,
+                                            focusSessions = focusSessions,
+                                            habits = habits,
+                                            habitLogs = habitLogs,
+                                            reflectionsJson = prefs.eveningReflectionsJson,
+                                            unplannedWinsJson = prefs.unplannedWinsJson,
+                                            notToDoJson = prefs.notToDoJson,
+                                            year = selectedYear,
+                                            month = null,
+                                            query = ""
+                                        )
+                                    }
+                                }
+                            }
+                            val yearWallEntries = remember(rawYearWallEntries, reflectionWallQuery) {
+                                val cleanQuery = reflectionWallQuery.trim()
+                                if (cleanQuery.isEmpty()) {
+                                    rawYearWallEntries
+                                } else {
+                                    rawYearWallEntries.filter { entry ->
+                                        entry.dateIso.contains(cleanQuery, ignoreCase = true) ||
+                                            entry.note.contains(cleanQuery, ignoreCase = true) ||
+                                            entry.wins.any { it.contains(cleanQuery, ignoreCase = true) } ||
+                                            entry.keptNotToDo.any { it.contains(cleanQuery, ignoreCase = true) }
+                                    }
+                                }
                             }
                             CollapsibleStatsCard(
                                 id = StatsSectionId.REFLECTION_JOURNAL_WALL,
                                 title = "拾光复盘日记墙",
                                 icon = Icons.Default.MenuBook,
                                 accent = BrandTeal,
-                                summaryBadge = "${yearWallEntries.size} 篇",
-                                isExpanded = expandedSections[StatsSectionId.REFLECTION_JOURNAL_WALL] == true,
+                                summaryBadge = if (yearWallExpanded) "${yearWallEntries.size} 篇" else "点击展开",
+                                isExpanded = yearWallExpanded,
                                 onToggle = {
-                                    expandedSections[StatsSectionId.REFLECTION_JOURNAL_WALL] =
-                                        !(expandedSections[StatsSectionId.REFLECTION_JOURNAL_WALL] == true)
+                                    expandedSections[StatsSectionId.REFLECTION_JOURNAL_WALL] = !yearWallExpanded
                                 }
                             ) {
                                 ReflectionJournalWallCard(

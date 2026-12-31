@@ -12,6 +12,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext
@@ -26,11 +27,16 @@ class AppContainer(context: Context) {
         db = db,
         prefs = prefs,
         onBeforeRestore = {
-            focusEngine.resetForBackupRestore()
+            widgetUpdateBus.clearTaskUndoState()
+            withContext(Dispatchers.Main.immediate) {
+                focusEngine.resetForBackupRestore()
+            }
             reminderScheduler.cancelAllScheduledAlarmsAndWork()
         },
         onRestored = {
-            focusEngine.reloadSoundPreferences()
+            withContext(Dispatchers.Main.immediate) {
+                focusEngine.reloadSoundPreferences()
+            }
             reminderScheduler.scheduleDebouncedRebuild()
             containerScope.launch {
                 RitualReminderScheduler.syncAll(appContext, prefs.getSnapshot())

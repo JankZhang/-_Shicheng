@@ -111,6 +111,17 @@ data class FocusUiState(
         get() = if (hasNextSprintItem) sprintQueue[sprintIndex + 1] else null
 
     /**
+     * Beans actively staked by an in-progress Pomodoro or Countdown (before completion settlement),
+     * held from the spendable wallet so they cannot be double-spent mid-session.
+     */
+    val activeHeldStakeBeans: Int
+        get() = if (
+            pendingCompletion == null &&
+            activeStakeBeans > 0 &&
+            (phase == FocusPhase.FOCUSING || phase == FocusPhase.COUNTDOWN)
+        ) activeStakeBeans else 0
+
+    /**
      * App blocking is active while Focusing / Stopwatch / Countdown / Flowtime Overtime, and optionally during
      * ShortBreak / LongBreak when user explicitly enables breakKeepBlocking to prevent short-video drift.
      */
@@ -632,20 +643,42 @@ class FocusEngine(
         }
     }
 
+    private suspend fun resolveAffordableStakeBeans(
+        requestedStake: Int,
+        pref: com.example.data.local.AppPreferences
+    ): Pair<Int, String?> {
+        if (requestedStake <= 0) return 0 to null
+        val available = repository.computeAvailableRewardBeans(pref, activeHeldStakeBeans = 0)
+        if (available >= requestedStake) return requestedStake to null
+        val adjusted = available.coerceIn(0, requestedStake)
+        val notice = if (adjusted <= 0) {
+            "当前可用拾光豆不足，已自动取消本轮押注"
+        } else {
+            "当前可用拾光豆仅剩 $adjusted 颗，已将本轮押注自动调整为 $adjusted 颗"
+        }
+        return adjusted to notice
+    }
+
     fun startPomodoro(
         taskId: Long? = _state.value.boundTaskId,
         taskTitle: String? = _state.value.boundTaskTitle,
         onStarted: (() -> Unit)? = null
     ) {
+        val startGen = sessionGeneration.incrementAndGet()
+        val requestedStake = _state.value.activeStakeBeans
         scope.launch {
             val p = prefs.getSnapshot()
+            val (effectiveStake, stakeNotice) = resolveAffordableStakeBeans(requestedStake, p)
+            if (sessionGeneration.get() != startGen) return@launch
             startTimedPhase(
                 phase = FocusPhase.FOCUSING,
                 durationSeconds = p.focusPomodoroMinutes * 60,
                 taskId = taskId,
                 taskTitle = taskTitle,
-                resetSessionCount = _state.value.phase == FocusPhase.IDLE
+                resetSessionCount = _state.value.phase == FocusPhase.IDLE,
+                overrideStakeBeans = effectiveStake
             )
+            stakeNotice?.let { showSprintToast(it) }
             onStarted?.invoke()
         }
     }
@@ -654,15 +687,22 @@ class FocusEngine(
         taskId: Long? = _state.value.boundTaskId,
         taskTitle: String? = _state.value.boundTaskTitle
     ) {
+        val (startGen, requestedStake) = withContext(Dispatchers.Main.immediate) {
+            sessionGeneration.incrementAndGet() to _state.value.activeStakeBeans
+        }
         val p = prefs.getSnapshot()
+        val (effectiveStake, stakeNotice) = resolveAffordableStakeBeans(requestedStake, p)
         withContext(Dispatchers.Main.immediate) {
+            if (sessionGeneration.get() != startGen) return@withContext
             startTimedPhase(
                 phase = FocusPhase.FOCUSING,
                 durationSeconds = p.focusPomodoroMinutes * 60,
                 taskId = taskId,
                 taskTitle = taskTitle,
-                resetSessionCount = _state.value.phase == FocusPhase.IDLE
+                resetSessionCount = _state.value.phase == FocusPhase.IDLE,
+                overrideStakeBeans = effectiveStake
             )
+            stakeNotice?.let { showSprintToast(it) }
         }
     }
 
@@ -700,14 +740,64 @@ class FocusEngine(
         taskTitle: String? = _state.value.boundTaskTitle
     ) {
         if (minutes <= 0) return
-        startTimedPhase(
-            phase = FocusPhase.COUNTDOWN,
-            durationSeconds = minutes * 60,
-            taskId = taskId,
-            taskTitle = taskTitle?.takeIf { it.isNotBlank() },
-            resetSessionCount = false,
-            isMicroStart = false
-        )
+        val requestedStake = _state.value.activeStakeBeans
+        if (requestedStake <= 0) {
+            startTimedPhase(
+                phase = FocusPhase.COUNTDOWN,
+                durationSeconds = minutes * 60,
+                taskId = taskId,
+                taskTitle = taskTitle?.takeIf { it.isNotBlank() },
+                resetSessionCount = false,
+                isMicroStart = false,
+                overrideStakeBeans = 0
+            )
+            return
+        }
+        val startGen = sessionGeneration.incrementAndGet()
+        scope.launch {
+            val p = prefs.getSnapshot()
+            val (effectiveStake, stakeNotice) = resolveAffordableStakeBeans(requestedStake, p)
+            if (sessionGeneration.get() != startGen) return@launch
+            startTimedPhase(
+                phase = FocusPhase.COUNTDOWN,
+                durationSeconds = minutes * 60,
+                taskId = taskId,
+                taskTitle = taskTitle?.takeIf { it.isNotBlank() },
+                resetSessionCount = false,
+                isMicroStart = false,
+                overrideStakeBeans = effectiveStake
+            )
+            stakeNotice?.let { showSprintToast(it) }
+        }
+    }
+
+    suspend fun startCountdownAndWait(
+        minutes: Int,
+        taskId: Long? = _state.value.boundTaskId,
+        taskTitle: String? = _state.value.boundTaskTitle
+    ) {
+        if (minutes <= 0) return
+        val (startGen, requestedStake) = withContext(Dispatchers.Main.immediate) {
+            sessionGeneration.incrementAndGet() to _state.value.activeStakeBeans
+        }
+        val (effectiveStake, stakeNotice) = if (requestedStake > 0) {
+            resolveAffordableStakeBeans(requestedStake, prefs.getSnapshot())
+        } else {
+            0 to null
+        }
+        withContext(Dispatchers.Main.immediate) {
+            if (sessionGeneration.get() != startGen) return@withContext
+            startTimedPhase(
+                phase = FocusPhase.COUNTDOWN,
+                durationSeconds = minutes * 60,
+                taskId = taskId,
+                taskTitle = taskTitle?.takeIf { it.isNotBlank() },
+                resetSessionCount = false,
+                isMicroStart = false,
+                overrideStakeBeans = effectiveStake
+            )
+            stakeNotice?.let { showSprintToast(it) }
+        }
     }
 
     /**
@@ -736,7 +826,8 @@ class FocusEngine(
         taskId: Long?,
         taskTitle: String?,
         resetSessionCount: Boolean,
-        isMicroStart: Boolean = false
+        isMicroStart: Boolean = false,
+        overrideStakeBeans: Int? = null
     ) {
         sessionGeneration.incrementAndGet()
         phaseCompleting = false
@@ -756,7 +847,11 @@ class FocusEngine(
             boundTaskId = sanitizeBoundTaskId(taskId),
             boundTaskTitle = taskTitle,
             isMicroStart = isMicroStart,
-            activeStakeBeans = if (isMicroStart || (phase != FocusPhase.FOCUSING && phase != FocusPhase.COUNTDOWN)) 0 else _state.value.activeStakeBeans,
+            activeStakeBeans = if (isMicroStart || (phase != FocusPhase.FOCUSING && phase != FocusPhase.COUNTDOWN)) {
+                0
+            } else {
+                (overrideStakeBeans ?: _state.value.activeStakeBeans).coerceIn(0, 50)
+            },
             pendingCompletion = null
         )
         if (!_state.value.isBlockingEligible) {
@@ -2493,7 +2588,6 @@ class FocusEngine(
         if (phase != FocusPhase.STOPWATCH && phase != FocusPhase.FLOW_OVERTIME && savedTargetMs > 0L && totalElapsedMs >= savedTargetMs) {
             // Timed session already finished while app was killed; record completion, settle stakes,
             // and surface pendingCompletion so Pomodoro counts & Sprint queues remain intact.
-            clearRuntimeSnapshot()
             if (phase == FocusPhase.FOCUSING || phase == FocusPhase.COUNTDOWN) {
                 val effectiveSecs = (savedTargetMs / 1000L).toInt().coerceAtLeast(1)
                 val modeInt = if (phase == FocusPhase.COUNTDOWN) 2 else 0
@@ -2518,59 +2612,67 @@ class FocusEngine(
                     continueSoundOutsideFullscreen = loadSavedContinueOutside()
                 )
                 val restoreGen = sessionGeneration.get()
+                phaseCompleting = true
                 scope.launch {
-                    val entity = FocusSessionEntity(
-                        mode = modeInt,
-                        taskId = savedTaskId,
-                        taskTitleSnapshot = savedTaskTitle,
-                        startedAt = savedStartedWall,
-                        finishedAt = finishedWall,
-                        effectiveSeconds = effectiveSecs,
-                        completed = true
-                    )
-                    val insertedId = repository.recordFocusSession(entity)
-                    val p = prefs.getSnapshot()
-                    val stakeMsg = settleStakeOnCompletion(savedStakeBeans, effectiveSecs, p.stakeRecoveryPoolBeans)
-                    if (sessionGeneration.get() == restoreGen) {
-                        lastCompletedSessionEntity = entity.copy(id = insertedId)
-                        val completion = if (phase == FocusPhase.FOCUSING) {
-                            val isLong = newPomodoros % p.focusLongBreakInterval.coerceAtLeast(1) == 0
-                            val nextBreakPhase = if (isLong) FocusPhase.LONG_BREAK else FocusPhase.SHORT_BREAK
-                            val nextBreakDur = if (isLong) p.focusLongBreakMinutes * 60 else p.focusShortBreakMinutes * 60
-                            FocusPhaseCompletion(
-                                completedPhase = FocusPhase.FOCUSING,
-                                suggestedNextPhase = nextBreakPhase,
-                                suggestedNextDurationSeconds = nextBreakDur,
-                                hasNextSprintTask = restoredCur.hasNextSprintItem,
-                                nextSprintTaskTitle = restoredCur.nextSprintItem?.taskTitle,
-                                completedAtMillis = finishedWall,
-                                lastCompletedEffectiveSeconds = effectiveSecs
-                            )
-                        } else if (savedMicroStart) {
-                            FocusPhaseCompletion(
-                                completedPhase = FocusPhase.COUNTDOWN,
-                                suggestedNextPhase = FocusPhase.FOCUSING,
-                                suggestedNextDurationSeconds = p.focusPomodoroMinutes * 60,
-                                isMicroStart = true,
-                                completedAtMillis = finishedWall,
-                                lastCompletedEffectiveSeconds = effectiveSecs
-                            )
-                        } else {
-                            FocusPhaseCompletion(
-                                completedPhase = FocusPhase.COUNTDOWN,
-                                suggestedNextPhase = null,
-                                suggestedNextDurationSeconds = 0,
-                                isMicroStart = false,
-                                completedAtMillis = finishedWall,
-                                lastCompletedEffectiveSeconds = effectiveSecs
+                    try {
+                        val entity = FocusSessionEntity(
+                            mode = modeInt,
+                            taskId = savedTaskId,
+                            taskTitleSnapshot = savedTaskTitle,
+                            startedAt = savedStartedWall,
+                            finishedAt = finishedWall,
+                            effectiveSeconds = effectiveSecs,
+                            completed = true
+                        )
+                        val insertedId = repository.recordFocusSession(entity)
+                        val p = prefs.getSnapshot()
+                        val stakeMsg = settleStakeOnCompletion(savedStakeBeans, effectiveSecs, p.stakeRecoveryPoolBeans)
+                        if (sessionGeneration.get() == restoreGen) {
+                            clearRuntimeSnapshot()
+                            lastCompletedSessionEntity = entity.copy(id = insertedId)
+                            val completion = if (phase == FocusPhase.FOCUSING) {
+                                val isLong = newPomodoros % p.focusLongBreakInterval.coerceAtLeast(1) == 0
+                                val nextBreakPhase = if (isLong) FocusPhase.LONG_BREAK else FocusPhase.SHORT_BREAK
+                                val nextBreakDur = if (isLong) p.focusLongBreakMinutes * 60 else p.focusShortBreakMinutes * 60
+                                FocusPhaseCompletion(
+                                    completedPhase = FocusPhase.FOCUSING,
+                                    suggestedNextPhase = nextBreakPhase,
+                                    suggestedNextDurationSeconds = nextBreakDur,
+                                    hasNextSprintTask = restoredCur.hasNextSprintItem,
+                                    nextSprintTaskTitle = restoredCur.nextSprintItem?.taskTitle,
+                                    completedAtMillis = finishedWall,
+                                    lastCompletedEffectiveSeconds = effectiveSecs
+                                )
+                            } else if (savedMicroStart) {
+                                FocusPhaseCompletion(
+                                    completedPhase = FocusPhase.COUNTDOWN,
+                                    suggestedNextPhase = FocusPhase.FOCUSING,
+                                    suggestedNextDurationSeconds = p.focusPomodoroMinutes * 60,
+                                    isMicroStart = true,
+                                    completedAtMillis = finishedWall,
+                                    lastCompletedEffectiveSeconds = effectiveSecs
+                                )
+                            } else {
+                                FocusPhaseCompletion(
+                                    completedPhase = FocusPhase.COUNTDOWN,
+                                    suggestedNextPhase = null,
+                                    suggestedNextDurationSeconds = 0,
+                                    isMicroStart = false,
+                                    completedAtMillis = finishedWall,
+                                    lastCompletedEffectiveSeconds = effectiveSecs
+                                )
+                            }
+                            enterPendingCompletion(
+                                cur = restoredCur.copy(lastStakeOutcomeMessage = stakeMsg),
+                                completion = completion
                             )
                         }
-                        enterPendingCompletion(
-                            cur = restoredCur.copy(lastStakeOutcomeMessage = stakeMsg),
-                            completion = completion
-                        )
+                        onWidgetTick()
+                    } finally {
+                        if (sessionGeneration.get() == restoreGen) {
+                            phaseCompleting = false
+                        }
                     }
-                    onWidgetTick()
                 }
             } else if (phase == FocusPhase.SHORT_BREAK || phase == FocusPhase.LONG_BREAK) {
                 val finishedWall = (savedStartedWall + savedTargetMs).coerceAtMost(nowWall)
@@ -2593,23 +2695,51 @@ class FocusEngine(
                     continueSoundOutsideFullscreen = loadSavedContinueOutside()
                 )
                 val restoreGen = sessionGeneration.get()
+                phaseCompleting = true
                 scope.launch {
-                    val p = prefs.getSnapshot()
-                    if (sessionGeneration.get() == restoreGen) {
-                        enterPendingCompletion(
-                            cur = restoredCur.copy(breakKeepBlocking = p.breakKeepBlockingEnabled),
-                            completion = FocusPhaseCompletion(
-                                completedPhase = phase,
-                                suggestedNextPhase = FocusPhase.FOCUSING,
-                                suggestedNextDurationSeconds = p.focusPomodoroMinutes * 60,
-                                hasNextSprintTask = restoredCur.hasNextSprintItem,
-                                nextSprintTaskTitle = restoredCur.nextSprintItem?.taskTitle,
-                                completedAtMillis = finishedWall
-                            )
-                        )
+                    try {
+                        val p = prefs.getSnapshot()
+                        val hadPendingSprint = restoredCur.nextSprintItem != null
+                        val resolvedNext = if (hadPendingSprint) {
+                            withContext(Dispatchers.IO) {
+                                findNextRunnableSprintItem(restoredCur.sprintQueue, restoredCur.sprintIndex + 1)
+                            }
+                        } else null
+                        if (sessionGeneration.get() == restoreGen) {
+                            clearRuntimeSnapshot()
+                            val sprintExhausted = hadPendingSprint && resolvedNext == null
+                            if (sprintExhausted) {
+                                _state.value = restoredCur.copy(
+                                    sprintQueue = emptyList(),
+                                    sprintIndex = 0,
+                                    breakKeepBlocking = p.breakKeepBlockingEnabled
+                                )
+                                phaseCompleting = false
+                                stopAndReset(recordAsCompleted = false)
+                                showSprintToast("剩余连跑任务均已完成、归档或受前置任务锁定，连跑已结束")
+                            } else {
+                                enterPendingCompletion(
+                                    cur = restoredCur.copy(breakKeepBlocking = p.breakKeepBlockingEnabled),
+                                    completion = FocusPhaseCompletion(
+                                        completedPhase = phase,
+                                        suggestedNextPhase = FocusPhase.FOCUSING,
+                                        suggestedNextDurationSeconds = p.focusPomodoroMinutes * 60,
+                                        hasNextSprintTask = resolvedNext != null,
+                                        nextSprintTaskTitle = resolvedNext?.second?.taskTitle,
+                                        completedAtMillis = finishedWall
+                                    )
+                                )
+                            }
+                        }
+                        onWidgetTick()
+                    } finally {
+                        if (sessionGeneration.get() == restoreGen) {
+                            phaseCompleting = false
+                        }
                     }
-                    onWidgetTick()
                 }
+            } else {
+                clearRuntimeSnapshot()
             }
             return
         }

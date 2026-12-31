@@ -61,6 +61,11 @@ class WidgetUpdateBus(private val context: Context) {
         }
     }
 
+    fun clearTaskUndoState() {
+        cancelTaskUndoAutoDismiss()
+        WidgetInstanceStore.clearTaskUndo()
+    }
+
     fun refreshFocusWidgetOnly() {
         scope.launch {
             refreshFocusAndQuickAddNow()
@@ -1348,16 +1353,16 @@ class WidgetActionReceiver : BroadcastReceiver() {
                             }
                         } else {
                             val mins = app.container.prefs.getSnapshot().focusCountdownMinutes.coerceAtLeast(1)
-                            withContext(Dispatchers.Main) {
-                                resolved.unboundNotice?.let { notice ->
+                            resolved.unboundNotice?.let { notice ->
+                                withContext(Dispatchers.Main) {
                                     android.widget.Toast.makeText(context.applicationContext, notice, android.widget.Toast.LENGTH_SHORT).show()
                                 }
-                                app.container.focusEngine.startCountdown(
-                                    minutes = mins,
-                                    taskId = resolved.taskId,
-                                    taskTitle = resolved.taskTitle
-                                )
                             }
+                            app.container.focusEngine.startCountdownAndWait(
+                                minutes = mins,
+                                taskId = resolved.taskId,
+                                taskTitle = resolved.taskTitle
+                            )
                         }
                         bus.refreshFocusAndQuickAddNow()
                     }
@@ -1440,13 +1445,13 @@ class WidgetActionReceiver : BroadcastReceiver() {
     }
 
     private suspend fun handleHabitCheckIn(context: Context, app: ShichengApp, id: Long) {
-        var didVibrate = false
         val pref = app.container.prefs.getSnapshot()
+        var feedbackPlan: com.example.ui.habits.HabitCheckInPlan? = null
         if (pref.habitHapticsEnabled) {
             val today = DateTimeUtil.today()
             val habitDao = app.container.db.habitDao()
             val target = habitDao.getHabitById(id)
-            if (target != null) {
+            if (target != null && !target.isArchived && !target.isTrashed && target.purgedAt == null) {
                 val targetLogs = habitDao.getLogsForHabitOnce(target.id)
                 val targetFreezes = habitDao.getFreezesForHabitOnce(target.id)
                 val st = HabitStatsEngine.computeStats(
@@ -1463,29 +1468,30 @@ class WidgetActionReceiver : BroadcastReceiver() {
                     val activeChecked = activeHabits.count { h ->
                         HabitStatsEngine.isLogCompleted(h, todayLogByHabit[h.id])
                     }
-                    val plan = HabitCheckInFeedbackPlanner.planCheckInFeedback(
+                    feedbackPlan = HabitCheckInFeedbackPlanner.planCheckInFeedback(
                         habit = target,
                         stats = st,
                         activeTodayCheckedCount = activeChecked,
                         activeTotalCount = activeHabits.size.coerceAtLeast(1)
                     )
-                    val appCtx = context.applicationContext
-                    if (plan.willComplete) {
-                        HabitHaptics.triggerHabitComplete(
-                            context = appCtx,
-                            view = null,
-                            isMilestone = plan.achievementEvent?.isMilestone == true,
-                            enabled = true
-                        )
-                    } else {
-                        HabitHaptics.triggerStepTick(context = appCtx, view = null, enabled = true)
-                    }
-                    didVibrate = true
                 }
             }
         }
-        app.container.repository.checkInHabit(id)
-        if (didVibrate) delay(420L)
+        val checkInResult = app.container.repository.checkInHabit(id)
+        if (checkInResult == com.example.data.repository.ShichengRepository.HabitCheckInResult.CHECKED_IN && feedbackPlan != null) {
+            val appCtx = context.applicationContext
+            if (feedbackPlan.willComplete) {
+                HabitHaptics.triggerHabitComplete(
+                    context = appCtx,
+                    view = null,
+                    isMilestone = feedbackPlan.achievementEvent?.isMilestone == true,
+                    enabled = true
+                )
+            } else {
+                HabitHaptics.triggerStepTick(context = appCtx, view = null, enabled = true)
+            }
+            delay(420L)
+        }
     }
 
     companion object {

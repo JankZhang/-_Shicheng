@@ -619,8 +619,9 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
                 notToDoJson = it.notToDoJson,
                 unlockedSealIdsCsv = it.unlockedSealIdsCsv
             )
-        }.distinctUntilChanged()
-    ) { data, pref ->
+        }.distinctUntilChanged(),
+        focusState.map { it.activeHeldStakeBeans }.distinctUntilChanged()
+    ) { data, pref, liveHeldStake ->
         MotivationAdvancedEngine.computeRewardWallet(
             tasks = data.tasks,
             focusSessions = data.focusSessions,
@@ -629,7 +630,7 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
             redemptionsJson = pref.rewardRedemptionsJson,
             unplannedWinsJson = pref.unplannedWinsJson,
             extraBonusBeans = pref.stakeBonusBeansEarned,
-            heldStakeBeans = pref.stakeRecoveryPoolBeans,
+            heldStakeBeans = pref.stakeRecoveryPoolBeans + liveHeldStake,
             habits = data.habits,
             completedRecords = data.completedTaskRecords,
             notToDoJson = pref.notToDoJson,
@@ -654,6 +655,7 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
         val snapPrefs = prefs.getSnapshot()
         val wallet = awaitCurrentRewardWallet()
         val sealSpend = com.example.core.DisciplinePlusEngine.totalSealBeansSpent(snapPrefs.unlockedSealIdsCsv)
+        val totalHeldStake = snapPrefs.stakeRecoveryPoolBeans + focusEngine.state.value.activeHeldStakeBeans
         return prefs.redeemRewardIfAffordable(
             itemId = item.id,
             title = item.title,
@@ -661,7 +663,7 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
             cost = item.cost,
             totalEarned = wallet.totalEarned,
             sealSpend = sealSpend,
-            heldStakeBeans = snapPrefs.stakeRecoveryPoolBeans
+            heldStakeBeans = totalHeldStake
         )
     }
 
@@ -671,11 +673,12 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
     ): Boolean {
         val snapPrefs = prefs.getSnapshot()
         val wallet = awaitCurrentRewardWallet()
+        val totalHeldStake = snapPrefs.stakeRecoveryPoolBeans + focusEngine.state.value.activeHeldStakeBeans
         return prefs.unlockSealIfAffordable(
             sealId = seal.id,
             sealCostBeans = seal.costBeans,
             totalEarned = wallet.totalEarned,
-            heldStakeBeans = snapPrefs.stakeRecoveryPoolBeans,
+            heldStakeBeans = totalHeldStake,
             autoEquip = autoEquip
         )
     }

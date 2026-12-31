@@ -53,7 +53,7 @@ class BackupExportManager(
     private val db: ShichengDatabase,
     private val prefs: PreferencesRepository,
     private val onBeforeRestore: suspend () -> Unit = {},
-    private val onRestored: () -> Unit
+    private val onRestored: suspend () -> Unit
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val backupOpMutex = Mutex()

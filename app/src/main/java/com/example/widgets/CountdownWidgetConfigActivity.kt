@@ -165,6 +165,14 @@ private fun CountdownWidgetConfigScreen(
     val atmosphere = LocalShichengAtmosphere.current
     var selectedId by remember { mutableLongStateOf(initialSelectedId) }
     var useCardTheme by remember { mutableStateOf(initialUseCardTheme) }
+    var staleBoundFallbackNotice by remember { mutableStateOf(false) }
+
+    LaunchedEffect(loaded, countdowns) {
+        if (loaded && selectedId > 0L && countdowns.none { it.first.id == selectedId }) {
+            selectedId = -1L
+            staleBoundFallbackNotice = true
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -193,7 +201,15 @@ private fun CountdownWidgetConfigScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Button(
-                        onClick = { onConfirm(selectedId, useCardTheme) },
+                        enabled = loaded,
+                        onClick = {
+                            val effectiveId = if (selectedId > 0L && countdowns.none { it.first.id == selectedId }) {
+                                -1L
+                            } else {
+                                selectedId
+                            }
+                            onConfirm(effectiveId, useCardTheme)
+                        },
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -223,6 +239,24 @@ private fun CountdownWidgetConfigScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                if (staleBoundFallbackNotice) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("countdown_widget_stale_fallback_notice")
+                        ) {
+                            Text(
+                                text = "原绑定的倒计时已删除或位于回收站中，已自动切换为「自动跟随」模式。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                            )
+                        }
+                    }
+                }
                 item {
                     Surface(
                         shape = RoundedCornerShape(18.dp),

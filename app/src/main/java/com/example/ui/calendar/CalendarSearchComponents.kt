@@ -188,13 +188,16 @@ object CalendarSearchEngine {
         val results = mutableListOf<CalendarSearchResultItem>()
 
         if (scope == CalendarSearchScope.ALL || scope == CalendarSearchScope.EVENTS) {
+            val conflictingDateFilter = dateFilter == CalendarDateFilter.SELECTED_DATE &&
+                parsedDates.isNotEmpty() &&
+                parsedDates.any { it != selectedDate }
             val targetDateConstraint: DateYmd? = when {
                 dateFilter == CalendarDateFilter.SELECTED_DATE -> selectedDate
                 parsedDates.size == 1 -> parsedDates.first()
                 else -> null
             }
 
-            events.asSequence()
+            if (!conflictingDateFilter) events.asSequence()
                 .filter { !it.isTrashed && !com.example.core.TimeboxEventUtil.isTaskTimeboxEvent(it) }
                 .forEach { ev ->
                     if (nonDateTextTokens.isNotEmpty()) {
