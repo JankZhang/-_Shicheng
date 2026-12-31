@@ -21,6 +21,18 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.8.2",
+            versionCode = 236,
+            releaseTime = "2026-12-31 06:28",
+            headline = "第三十七轮全链路逻辑优化：重复父任务防二次推进独立重复子任务、小组件撤销精准回滚防误伤同日记录、习惯提醒今日完成/跳过调度与预览对齐、系统日历重复日程单次例外解析",
+            items = listOf(
+                ChangelogItem("修复", "勾选完成重复父任务（toggleTaskCompletionInternal）时，自动跳过截止日已超前于父任务当期日期（subDate > curDate）的独立重复子任务，不再对其二次推进排期、误清未来闹钟或伪造未来期次的完成记录，彻底避免周期跳期与下游依赖提前解锁"),
+                ChangelogItem("修复", "桌面小组件撤销任务或子任务完成（restoreTaskSnapshotForUndo / restoreSubtaskSnapshotForUndo）时，优先仅删除当次对应的完成记录（completedRecordIdToDelete / previousDueAt），仅在无具体期次信息时回落清理今日记录；撤销前核对子任务排期是否实际变化并查库确认今日重复完成记录是否仍存在（getCompletedTaskRecordById），杜绝误删同日已完成记录、今日 MIT 完成快照与每周三件大事联动状态"),
+                ChangelogItem("修复", "习惯提醒单条/全量同步（HabitReminderWorkManager.syncHabit / syncAll）统一查询当日打卡与跳过日志并透传 skipToday，同时在今日打卡达成、数值增量达标、切换今日跳过及撤销习惯记录后同步重排提醒队列；习惯详情页提醒卡片（HabitDetailReminderCard）补齐「今日已跳过」状态感知与次日预览文案"),
+                ChangelogItem("优化", "系统日历同步（SystemCalendarSyncManager.syncNow）新增解析重复日程的单次修改与单次取消例外行（ORIGINAL_ID / ORIGINAL_INSTANCE_TIME / ORIGINAL_ALL_DAY），自动将例外日期按全天 UTC / 定时本地时区折算并合并入主日程的 exceptionDatesCsv（保留农历规则保护），同时清除独立修改例外行的冗余重复规则，消除单次改动或取消后在拾程日历中重复或幽灵显示的问题")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.8.1",
             versionCode = 235,
             releaseTime = "2026-12-31 05:35",

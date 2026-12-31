@@ -3434,6 +3434,7 @@ fun HabitDetailScreen(
                     habit = h,
                     freezes = freezes,
                     isTodayChecked = stats.isTodayChecked,
+                    isTodaySkipped = stats.isTodaySkipped,
                     notificationsGranted = perms.hasNotificationPermission,
                     accent = accent,
                     onRefreshPermissions = { vm.refreshPermissions() },

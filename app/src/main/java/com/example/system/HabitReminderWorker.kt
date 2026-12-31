@@ -341,8 +341,11 @@ object HabitReminderWorkManager {
             cancelForHabit(context, habitId)
             return null
         }
+        val todayIso = DateTimeUtil.today().toIsoString()
+        val todayLog = db.habitDao().getLogForDate(habitId, todayIso)
+        val skipToday = HabitStatsEngine.isLogCompleted(habit, todayLog) || todayLog?.isSkipped == true
         val freezes = db.habitDao().getFreezesForHabitOnce(habitId)
-        return scheduleForHabit(context, habit, freezes)
+        return scheduleForHabit(context, habit, freezes, skipToday = skipToday)
     }
 
     /**
@@ -354,17 +357,22 @@ object HabitReminderWorkManager {
             scheduledSignatures.clear()
         }
         val forceReschedule = force || !hasCompletedInitialSync.get()
+        val todayIso = DateTimeUtil.today().toIsoString()
         val habits = db.habitDao().getAllHabitsOnce()
+        val todayLogsByHabit = db.habitDao().getLogsForDateOnce(todayIso).associateBy { it.habitId }
         val freezesByHabit = db.habitDao().getAllFreezesOnce().groupBy { it.habitId }
         val presentIds = HashSet<Long>(habits.size)
         var scheduledCount = 0
         habits.forEach { h ->
             presentIds.add(h.id)
             if (!h.isArchived && !h.isTrashed && parseReminderTimes(h.reminderTimeHm).isNotEmpty()) {
+                val todayLog = todayLogsByHabit[h.id]
+                val skipToday = HabitStatsEngine.isLogCompleted(h, todayLog) || todayLog?.isSkipped == true
                 val next = scheduleForHabit(
                     context = context,
                     habit = h,
                     freezes = freezesByHabit[h.id].orEmpty(),
+                    skipToday = skipToday,
                     skipIfUnchanged = !forceReschedule
                 )
                 if (next != null) scheduledCount++

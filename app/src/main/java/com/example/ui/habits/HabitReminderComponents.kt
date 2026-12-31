@@ -56,6 +56,7 @@ fun HabitDetailReminderCard(
     habit: HabitEntity,
     freezes: List<HabitFreezeEntity>,
     isTodayChecked: Boolean,
+    isTodaySkipped: Boolean = false,
     notificationsGranted: Boolean,
     accent: Color,
     onRefreshPermissions: () -> Unit,
@@ -110,13 +111,13 @@ fun HabitDetailReminderCard(
         onUpdateReminder(csv)
     }
 
-    val nextTriggerMillis = remember(habit, freezes, isTodayChecked) {
+    val nextTriggerMillis = remember(habit, freezes, isTodayChecked, isTodaySkipped) {
         if (!isEnabled) null
         else HabitReminderWorkManager.computeNextTriggerMillis(
             habit = habit,
             freezes = freezes,
             nowMillis = System.currentTimeMillis(),
-            skipToday = isTodayChecked
+            skipToday = isTodayChecked || isTodaySkipped
         )
     }
 
@@ -169,8 +170,11 @@ fun HabitDetailReminderCard(
                         habit.isArchived -> "习惯已归档，恢复后将自动生效"
                         nextTriggerMillis != null -> {
                             val nextText = HabitReminderWorkManager.formatNextTriggerSummary(nextTriggerMillis)
-                            if (isTodayChecked) "今日已完成 · $nextText"
-                            else "$scheduleScopeLabel $displayTimes · $nextText"
+                            when {
+                                isTodayChecked -> "今日已完成 · $nextText"
+                                isTodaySkipped -> "今日已跳过 · $nextText"
+                                else -> "$scheduleScopeLabel $displayTimes · $nextText"
+                            }
                         }
                         else -> "$scheduleScopeLabel $displayTimes 提醒"
                     }

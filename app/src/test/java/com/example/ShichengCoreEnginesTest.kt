@@ -2104,6 +2104,117 @@ class ShichengCoreEnginesTest {
         )
         assertEquals(today.toMillisAt(20, 1), nextClose)
     }
+
+    @Test
+    fun systemCalendarSyncManager_foldsRecurringExceptionRowsIntoMasterExDates() {
+        val may1 = DateYmd(2026, 5, 1)
+        val may3 = DateYmd(2026, 5, 3)
+        val may5 = DateYmd(2026, 5, 5)
+        val may10 = DateYmd(2026, 5, 10)
+        val may12 = DateYmd(2026, 5, 12)
+
+        val rows = listOf(
+            // Rescheduled exception appearing BEFORE master in DTSTART ASC order (timed master 100)
+            com.example.system.SystemCalendarSyncManager.RawSystemEventRow(
+                sysId = 101L,
+                sysCalId = 1L,
+                title = "每日站会（改期）",
+                desc = "",
+                loc = "",
+                rawStartMs = may1.toMillisAt(8, 0),
+                rawEndMs = may1.toMillisAt(8, 30),
+                durationStr = null,
+                allDay = false,
+                rrule = "FREQ=DAILY",
+                rawExdate = null,
+                isCanceled = false,
+                originalId = 100L,
+                originalInstanceTimeMs = may3.toMillisAt(10, 0),
+                originalAllDay = false
+            ),
+            // Master timed recurring event (sysId = 100) with one pre-existing EXDATE (may1)
+            com.example.system.SystemCalendarSyncManager.RawSystemEventRow(
+                sysId = 100L,
+                sysCalId = 1L,
+                title = "每日站会",
+                desc = "",
+                loc = "",
+                rawStartMs = may1.toMillisAt(10, 0),
+                rawEndMs = 0L,
+                durationStr = "PT30M",
+                allDay = false,
+                rrule = "FREQ=DAILY",
+                rawExdate = "20260501T100000",
+                isCanceled = false,
+                originalId = null,
+                originalInstanceTimeMs = null,
+                originalAllDay = null
+            ),
+            // Canceled exception for master 100 on may5 (even with rawStartMs = 0)
+            com.example.system.SystemCalendarSyncManager.RawSystemEventRow(
+                sysId = 102L,
+                sysCalId = 1L,
+                title = "每日站会",
+                desc = "",
+                loc = "",
+                rawStartMs = 0L,
+                rawEndMs = 0L,
+                durationStr = null,
+                allDay = false,
+                rrule = null,
+                rawExdate = null,
+                isCanceled = true,
+                originalId = 100L,
+                originalInstanceTimeMs = may5.toMillisAt(10, 0),
+                originalAllDay = null
+            ),
+            // All-day master recurring event (sysId = 200)
+            com.example.system.SystemCalendarSyncManager.RawSystemEventRow(
+                sysId = 200L,
+                sysCalId = 1L,
+                title = "全天值日",
+                desc = "",
+                loc = "",
+                rawStartMs = com.example.system.SystemCalendarSyncManager.dateYmdToUtcMidnightMillis(may10),
+                rawEndMs = 0L,
+                durationStr = "P1D",
+                allDay = true,
+                rrule = "FREQ=DAILY",
+                rawExdate = null,
+                isCanceled = false,
+                originalId = null,
+                originalInstanceTimeMs = null,
+                originalAllDay = null
+            ),
+            // All-day exception converted to timed override (allDay = false, originalAllDay = true)
+            com.example.system.SystemCalendarSyncManager.RawSystemEventRow(
+                sysId = 201L,
+                sysCalId = 1L,
+                title = "值日（改为下午）",
+                desc = "",
+                loc = "",
+                rawStartMs = may12.toMillisAt(14, 0),
+                rawEndMs = may12.toMillisAt(16, 0),
+                durationStr = null,
+                allDay = false,
+                rrule = null,
+                rawExdate = null,
+                isCanceled = false,
+                originalId = 200L,
+                originalInstanceTimeMs = com.example.system.SystemCalendarSyncManager.dateYmdToUtcMidnightMillis(may12),
+                originalAllDay = true
+            )
+        )
+
+        val extraByMaster = com.example.system.SystemCalendarSyncManager.buildMergedExceptionDatesByMaster(rows)
+        assertEquals(setOf(may3, may5), extraByMaster[100L])
+        assertEquals(setOf(may12), extraByMaster[200L])
+
+        val baseMaster100 = com.example.system.SystemCalendarSyncManager.parseCalendarContractExDates("20260501T100000", false)
+        val merged100 = com.example.system.SystemCalendarSyncManager.mergeExDatesCsv(baseMaster100, extraByMaster[100L].orEmpty())
+        assertEquals(listOf(may1, may3, may5), RecurrenceEngine.parseExceptions(merged100))
+
+        val merged200 = com.example.system.SystemCalendarSyncManager.mergeExDatesCsv("", extraByMaster[200L].orEmpty())
+        assertEquals(listOf(may12), RecurrenceEngine.parseExceptions(merged200))
+    }
 }
-
-

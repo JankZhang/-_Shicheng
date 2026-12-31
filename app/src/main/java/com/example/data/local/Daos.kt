@@ -73,6 +73,9 @@ interface TaskDao {
     @Query("SELECT * FROM completed_task_records")
     suspend fun getAllCompletedTaskRecordsOnce(): List<CompletedTaskRecordEntity>
 
+    @Query("SELECT * FROM completed_task_records WHERE taskId = :taskId LIMIT 1")
+    suspend fun getCompletedTaskRecordById(taskId: Long): CompletedTaskRecordEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCompletedTaskRecord(record: CompletedTaskRecordEntity)
 

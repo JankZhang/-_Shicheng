@@ -76,12 +76,19 @@ class SystemCalendarSyncManager(
                 CalendarContract.Events.RRULE,
                 CalendarContract.Events.EXDATE,
                 CalendarContract.Events.DELETED,
-                CalendarContract.Events.STATUS
+                CalendarContract.Events.STATUS,
+                CalendarContract.Events.ORIGINAL_ID,
+                CalendarContract.Events.ORIGINAL_INSTANCE_TIME,
+                CalendarContract.Events.ORIGINAL_ALL_DAY
             )
             context.contentResolver.query(
                 CalendarContract.Events.CONTENT_URI,
                 projection,
-                "${CalendarContract.Events.DELETED} != 1 AND (${CalendarContract.Events.STATUS} IS NULL OR ${CalendarContract.Events.STATUS} != ${CalendarContract.Events.STATUS_CANCELED})",
+                "${CalendarContract.Events.DELETED} != 1 AND (" +
+                    "${CalendarContract.Events.STATUS} IS NULL OR " +
+                    "${CalendarContract.Events.STATUS} != ${CalendarContract.Events.STATUS_CANCELED} OR " +
+                    "(${CalendarContract.Events.ORIGINAL_ID} IS NOT NULL AND ${CalendarContract.Events.ORIGINAL_ID} != '')" +
+                    ")",
                 null,
                 "${CalendarContract.Events.DTSTART} ASC"
             )?.use { cursor ->
@@ -97,6 +104,59 @@ class SystemCalendarSyncManager(
                 val idxRrule = cursor.getColumnIndex(CalendarContract.Events.RRULE)
                 val idxExdate = cursor.getColumnIndex(CalendarContract.Events.EXDATE)
                 val idxStatus = cursor.getColumnIndex(CalendarContract.Events.STATUS)
+                val idxOrigId = cursor.getColumnIndex(CalendarContract.Events.ORIGINAL_ID)
+                val idxOrigTime = cursor.getColumnIndex(CalendarContract.Events.ORIGINAL_INSTANCE_TIME)
+                val idxOrigAllDay = cursor.getColumnIndex(CalendarContract.Events.ORIGINAL_ALL_DAY)
+
+                val scannedRows = mutableListOf<RawSystemEventRow>()
+                while (cursor.moveToNext()) {
+                    val sysId = cursor.getLong(idxId)
+                    val sysCalId = cursor.getLong(idxCalId)
+                    val isCanceled = idxStatus >= 0 && !cursor.isNull(idxStatus) &&
+                        cursor.getInt(idxStatus) == CalendarContract.Events.STATUS_CANCELED
+                    val originalId = if (idxOrigId >= 0 && !cursor.isNull(idxOrigId)) {
+                        cursor.getString(idxOrigId)?.trim()?.toLongOrNull()?.takeIf { it > 0L }
+                    } else null
+                    val originalInstanceTimeMs = if (idxOrigTime >= 0 && !cursor.isNull(idxOrigTime)) {
+                        cursor.getLong(idxOrigTime).takeIf { it > 0L }
+                    } else null
+                    val originalAllDay = if (idxOrigAllDay >= 0 && !cursor.isNull(idxOrigAllDay)) {
+                        cursor.getInt(idxOrigAllDay) == 1
+                    } else null
+                    val title = cursor.getString(idxTitle)?.takeIf { it.isNotBlank() } ?: "(无标题)"
+                    val desc = cursor.getString(idxDesc).orEmpty()
+                    val loc = cursor.getString(idxLoc).orEmpty()
+                    val rawStartMs = if (idxStart >= 0 && !cursor.isNull(idxStart)) cursor.getLong(idxStart) else 0L
+                    val rawEndMs = if (idxEnd >= 0 && !cursor.isNull(idxEnd)) cursor.getLong(idxEnd) else 0L
+                    val durationStr = if (idxDuration >= 0 && !cursor.isNull(idxDuration)) cursor.getString(idxDuration) else null
+                    val allDay = idxAllDay >= 0 && !cursor.isNull(idxAllDay) && cursor.getInt(idxAllDay) == 1
+                    val rrule = if (idxRrule >= 0 && !cursor.isNull(idxRrule)) {
+                        cursor.getString(idxRrule)?.takeIf { it.isNotBlank() }
+                    } else null
+                    val rawExdate = if (idxExdate >= 0 && !cursor.isNull(idxExdate)) cursor.getString(idxExdate) else null
+
+                    scannedRows.add(
+                        RawSystemEventRow(
+                            sysId = sysId,
+                            sysCalId = sysCalId,
+                            title = title,
+                            desc = desc,
+                            loc = loc,
+                            rawStartMs = rawStartMs,
+                            rawEndMs = rawEndMs,
+                            durationStr = durationStr,
+                            allDay = allDay,
+                            rrule = rrule,
+                            rawExdate = rawExdate,
+                            isCanceled = isCanceled,
+                            originalId = originalId,
+                            originalInstanceTimeMs = originalInstanceTimeMs,
+                            originalAllDay = originalAllDay
+                        )
+                    )
+                }
+
+                val extraExceptionDatesByMaster = buildMergedExceptionDatesByMaster(scannedRows)
 
                 val now = System.currentTimeMillis()
                 val allLocalEvents = calDao.getHiddenPurgedEventsOnce() + calDao.getAllEventsOnce()
@@ -108,53 +168,46 @@ class SystemCalendarSyncManager(
                 val toUpdate = mutableListOf<Pair<Long, CalendarEventEntity>>()
                 val overwrittenLocalIds = mutableSetOf<Long>()
 
-                while (cursor.moveToNext()) {
-                    if (idxStatus >= 0 && !cursor.isNull(idxStatus) &&
-                        cursor.getInt(idxStatus) == CalendarContract.Events.STATUS_CANCELED
-                    ) {
-                        continue
+                scannedRows.forEach { row ->
+                    if (row.isCanceled || row.rawStartMs <= 0L) return@forEach
+                    val isExceptionOverride = row.originalId != null
+                    val effectiveRrule = if (isExceptionOverride) null else row.rrule
+                    val exDatesCsv = if (isExceptionOverride) {
+                        ""
+                    } else {
+                        mergeExDatesCsv(
+                            baseExDatesCsv = parseCalendarContractExDates(row.rawExdate, row.allDay),
+                            extraDates = extraExceptionDatesByMaster[row.sysId].orEmpty()
+                        )
                     }
-                    val sysId = cursor.getLong(idxId)
-                    val sysCalId = cursor.getLong(idxCalId)
-                    val title = cursor.getString(idxTitle)?.takeIf { it.isNotBlank() } ?: "(无标题)"
-                    val desc = cursor.getString(idxDesc).orEmpty()
-                    val loc = cursor.getString(idxLoc).orEmpty()
-                    val rawStartMs = cursor.getLong(idxStart)
-                    if (rawStartMs <= 0L) continue
-                    val rawEndMs = if (idxEnd >= 0 && !cursor.isNull(idxEnd)) cursor.getLong(idxEnd) else 0L
-                    val durationStr = if (idxDuration >= 0 && !cursor.isNull(idxDuration)) cursor.getString(idxDuration) else null
-                    val allDay = cursor.getInt(idxAllDay) == 1
-                    val rrule = cursor.getString(idxRrule)?.takeIf { it.isNotBlank() }
-                    val rawExdate = if (idxExdate >= 0 && !cursor.isNull(idxExdate)) cursor.getString(idxExdate) else null
-                    val exDatesCsv = parseCalendarContractExDates(rawExdate, allDay)
 
                     val (startMs, endMs) = resolveImportedBounds(
-                        rawStartMs = rawStartMs,
-                        rawEndMs = rawEndMs,
-                        durationStr = durationStr,
-                        isAllDay = allDay
+                        rawStartMs = row.rawStartMs,
+                        rawEndMs = row.rawEndMs,
+                        durationStr = row.durationStr,
+                        isAllDay = row.allDay
                     )
 
-                    val existing = existingBySysId[sysId]
+                    val existing = existingBySysId[row.sysId]
                     if (existing == null) {
                         val newEvent = CalendarEventEntity(
-                            title = title,
+                            title = row.title,
                             startTime = startMs,
                             endTime = endMs,
-                            isAllDay = allDay,
-                            location = loc,
-                            notes = desc,
-                            recurrenceRule = rrule,
+                            isAllDay = row.allDay,
+                            location = row.loc,
+                            notes = row.desc,
+                            recurrenceRule = effectiveRrule,
                             exceptionDatesCsv = exDatesCsv,
-                            systemEventId = sysId,
-                            systemCalendarId = sysCalId,
+                            systemEventId = row.sysId,
+                            systemCalendarId = row.sysCalId,
                             lastSyncedAt = now,
                             createdAt = now,
                             updatedAt = now
                         )
                         toInsert.add(newEvent)
                         // Deduplicate repeated systemEventId rows within the same cursor scan
-                        existingBySysId[sysId] = newEvent
+                        existingBySysId[row.sysId] = newEvent
                         importedOrUpdated++
                     } else if (!existing.isTrashed && existing.purgedAt == null && existing.id > 0L && existing.updatedAt <= existing.lastSyncedAt) {
                         // Local-first: only overwrite if active, unmodified locally, and any synced field actually changed.
@@ -162,32 +215,32 @@ class SystemCalendarSyncManager(
                         val localIsLunarRule = existing.recurrenceRule?.trim()?.startsWith("LUNAR:", ignoreCase = true) == true
                         val nextStartMs = if (localIsLunarRule) existing.startTime else startMs
                         val nextEndMs = if (localIsLunarRule) existing.endTime else endMs
-                        val nextAllDay = if (localIsLunarRule) existing.isAllDay else allDay
-                        val nextRrule = if (localIsLunarRule) existing.recurrenceRule else rrule
+                        val nextAllDay = if (localIsLunarRule) existing.isAllDay else row.allDay
+                        val nextRrule = if (localIsLunarRule) existing.recurrenceRule else effectiveRrule
                         val nextExDatesCsv = if (localIsLunarRule) existing.exceptionDatesCsv else exDatesCsv
-                        val changed = existing.title != title ||
+                        val changed = existing.title != row.title ||
                             existing.startTime != nextStartMs ||
                             existing.endTime != nextEndMs ||
                             existing.isAllDay != nextAllDay ||
-                            existing.location != loc ||
-                            existing.notes != desc ||
+                            existing.location != row.loc ||
+                            existing.notes != row.desc ||
                             existing.recurrenceRule != nextRrule ||
                             existing.exceptionDatesCsv != nextExDatesCsv
                         if (changed) {
                             val updated = existing.copy(
-                                title = title,
+                                title = row.title,
                                 startTime = nextStartMs,
                                 endTime = nextEndMs,
                                 isAllDay = nextAllDay,
-                                location = loc,
-                                notes = desc,
+                                location = row.loc,
+                                notes = row.desc,
                                 recurrenceRule = nextRrule,
                                 exceptionDatesCsv = nextExDatesCsv,
                                 lastSyncedAt = now,
                                 updatedAt = now
                             )
                             toUpdate.add(existing.updatedAt to updated)
-                            existingBySysId[sysId] = updated
+                            existingBySysId[row.sysId] = updated
                             overwrittenLocalIds.add(existing.id)
                         }
                     }
@@ -473,11 +526,67 @@ class SystemCalendarSyncManager(
         }
     }
 
+    internal data class RawSystemEventRow(
+        val sysId: Long,
+        val sysCalId: Long,
+        val title: String,
+        val desc: String,
+        val loc: String,
+        val rawStartMs: Long,
+        val rawEndMs: Long,
+        val durationStr: String?,
+        val allDay: Boolean,
+        val rrule: String?,
+        val rawExdate: String?,
+        val isCanceled: Boolean,
+        val originalId: Long?,
+        val originalInstanceTimeMs: Long?,
+        val originalAllDay: Boolean?
+    )
+
     companion object {
         private val ISO_DURATION_REGEX = Regex(
             """^[+-]?P(?:(\d+)W)?(?:(\d+)D)?(?:T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$""",
             RegexOption.IGNORE_CASE
         )
+
+        /**
+         * Collects single-occurrence override and cancellation dates (ORIGINAL_ID + ORIGINAL_INSTANCE_TIME)
+         * from CalendarContract exception rows so they can be folded into each master recurring event's
+         * exceptionDatesCsv.
+         */
+        internal fun buildMergedExceptionDatesByMaster(
+            rows: List<RawSystemEventRow>
+        ): Map<Long, Set<DateYmd>> {
+            val masterAllDayBySysId = HashMap<Long, Boolean>(rows.size)
+            rows.forEach { row ->
+                if (row.originalId == null) {
+                    masterAllDayBySysId[row.sysId] = row.allDay
+                }
+            }
+            val result = HashMap<Long, MutableSet<DateYmd>>()
+            rows.forEach { row ->
+                val masterId = row.originalId ?: return@forEach
+                val origTimeMs = row.originalInstanceTimeMs ?: return@forEach
+                if (origTimeMs <= 0L) return@forEach
+                val origIsAllDay = row.originalAllDay ?: masterAllDayBySysId[masterId] ?: row.allDay
+                val exDate = if (origIsAllDay) {
+                    utcMillisToDateYmd(origTimeMs)
+                } else {
+                    DateTimeUtil.fromMillis(origTimeMs)
+                }
+                result.getOrPut(masterId) { linkedSetOf() }.add(exDate)
+            }
+            return result
+        }
+
+        internal fun mergeExDatesCsv(baseExDatesCsv: String, extraDates: Set<DateYmd>): String {
+            if (extraDates.isEmpty()) return baseExDatesCsv
+            val merged = linkedSetOf<DateYmd>()
+            merged.addAll(RecurrenceEngine.parseExceptions(baseExDatesCsv))
+            merged.addAll(extraDates)
+            return RecurrenceEngine.serializeExceptions(merged)
+        }
 
         /**
          * Parses RFC 2445 / ISO-8601 duration strings used by Android CalendarProvider
