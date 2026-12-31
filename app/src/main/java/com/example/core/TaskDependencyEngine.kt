@@ -110,9 +110,10 @@ object TaskDependencyEngine {
      * or structural parent-child deadlock:
      * - Rejects self-dependency (`nodeId == candidatePrereqId`).
      * - Rejects direct own-parent / own-child links (`S -> P` or `P -> S` where `S.taskId == P`).
-     * - Traverses both explicit prerequisite edges and structural lock-inheritance edges
-     *   (`encodedSubtask(S) -> S.taskId`) to prevent cross-parent deadlocks such as
-     *   `P1 -> S2 (under P2)` combined with `P2 -> S1 (under P1)`.
+     * - Traverses explicit prerequisite edges, subtask lock-inheritance edges (`S -> S.taskId`),
+     *   and parent completion dependency edges (`P -> external prerequisites of P's subtasks`)
+     *   to prevent cross-parent deadlocks such as `P2 -> P1` combined with `S1 (under P1) -> P2`
+     *   or `P1 -> S2 (under P2)` combined with `P2 -> S1 (under P1)`.
      */
     fun wouldCreateCycle(
         nodeId: Long,
@@ -125,13 +126,24 @@ object TaskDependencyEngine {
 
         val nodeSubId = decodeSubtaskNodeId(nodeId)
         val candSubId = decodeSubtaskNodeId(candidatePrereqId)
-        if (nodeSubId != null) {
-            val ownParentId = subtasksById[nodeSubId]?.taskId
-            if (ownParentId != null && candidatePrereqId == ownParentId) return true
+        val nodeOwnParentId = nodeSubId?.let { subtasksById[it]?.taskId }
+        val candOwnParentId = candSubId?.let { subtasksById[it]?.taskId }
+        if (nodeOwnParentId != null && candidatePrereqId == nodeOwnParentId) return true
+        if (candOwnParentId != null && nodeId > 0L && candOwnParentId == nodeId) return true
+
+        // If a subtask depends on an external node (not a sibling under the same parent),
+        // its parent task also effectively depends on candidatePrereqId for completion.
+        val isSiblingDependency = nodeOwnParentId != null && candOwnParentId == nodeOwnParentId
+        val forbiddenTargets = HashSet<Long>(2).apply {
+            add(nodeId)
+            if (nodeOwnParentId != null && nodeOwnParentId > 0L && !isSiblingDependency) {
+                add(nodeOwnParentId)
+            }
         }
-        if (candSubId != null && nodeId > 0L) {
-            val candParentId = subtasksById[candSubId]?.taskId
-            if (candParentId != null && candParentId == nodeId) return true
+        val subtasksByParent: Map<Long, List<SubtaskEntity>> = if (subtasksById.isNotEmpty()) {
+            subtasksById.values.groupBy { it.taskId }
+        } else {
+            emptyMap()
         }
 
         val visited = HashSet<Long>()
@@ -142,15 +154,28 @@ object TaskDependencyEngine {
             if (!visited.add(cur)) continue
             val directPrereqs = prerequisitesMap[cur].orEmpty()
             for (p in directPrereqs) {
-                if (p == nodeId) return true
+                if (p in forbiddenTargets) return true
                 if (p !in visited) queue.add(p)
             }
             val curSubId = decodeSubtaskNodeId(cur)
             if (curSubId != null) {
                 val parentId = subtasksById[curSubId]?.taskId
                 if (parentId != null && parentId > 0L) {
-                    if (parentId == nodeId) return true
+                    if (parentId in forbiddenTargets) return true
                     if (parentId !in visited) queue.add(parentId)
+                }
+            } else if (cur > 0L && subtasksByParent.isNotEmpty()) {
+                val children = subtasksByParent[cur].orEmpty()
+                for (sub in children) {
+                    val encodedSub = encodeSubtaskNodeId(sub.id)
+                    val subPrereqs = prerequisitesMap[encodedSub].orEmpty()
+                    for (p in subPrereqs) {
+                        if (p == cur) continue
+                        val pSubId = decodeSubtaskNodeId(p)
+                        if (pSubId != null && subtasksById[pSubId]?.taskId == cur) continue
+                        if (p in forbiddenTargets) return true
+                        if (p !in visited) queue.add(p)
+                    }
                 }
             }
         }
@@ -251,8 +276,11 @@ object TaskDependencyEngine {
 
     /**
      * Returns all currently unfinished prerequisite nodes (parent tasks or subtasks) blocking [nodeId].
-     * When [nodeId] is a subtask, it checks BOTH its direct prerequisites AND any prerequisites
-     * inherited from its parent task (deduplicated).
+     * - When [nodeId] is a subtask, it checks BOTH its direct prerequisites AND any prerequisites
+     *   inherited from its parent task (deduplicated).
+     * - When [nodeId] is a parent task and [includeUndoneSubtaskPrerequisites] is true (used on completion paths),
+     *   it also checks unsatisfied external prerequisites of its undone subtasks (excluding same-parent siblings
+     *   that will be completed together with the parent), so completing the parent cannot bypass a locked subtask.
      * Empty list means [nodeId] is unlocked and ready to start/complete.
      */
     fun blockingPrerequisitesForNode(
@@ -261,13 +289,32 @@ object TaskDependencyEngine {
         subtasksById: Map<Long, SubtaskEntity> = emptyMap(),
         prerequisitesMap: Map<Long, List<Long>>,
         completedRecordIds: Set<Long> = emptySet(),
-        today: DateYmd = DateTimeUtil.today()
+        today: DateYmd = DateTimeUtil.today(),
+        includeUndoneSubtaskPrerequisites: Boolean = false
     ): List<PrerequisiteNodeRef> {
         if (!isValidNodeId(nodeId) || prerequisitesMap.isEmpty()) return emptyList()
         val effectivePrereqIds: List<Long> = if (nodeId > 0L) {
             val target = tasksById[nodeId]
             if (target != null && (target.isNote || target.status != TaskStatus.TODO)) return emptyList()
-            prerequisitesMap[nodeId].orEmpty()
+            val ownPrereqs = prerequisitesMap[nodeId].orEmpty()
+            if (!includeUndoneSubtaskPrerequisites || subtasksById.isEmpty()) {
+                ownPrereqs
+            } else {
+                val subExternalPrereqs = mutableListOf<Long>()
+                subtasksById.values.forEach { sub ->
+                    if (sub.taskId != nodeId || sub.isDone) return@forEach
+                    val encodedSub = encodeSubtaskNodeId(sub.id)
+                    prerequisitesMap[encodedSub].orEmpty().forEach { pid ->
+                        if (pid == nodeId) return@forEach
+                        val pidSubId = decodeSubtaskNodeId(pid)
+                        if (pidSubId != null && subtasksById[pidSubId]?.taskId == nodeId) return@forEach
+                        subExternalPrereqs.add(pid)
+                    }
+                }
+                if (subExternalPrereqs.isEmpty()) ownPrereqs
+                else if (ownPrereqs.isEmpty()) subExternalPrereqs.distinct()
+                else (ownPrereqs + subExternalPrereqs).distinct()
+            }
         } else {
             val subId = decodeSubtaskNodeId(nodeId) ?: return emptyList()
             val sub = subtasksById[subId] ?: return emptyList()

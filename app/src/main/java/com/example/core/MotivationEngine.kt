@@ -374,9 +374,13 @@ object MotivationEngine {
         var checked = 0
         activeHabits.forEach { h ->
             if (HabitStatsEngine.isScheduledDay(h, today)) {
-                scheduled++
                 val st = HabitStatsEngine.computeStats(h, logsByHabit[h.id].orEmpty(), freezesByHabit[h.id].orEmpty(), today)
-                if (st.isTodayChecked) checked++
+                if (st.isTodayChecked) {
+                    scheduled++
+                    checked++
+                } else if (!st.isTodayFrozen && !st.isTodaySkipped) {
+                    scheduled++
+                }
             }
         }
 

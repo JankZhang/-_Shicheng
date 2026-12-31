@@ -597,6 +597,9 @@ interface UtilityDao {
     @Query("SELECT * FROM focus_sessions")
     suspend fun getFocusSessionsOnce(): List<FocusSessionEntity>
 
+    @Query("SELECT DISTINCT taskId FROM focus_sessions WHERE taskId IS NOT NULL")
+    suspend fun getDistinctFocusSessionTaskIdsOnce(): List<Long>
+
     @Query("SELECT * FROM focus_sessions WHERE id = :id LIMIT 1")
     suspend fun getFocusSessionById(id: Long): FocusSessionEntity?
 

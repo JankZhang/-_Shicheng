@@ -541,14 +541,19 @@ class ShichengRepository(
      * Authoritative prerequisite lock check for any parent task (`nodeId > 0`) or encoded subtask node.
      * Returns a user-facing lock reason starting with "🔒" if blocked, or null if unlocked.
      */
-    suspend fun getBlockingPrerequisitesMessage(nodeId: Long): String? {
+    suspend fun getBlockingPrerequisitesMessage(
+        nodeId: Long,
+        includeUndoneSubtaskPrerequisites: Boolean = false
+    ): String? {
         if (!TaskDependencyEngine.isValidNodeId(nodeId)) return null
         val prereqMap = TaskDependencyEngine.parsePrerequisites(prefs.getSnapshot().taskPrerequisitesJson)
+        if (prereqMap.isEmpty()) return null
         val subId = TaskDependencyEngine.decodeSubtaskNodeId(nodeId)
         val hasDirectPrereq = prereqMap[nodeId]?.isNotEmpty() == true
         val parentId = if (subId != null) taskDao.getSubtaskById(subId)?.taskId else null
         val hasParentPrereq = parentId != null && prereqMap[parentId]?.isNotEmpty() == true
-        if (!hasDirectPrereq && !hasParentPrereq) return null
+        val needsSubtaskScan = nodeId > 0L && includeUndoneSubtaskPrerequisites
+        if (!hasDirectPrereq && !hasParentPrereq && !needsSubtaskScan) return null
 
         val allTasksById = taskDao.getAllTasksOnce().associateBy { it.id }
         val allSubtasksById = taskDao.getAllSubtasksOnce().associateBy { it.id }
@@ -559,12 +564,33 @@ class ShichengRepository(
             subtasksById = allSubtasksById,
             prerequisitesMap = prereqMap,
             completedRecordIds = completedIds,
-            today = DateTimeUtil.today()
+            today = DateTimeUtil.today(),
+            includeUndoneSubtaskPrerequisites = includeUndoneSubtaskPrerequisites
         )
         if (blocking.isEmpty()) return null
         val firstTitle = blocking.first().displayTitle
         val suffix = if (blocking.size > 1) " 等 ${blocking.size} 项" else ""
         return "🔒 需先完成前置任务「$firstTitle」$suffix"
+    }
+
+    private suspend fun pruneDeletedTaskPreferencesPreservingFocusHistory(
+        taskIds: Collection<Long>,
+        subtaskNodeIds: Collection<Long> = emptyList()
+    ) {
+        val candidateIds = buildSet {
+            taskIds.forEach { if (it > 0L) add(it) }
+            subtaskNodeIds.forEach { if (TaskDependencyEngine.isValidNodeId(it)) add(it) }
+        }
+        if (candidateIds.isEmpty()) return
+        val referencedFocusNodeIds = utilDao.getDistinctFocusSessionTaskIdsOnce()
+            .asSequence()
+            .filter { it in candidateIds }
+            .toSet()
+        prefs.pruneDeletedTaskPreferences(
+            taskIds = taskIds,
+            subtaskNodeIds = subtaskNodeIds,
+            preserveFocusGoalExcludedNodeIds = referencedFocusNodeIds
+        )
     }
 
     suspend fun toggleTaskCompletion(taskId: Long): String? =
@@ -593,7 +619,7 @@ class ShichengRepository(
         } else {
             emptyMap()
         }
-        if (task.status == TaskStatus.TODO && prereqMap[taskId]?.isNotEmpty() == true) {
+        if (task.status == TaskStatus.TODO && prereqMap.isNotEmpty()) {
             val allTasksById = cachedTasksById ?: taskDao.getAllTasksOnce().associateBy { it.id }.also { cachedTasksById = it }
             val allSubtasksById = cachedSubtasksById ?: taskDao.getAllSubtasksOnce().associateBy { it.id }.also { cachedSubtasksById = it }
             val completedIds = cachedCompletedIds ?: TaskDependencyEngine.extractCompletedRecordIds(taskDao.getAllCompletedTaskRecordsOnce()).also { cachedCompletedIds = it }
@@ -603,7 +629,8 @@ class ShichengRepository(
                 subtasksById = allSubtasksById,
                 prerequisitesMap = prereqMap,
                 completedRecordIds = completedIds,
-                today = today
+                today = today,
+                includeUndoneSubtaskPrerequisites = true
             )
             if (blocking.isNotEmpty()) {
                 val firstTitle = blocking.first().displayTitle
@@ -1228,7 +1255,7 @@ class ShichengRepository(
                 }
             }
             atts.forEach { runCatching { File(it.filePath).delete() } }
-            prefs.pruneDeletedTaskPreferences(
+            pruneDeletedTaskPreferencesPreservingFocusHistory(
                 taskIds = listOf(taskId),
                 subtaskNodeIds = subIds.map { FocusGoalFilter.encodeSubtaskFocusId(it) }
             )
@@ -1587,7 +1614,7 @@ class ShichengRepository(
         if (task.isNote || task.status != TaskStatus.TODO) return null to null
         val next = (task.progress + deltaPercent).coerceIn(0, 100)
         if (next >= 100 && task.status == TaskStatus.TODO) {
-            val lockMsg = getBlockingPrerequisitesMessage(taskId)
+            val lockMsg = getBlockingPrerequisitesMessage(taskId, includeUndoneSubtaskPrerequisites = true)
             if (lockMsg != null) {
                 return null to lockMsg
             }
@@ -1839,7 +1866,7 @@ class ShichengRepository(
         if (nodeIdsToPrune.isNotEmpty()) {
             val deletedTaskIds = nodeIdsToPrune.filter { it > 0L }
             val deletedSubNodeIds = nodeIdsToPrune.filter { it < 0L }
-            prefs.pruneDeletedTaskPreferences(deletedTaskIds, deletedSubNodeIds)
+            pruneDeletedTaskPreferencesPreservingFocusHistory(deletedTaskIds, deletedSubNodeIds)
         }
         taskIdsProcessed.forEach { onSourceInvalidated("task", it) }
         subtaskIdsToInvalidate.forEach { onSourceInvalidated("subtask", it) }
@@ -2194,7 +2221,7 @@ class ShichengRepository(
             taskDao.deleteSubtaskById(id)
             taskDao.touchTaskUpdatedAt(parentTaskId, now)
         }
-        prefs.pruneDeletedTaskPreferences(
+        pruneDeletedTaskPreferencesPreservingFocusHistory(
             taskIds = emptyList(),
             subtaskNodeIds = listOf(FocusGoalFilter.encodeSubtaskFocusId(id))
         )
@@ -4064,7 +4091,7 @@ class ShichengRepository(
         if (removedPrereqNodeIds.isNotEmpty()) {
             val purgedTaskIds = removedPrereqNodeIds.filter { it > 0L }
             val purgedSubNodeIds = removedPrereqNodeIds.filter { it < 0L }
-            prefs.pruneDeletedTaskPreferences(purgedTaskIds, purgedSubNodeIds)
+            pruneDeletedTaskPreferencesPreservingFocusHistory(purgedTaskIds, purgedSubNodeIds)
         }
 
         val hiddenEvents = calDao.getHiddenPurgedEventsOnce()

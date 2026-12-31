@@ -221,7 +221,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
-        if (!isChangingConfigurations) {
+        if (!isChangingConfigurations && !viewModel.isAppLocked.value) {
             viewModel.backgroundedAtElapsedMs = SystemClock.elapsedRealtime()
         }
         if (viewModel.appPrefsLoaded.value?.appLockEnabled == true) {

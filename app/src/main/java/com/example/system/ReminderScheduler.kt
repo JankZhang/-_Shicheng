@@ -1057,7 +1057,10 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
                         if (taskId > 0L) {
                             val task = app.container.db.taskDao().getTaskById(taskId)
                             if (task != null && !task.isNote && task.status == TaskStatus.TODO) {
-                                val lockMsg = app.container.repository.getBlockingPrerequisitesMessage(taskId)
+                                val lockMsg = app.container.repository.getBlockingPrerequisitesMessage(
+                                    taskId,
+                                    includeUndoneSubtaskPrerequisites = true
+                                )
                                 if (lockMsg != null) {
                                     Handler(Looper.getMainLooper()).post {
                                         Toast.makeText(context.applicationContext, lockMsg, Toast.LENGTH_SHORT).show()

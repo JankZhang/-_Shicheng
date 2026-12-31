@@ -1,5 +1,10 @@
 package com.example.core
 
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+
 /**
  * Unified Recurrence Engine supporting Solar, Weekday, MonthlyLastDay, YearlyNthWeekday,
  * LunarYearly(custom month/day), LunarMonthly15, and custom RRULE syntax.
@@ -25,6 +30,7 @@ object RecurrenceEngine {
         YEARLY("每年"),
         YEARLY_NTH_WEEKDAY("每年第N个星期X"),
         LUNAR_YEARLY("农历每年（自定义月日）"),
+        LUNAR_MONTHLY("农历每月（自定义日期）"),
         CUSTOM("自定义间隔")
     }
 
@@ -204,7 +210,9 @@ object RecurrenceEngine {
         weeklyDays: Collection<Int> = listOf(anchorDate.dayOfWeekIso()),
         monthlyDay: Int = anchorDate.day,
         yearlyFixedMonth: Int = anchorDate.month,
-        yearlyFixedDay: Int = anchorDate.day
+        yearlyFixedDay: Int = anchorDate.day,
+        count: Int? = null,
+        until: DateYmd? = null
     ): String? = when (preset) {
         PresetType.NONE -> null
         PresetType.DAILY -> "FREQ=DAILY"
@@ -221,8 +229,94 @@ object RecurrenceEngine {
         }
         PresetType.YEARLY_NTH_WEEKDAY -> "FREQ=YEARLY;BYMONTH=$yearlyMonth;BYDAY=${yearlyNth}${dowToToken(yearlyWeekday)}"
         PresetType.WEEKDAYS -> "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"
-        PresetType.LUNAR_YEARLY -> String.format("LUNAR:YEARLY:%02d-%02d", lunarMonth.coerceIn(1, 12), lunarDay.coerceIn(1, 30))
+        PresetType.LUNAR_YEARLY -> buildLunarYearlyRule(lunarMonth, lunarDay, count, until)
+        PresetType.LUNAR_MONTHLY -> buildLunarMonthlyRule(lunarDay, count, until)
         PresetType.CUSTOM -> null
+    }
+
+    fun buildLunarYearlyRule(
+        month: Int,
+        day: Int,
+        count: Int? = null,
+        until: DateYmd? = null
+    ): String {
+        val base = String.format(Locale.US, "LUNAR:YEARLY:%02d-%02d", month.coerceIn(1, 12), day.coerceIn(1, 30))
+        return appendRuleBounds(base, count, until)
+    }
+
+    fun buildLunarMonthlyRule(
+        day: Int,
+        count: Int? = null,
+        until: DateYmd? = null
+    ): String {
+        val base = String.format(Locale.US, "LUNAR:MONTHLY:%02d", day.coerceIn(1, 30))
+        return appendRuleBounds(base, count, until)
+    }
+
+    private fun appendRuleBounds(base: String, count: Int?, until: DateYmd?): String = when {
+        count != null -> "$base;COUNT=${count.coerceIn(1, 999)}"
+        until != null -> "$base;UNTIL=${until.toIsoString()}"
+        else -> base
+    }
+
+    private val COMPACT_DATE_REGEX = Regex("^\\d{8}$")
+    private val COMPACT_UTC_DATETIME_REGEX = Regex("^\\d{8}T\\d{6}Z$", RegexOption.IGNORE_CASE)
+
+    /**
+     * Normalizes an internal solar RRULE string for RFC 5545 consumers (ICS export & Android CalendarProvider).
+     * Specifically converts ISO-formatted UNTIL=YYYY-MM-DD into YYYYMMDD (all-day) or UTC YYYYMMDDTHHMMSSZ (timed).
+     * Returns null for blank or LUNAR:* rules.
+     */
+    fun formatRruleForRfc5545(rawRule: String?, isAllDay: Boolean): String? {
+        val trimmed = rawRule?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed.startsWith("LUNAR:", ignoreCase = true)) return null
+        val body = if (trimmed.startsWith("RRULE:", ignoreCase = true)) {
+            trimmed.substring(6).trim()
+        } else {
+            trimmed
+        }
+        if (body.isEmpty()) return null
+        val utcFmt = SimpleDateFormat("yyyyMMdd'T'HHmmss'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        val formattedParts = body.split(";")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .map { segment ->
+                val kv = segment.split("=", limit = 2)
+                if (kv.size == 2 && kv[0].equals("UNTIL", ignoreCase = true)) {
+                    val rawVal = kv[1].trim()
+                    val isoDate = DateYmd.parse(rawVal)
+                    when {
+                        isoDate != null -> {
+                            if (isAllDay) {
+                                String.format(Locale.US, "UNTIL=%04d%02d%02d", isoDate.year, isoDate.month, isoDate.day)
+                            } else {
+                                "UNTIL=${utcFmt.format(Date(isoDate.toEndOfDayMillis()))}"
+                            }
+                        }
+                        COMPACT_DATE_REGEX.matches(rawVal) -> {
+                            if (isAllDay) {
+                                "UNTIL=$rawVal"
+                            } else {
+                                val d = parseCompactDate(rawVal)
+                                if (d != null) "UNTIL=${utcFmt.format(Date(d.toEndOfDayMillis()))}" else "UNTIL=$rawVal"
+                            }
+                        }
+                        COMPACT_UTC_DATETIME_REGEX.matches(rawVal) -> {
+                            if (isAllDay) {
+                                "UNTIL=${rawVal.substring(0, 8)}"
+                            } else {
+                                "UNTIL=${rawVal.uppercase(Locale.US)}"
+                            }
+                        }
+                        else -> segment
+                    }
+                } else {
+                    segment
+                }
+            }
+        return formattedParts.joinToString(";").takeIf { it.isNotEmpty() }
     }
 
     fun buildCustomRule(
@@ -272,7 +366,7 @@ object RecurrenceEngine {
         return when (parsed) {
             ParsedRule.None -> PresetType.NONE
             is ParsedRule.LunarYearly -> PresetType.LUNAR_YEARLY
-            is ParsedRule.LunarMonthly -> PresetType.CUSTOM
+            is ParsedRule.LunarMonthly -> PresetType.LUNAR_MONTHLY
             is ParsedRule.Solar -> when {
                 parsed.count != null || parsed.until != null || parsed.interval != 1 -> PresetType.CUSTOM
                 parsed.freq == "DAILY" && parsed.byDays.isEmpty() -> PresetType.DAILY

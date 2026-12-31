@@ -829,9 +829,34 @@ object MomentumProEngine {
         }.getOrDefault(emptyList())
     }
 
+    const val MAX_TIME_CAPSULES = 40
+
     fun serializeTimeCapsules(list: List<TimeCapsuleLetter>): String {
+        val deduped = LinkedHashMap<String, TimeCapsuleLetter>(list.size)
+        list.forEach { c ->
+            if (c.id.isNotBlank() && c.body.isNotBlank()) {
+                deduped[c.id] = c
+            }
+        }
+        val all = deduped.values.toList()
+        val retained = if (all.size <= MAX_TIME_CAPSULES) {
+            all.sortedBy { it.unlockDateIso }
+        } else {
+            val (unopened, opened) = all.partition { it.openedAt == null }
+            val keptUnopened = unopened.sortedBy { it.unlockDateIso }.takeLast(MAX_TIME_CAPSULES)
+            val remainingSlots = (MAX_TIME_CAPSULES - keptUnopened.size).coerceAtLeast(0)
+            val keptOpened = if (remainingSlots > 0) {
+                opened.sortedWith(
+                    compareByDescending<TimeCapsuleLetter> { it.openedAt ?: 0L }
+                        .thenByDescending { it.unlockDateIso }
+                ).take(remainingSlots)
+            } else {
+                emptyList()
+            }
+            (keptUnopened + keptOpened).sortedBy { it.unlockDateIso }
+        }
         val arr = JSONArray()
-        list.take(40).forEach { c ->
+        retained.forEach { c ->
             arr.put(
                 JSONObject().apply {
                     put("id", c.id)

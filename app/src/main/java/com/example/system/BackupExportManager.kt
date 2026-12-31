@@ -1529,13 +1529,8 @@ class BackupExportManager(
         }
     }
 
-    private fun normalizeRruleBody(raw: String): String {
-        val trimmed = raw.trim()
-        return if (trimmed.startsWith("RRULE:", ignoreCase = true)) {
-            trimmed.substring(6).trim()
-        } else {
-            trimmed
-        }
+    private fun normalizeRruleBody(raw: String, isAllDay: Boolean): String {
+        return com.example.core.RecurrenceEngine.formatRruleForRfc5545(raw, isAllDay).orEmpty()
     }
 
     // --- ICS Export & Import (Fixes B-15 with per-item error report) ---
@@ -1578,7 +1573,7 @@ class BackupExportManager(
                     if (ev.location.isNotBlank()) sb.appendLine("LOCATION:${escapeIcs(ev.location)}")
                     if (ev.notes.isNotBlank()) sb.appendLine("DESCRIPTION:${escapeIcs(ev.notes)}")
                     if (!ev.recurrenceRule.isNullOrBlank() && !ev.recurrenceRule.trim().startsWith("LUNAR:", ignoreCase = true)) {
-                        val ruleBody = normalizeRruleBody(ev.recurrenceRule)
+                        val ruleBody = normalizeRruleBody(ev.recurrenceRule, isAllDay = ev.isAllDay)
                         if (ruleBody.isNotEmpty()) sb.appendLine("RRULE:$ruleBody")
                     }
                     formatIcsExDateLine(ev.exceptionDatesCsv, ev.isAllDay, ev.startTime, utcFmt)?.let { exLine ->
@@ -1611,7 +1606,7 @@ class BackupExportManager(
                     }
                     if (t.content.isNotBlank()) sb.appendLine("DESCRIPTION:${escapeIcs(t.content)}")
                     if (isSolarRecurring) {
-                        val ruleBody = normalizeRruleBody(t.recurrenceRule!!)
+                        val ruleBody = normalizeRruleBody(t.recurrenceRule!!, isAllDay = t.isAllDay)
                         if (ruleBody.isNotEmpty()) sb.appendLine("RRULE:$ruleBody")
                     }
                     formatIcsExDateLine(t.exceptionDatesCsv, t.isAllDay, dtStartMillis, utcFmt)?.let { exLine ->

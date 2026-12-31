@@ -1142,14 +1142,18 @@ fun StatsScreen(
                                             createdStreakSnapshot = disciplineStreak.currentStreakDays
                                         )
                                         scope.launch {
-                                            vm.prefs.addTimeCapsule(newLetter)
-                                            com.example.system.RitualReminderScheduler.syncKind(
-                                                context,
-                                                vm.prefs.getSnapshot(),
-                                                com.example.system.RitualReminderScheduler.KIND_CAPSULE,
-                                                force = true
-                                            )
-                                            vm.showMessage("✉️ 时光胶囊已封存，将于 $unlockIso 解锁")
+                                            val added = vm.prefs.addTimeCapsule(newLetter)
+                                            if (added) {
+                                                com.example.system.RitualReminderScheduler.syncKind(
+                                                    context,
+                                                    vm.prefs.getSnapshot(),
+                                                    com.example.system.RitualReminderScheduler.KIND_CAPSULE,
+                                                    force = true
+                                                )
+                                                vm.showMessage("✉️ 时光胶囊已封存，将于 $unlockIso 解锁")
+                                            } else {
+                                                vm.showMessage("未启封时光胶囊已达上限（${com.example.core.MomentumProEngine.MAX_TIME_CAPSULES} 封），请先清理部分胶囊后再封存")
+                                            }
                                         }
                                     },
                                     onMarkOpened = { id ->

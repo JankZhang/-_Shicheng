@@ -415,15 +415,7 @@ class SystemCalendarSyncManager(
         val sysId = ev.systemEventId ?: return WriteBackOutcome.FAILED
         return try {
             val isLunarRule = ev.recurrenceRule?.trim()?.startsWith("LUNAR:", ignoreCase = true) == true
-            val solarRule = if (isLunarRule) {
-                null
-            } else {
-                ev.recurrenceRule
-                    ?.takeIf { it.isNotBlank() }
-                    ?.trim()
-                    ?.let { if (it.startsWith("RRULE:", ignoreCase = true)) it.substring(6).trim() else it }
-                    ?.takeIf { it.isNotEmpty() }
-            }
+            val solarRule = RecurrenceEngine.formatRruleForRfc5545(ev.recurrenceRule, isAllDay = ev.isAllDay)
             val values = ContentValues().apply {
                 put(CalendarContract.Events.TITLE, ev.title)
                 put(CalendarContract.Events.DESCRIPTION, ev.notes)

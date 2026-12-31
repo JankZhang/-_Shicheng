@@ -317,7 +317,11 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
-    fun checkTaskUnlockedOrPrompt(rawNodeId: Long?, actionLabel: String): Boolean {
+    fun checkTaskUnlockedOrPrompt(
+        rawNodeId: Long?,
+        actionLabel: String,
+        includeUndoneSubtaskPrerequisites: Boolean = false
+    ): Boolean {
         val nodeId = rawNodeId ?: return true
         if (!TaskDependencyEngine.isValidNodeId(nodeId)) return true
         val prereqMap = parsedPrereqMap()
@@ -330,7 +334,8 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
             subtasksById = subtasksById,
             prerequisitesMap = prereqMap,
             completedRecordIds = cachedCompletedIdSet(),
-            today = DateTimeUtil.today()
+            today = DateTimeUtil.today(),
+            includeUndoneSubtaskPrerequisites = includeUndoneSubtaskPrerequisites
         )
         if (blocking.isEmpty()) return true
         val targetRef = TaskDependencyEngine.resolveNodeRef(nodeId, tasksById, subtasksById) ?: return true
@@ -411,6 +416,9 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
 
     fun setAppLocked(locked: Boolean) {
         _isAppLocked.value = locked
+        if (!locked) {
+            backgroundedAtElapsedMs = 0L
+        }
     }
 
     fun markColdStartLockChecked() {
@@ -850,7 +858,7 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
     fun toggleTaskCompletion(taskId: Long) {
         val currentStatus = tasks.value.firstOrNull { it.id == taskId }?.status
         if ((currentStatus == null || currentStatus == TaskStatus.TODO) &&
-            !checkTaskUnlockedOrPrompt(taskId, "完成此任务")
+            !checkTaskUnlockedOrPrompt(taskId, "完成此任务", includeUndoneSubtaskPrerequisites = true)
         ) {
             return
         }

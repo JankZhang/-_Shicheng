@@ -1604,12 +1604,22 @@ class PreferencesRepository(private val context: Context) {
         p[Keys.TIME_CAPSULES_JSON] = json
     }
 
-    suspend fun addTimeCapsule(letter: com.example.core.TimeCapsuleLetter) = ds.edit { p ->
-        val existing = com.example.core.MomentumProEngine.parseTimeCapsules(
-            p[Keys.TIME_CAPSULES_JSON] ?: "[]"
-        )
-        p[Keys.TIME_CAPSULES_JSON] =
-            com.example.core.MomentumProEngine.serializeTimeCapsules(existing + letter)
+    suspend fun addTimeCapsule(letter: com.example.core.TimeCapsuleLetter): Boolean {
+        var added = false
+        ds.edit { p ->
+            val existing = com.example.core.MomentumProEngine.parseTimeCapsules(
+                p[Keys.TIME_CAPSULES_JSON] ?: "[]"
+            )
+            val unopenedCount = existing.count { it.openedAt == null }
+            if (letter.openedAt == null && unopenedCount >= com.example.core.MomentumProEngine.MAX_TIME_CAPSULES) {
+                added = false
+                return@edit
+            }
+            p[Keys.TIME_CAPSULES_JSON] =
+                com.example.core.MomentumProEngine.serializeTimeCapsules(existing + letter)
+            added = true
+        }
+        return added
     }
 
     suspend fun markTimeCapsuleOpened(capsuleId: String, openedAt: Long = System.currentTimeMillis()) = ds.edit { p ->
@@ -1818,7 +1828,8 @@ class PreferencesRepository(private val context: Context) {
      */
     suspend fun pruneDeletedTaskPreferences(
         taskIds: Collection<Long>,
-        subtaskNodeIds: Collection<Long> = emptyList()
+        subtaskNodeIds: Collection<Long> = emptyList(),
+        preserveFocusGoalExcludedNodeIds: Set<Long> = emptySet()
     ) = ds.edit { p ->
         val taskIdSet = taskIds.filter { it > 0L }.toSet()
         val allNodeIds = buildSet {
@@ -1894,13 +1905,18 @@ class PreferencesRepository(private val context: Context) {
             }
         }
 
-        // 5. Focus goal excluded task/subtask IDs
+        // 5. Focus goal excluded task/subtask IDs (preserve IDs still referenced by historical focus sessions)
         val excludedSet = p[Keys.FOCUS_GOAL_EXCLUDED_TASK_IDS]
         if (!excludedSet.isNullOrEmpty()) {
-            val allNodeStrs = allNodeIds.mapTo(HashSet(allNodeIds.size)) { it.toString() }
-            val keptExcluded = excludedSet.filterNotTo(LinkedHashSet()) { it in allNodeStrs }
-            if (keptExcluded.size != excludedSet.size) {
-                p[Keys.FOCUS_GOAL_EXCLUDED_TASK_IDS] = keptExcluded
+            val prunableExcludedStrs = allNodeIds
+                .asSequence()
+                .filter { it !in preserveFocusGoalExcludedNodeIds }
+                .mapTo(HashSet(allNodeIds.size)) { it.toString() }
+            if (prunableExcludedStrs.isNotEmpty()) {
+                val keptExcluded = excludedSet.filterNotTo(LinkedHashSet()) { it in prunableExcludedStrs }
+                if (keptExcluded.size != excludedSet.size) {
+                    p[Keys.FOCUS_GOAL_EXCLUDED_TASK_IDS] = keptExcluded
+                }
             }
         }
     }

@@ -457,13 +457,20 @@ fun RecurrencePickerDialog(
     val parsedInitial = remember(initialRule) { RecurrenceEngine.parse(initialRule) }
     val initPreset = remember(initialRule) { RecurrenceEngine.detectPreset(initialRule) }
     val initSolar = parsedInitial as? RecurrenceEngine.ParsedRule.Solar
+    val initLunarYearly = parsedInitial as? RecurrenceEngine.ParsedRule.LunarYearly
+    val initLunarMonthly = parsedInitial as? RecurrenceEngine.ParsedRule.LunarMonthly
 
     val initLunar = remember(parsedInitial, anchorDate) {
-        if (parsedInitial is RecurrenceEngine.ParsedRule.LunarYearly) {
-            parsedInitial.month to parsedInitial.day
-        } else {
-            val l = LunarCalendar.solarToLunar(anchorDate)
-            (l?.month ?: 1) to (l?.day ?: 1)
+        when (parsedInitial) {
+            is RecurrenceEngine.ParsedRule.LunarYearly -> parsedInitial.month to parsedInitial.day
+            is RecurrenceEngine.ParsedRule.LunarMonthly -> {
+                val l = LunarCalendar.solarToLunar(anchorDate)
+                (l?.month ?: 1) to parsedInitial.day
+            }
+            else -> {
+                val l = LunarCalendar.solarToLunar(anchorDate)
+                (l?.month ?: 1) to (l?.day ?: 1)
+            }
         }
     }
 
@@ -540,9 +547,22 @@ fun RecurrencePickerDialog(
         )
     }
 
-    // Lunar Yearly
+    // Lunar Yearly / Monthly
     var lunarMonth by remember { mutableIntStateOf(initLunar.first) }
     var lunarDay by remember { mutableIntStateOf(initLunar.second) }
+    val initLunarCount = initLunarYearly?.count ?: initLunarMonthly?.count
+    val initLunarUntil = initLunarYearly?.until ?: initLunarMonthly?.until
+    var lunarEndMode by remember {
+        mutableIntStateOf(
+            when {
+                initLunarCount != null -> 1
+                initLunarUntil != null -> 2
+                else -> 0
+            }
+        )
+    }
+    var lunarCount by remember { mutableIntStateOf((initLunarCount ?: 10).coerceIn(1, 999)) }
+    var lunarUntil by remember { mutableStateOf(initLunarUntil ?: anchorDate.plusMonths(12)) }
 
     // Visual Custom Interval builder
     var customFreq by remember { mutableStateOf(initSolar?.freq ?: "WEEKLY") }
@@ -587,7 +607,8 @@ fun RecurrencePickerDialog(
     }
     var customCount by remember { mutableIntStateOf((initSolar?.count ?: 10).coerceIn(1, 999)) }
     var customUntil by remember { mutableStateOf(initSolar?.until ?: anchorDate.plusMonths(3)) }
-    var showUntilPicker by remember { mutableStateOf(false) }
+    // 0 = closed, 1 = custom until, 2 = lunar until
+    var untilPickerTarget by remember { mutableIntStateOf(0) }
 
     val effectiveRule: String? = remember(
         selectedPreset,
@@ -598,6 +619,9 @@ fun RecurrencePickerDialog(
         yearlyFixedDay,
         lunarMonth,
         lunarDay,
+        lunarEndMode,
+        lunarCount,
+        lunarUntil,
         yearlyMonth,
         yearlyNth,
         yearlyWeekday,
@@ -623,6 +647,8 @@ fun RecurrencePickerDialog(
                 until = if (customEndMode == 2) customUntil else null
             )
         } else {
+            val isLunarPreset = selectedPreset == RecurrenceEngine.PresetType.LUNAR_YEARLY ||
+                selectedPreset == RecurrenceEngine.PresetType.LUNAR_MONTHLY
             RecurrenceEngine.buildRuleForPreset(
                 preset = selectedPreset,
                 anchorDate = anchorDate,
@@ -634,7 +660,9 @@ fun RecurrencePickerDialog(
                 weeklyDays = weeklyDays,
                 monthlyDay = monthlyDay,
                 yearlyFixedMonth = yearlyFixedMonth,
-                yearlyFixedDay = yearlyFixedDay
+                yearlyFixedDay = yearlyFixedDay,
+                count = if (isLunarPreset && lunarEndMode == 1) lunarCount else null,
+                until = if (isLunarPreset && lunarEndMode == 2) lunarUntil else null
             )
         }
     }
@@ -815,6 +843,38 @@ fun RecurrencePickerDialog(
                                                 modifier = Modifier.weight(1f)
                                             )
                                         }
+                                        RecurrenceEndConditionSection(
+                                            tagPrefix = "lunar",
+                                            endMode = lunarEndMode,
+                                            count = lunarCount,
+                                            until = lunarUntil,
+                                            onSelectEndMode = { lunarEndMode = it },
+                                            onDecrementCount = { if (lunarCount > 1) lunarCount-- },
+                                            onIncrementCount = { if (lunarCount < 999) lunarCount++ },
+                                            onPickUntilDate = { untilPickerTarget = 2 }
+                                        )
+                                    }
+                                }
+                                RecurrenceEngine.PresetType.LUNAR_MONTHLY -> {
+                                    RecurrenceConfigBox {
+                                        Text("选择农历每月日期", style = MaterialTheme.typography.labelLarge)
+                                        VerticalStepperCard(
+                                            label = "农历日",
+                                            display = LunarCalendar.dayNameCn(lunarDay),
+                                            onMinus = { lunarDay = if (lunarDay <= 1) 30 else lunarDay - 1 },
+                                            onPlus = { lunarDay = if (lunarDay >= 30) 1 else lunarDay + 1 },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        RecurrenceEndConditionSection(
+                                            tagPrefix = "lunar_monthly",
+                                            endMode = lunarEndMode,
+                                            count = lunarCount,
+                                            until = lunarUntil,
+                                            onSelectEndMode = { lunarEndMode = it },
+                                            onDecrementCount = { if (lunarCount > 1) lunarCount-- },
+                                            onIncrementCount = { if (lunarCount < 999) lunarCount++ },
+                                            onPickUntilDate = { untilPickerTarget = 2 }
+                                        )
                                     }
                                 }
                                 RecurrenceEngine.PresetType.CUSTOM -> {
@@ -936,76 +996,16 @@ fun RecurrencePickerDialog(
                                             }
                                         }
 
-                                        Text("结束条件", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            listOf(0 to "永不结束", 1 to "按次数", 2 to "截止日期").forEach { (modeIdx, lbl) ->
-                                                val sel = customEndMode == modeIdx
-                                                Surface(
-                                                    onClick = { customEndMode = modeIdx },
-                                                    shape = RoundedCornerShape(10.dp),
-                                                    color = if (sel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .height(36.dp)
-                                                        .testTag("custom_end_mode_$modeIdx")
-                                                ) {
-                                                    Box(contentAlignment = Alignment.Center) {
-                                                        Text(
-                                                            text = lbl,
-                                                            style = MaterialTheme.typography.labelMedium,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            maxLines = 1,
-                                                            color = if (sel) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-
-                                        if (customEndMode == 1) {
-                                            VerticalStepperCard(
-                                                label = "重复总次数",
-                                                display = "共 ${customCount} 次",
-                                                onMinus = { if (customCount > 1) customCount-- },
-                                                onPlus = { if (customCount < 999) customCount++ },
-                                                minusEnabled = customCount > 1,
-                                                plusEnabled = customCount < 999,
-                                                modifier = Modifier.fillMaxWidth()
-                                            )
-                                        } else if (customEndMode == 2) {
-                                            Surface(
-                                                onClick = { showUntilPicker = true },
-                                                shape = RoundedCornerShape(12.dp),
-                                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(44.dp)
-                                                    .testTag("custom_until_date_btn")
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxSize()
-                                                        .padding(horizontal = 14.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.SpaceBetween
-                                                ) {
-                                                    Text(
-                                                        text = "截止日期",
-                                                        style = MaterialTheme.typography.bodyMedium,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                    Text(
-                                                        text = customUntil.toIsoString(),
-                                                        style = MaterialTheme.typography.titleSmall,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = MaterialTheme.colorScheme.primary
-                                                    )
-                                                }
-                                            }
-                                        }
+                                        RecurrenceEndConditionSection(
+                                            tagPrefix = "custom",
+                                            endMode = customEndMode,
+                                            count = customCount,
+                                            until = customUntil,
+                                            onSelectEndMode = { customEndMode = it },
+                                            onDecrementCount = { if (customCount > 1) customCount-- },
+                                            onIncrementCount = { if (customCount < 999) customCount++ },
+                                            onPickUntilDate = { untilPickerTarget = 1 }
+                                        )
                                     }
                                 }
                                 else -> Unit
@@ -1052,18 +1052,107 @@ fun RecurrencePickerDialog(
         }
     }
 
-    if (showUntilPicker) {
+    if (untilPickerTarget != 0) {
+        val initialUntil = if (untilPickerTarget == 2) lunarUntil else customUntil
         WheelDateTimePickerDialog(
             title = "选择重复截止日期",
-            initialMillis = customUntil.toStartOfDayMillis(),
+            initialMillis = initialUntil.toStartOfDayMillis(),
             isAllDay = true,
             showAllDayToggle = false,
-            onDismiss = { showUntilPicker = false },
+            onDismiss = { untilPickerTarget = 0 },
             onConfirm = { millis, _ ->
-                showUntilPicker = false
-                customUntil = DateTimeUtil.fromMillis(millis)
+                val picked = DateTimeUtil.fromMillis(millis)
+                if (untilPickerTarget == 2) {
+                    lunarUntil = picked
+                } else {
+                    customUntil = picked
+                }
+                untilPickerTarget = 0
             }
         )
+    }
+}
+
+@Composable
+private fun RecurrenceEndConditionSection(
+    tagPrefix: String,
+    endMode: Int,
+    count: Int,
+    until: DateYmd,
+    onSelectEndMode: (Int) -> Unit,
+    onDecrementCount: () -> Unit,
+    onIncrementCount: () -> Unit,
+    onPickUntilDate: () -> Unit
+) {
+    Text("结束条件", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        listOf(0 to "永不结束", 1 to "按次数", 2 to "截止日期").forEach { (modeIdx, lbl) ->
+            val sel = endMode == modeIdx
+            Surface(
+                onClick = { onSelectEndMode(modeIdx) },
+                shape = RoundedCornerShape(10.dp),
+                color = if (sel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("${tagPrefix}_end_mode_$modeIdx")
+            ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
+                    Text(
+                        text = lbl,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        color = if (sel) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+
+    if (endMode == 1) {
+        VerticalStepperCard(
+            label = "重复总次数",
+            display = "共 ${count} 次",
+            onMinus = onDecrementCount,
+            onPlus = onIncrementCount,
+            minusEnabled = count > 1,
+            plusEnabled = count < 999,
+            modifier = Modifier.fillMaxWidth()
+        )
+    } else if (endMode == 2) {
+        Surface(
+            onClick = onPickUntilDate,
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("${tagPrefix}_until_date_btn")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "截止日期",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = until.toIsoString(),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
     }
 }
 

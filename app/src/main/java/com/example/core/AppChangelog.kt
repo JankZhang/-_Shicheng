@@ -21,6 +21,21 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.8.1",
+            versionCode = 235,
+            releaseTime = "2026-12-31 05:35",
+            headline = "第三十六轮全链路逻辑优化：应用锁系统凭据防回锁、时光胶囊上限分层保护、重复规则 RFC 5545 导出与农历结束条件、历史专注排除保留、父子前置依赖锁与晚间复盘/微件分母校准",
+            items = listOf(
+                ChangelogItem("修复", "应用锁开启「立即锁定」（超时为 0 分钟）并使用系统 PIN / 图案 / 密码（DEVICE_CREDENTIAL）解锁时，拉起系统验证页不再刷新后台时间戳（onStop 处于锁定态时跳过记录），解锁成功后同步清零后台计时，彻底消除「验证通过瞬间再次回锁」死循环"),
+                ChangelogItem("修复", "时光胶囊（MomentumProEngine.serializeTimeCapsules）升级 40 封上限截断策略为优先保留全部未启封胶囊、再按启封时间保留最新已启封胶囊，并在封存入口（addTimeCapsule）对未启封胶囊达 40 封上限时拦截并给出明确提示，杜绝新封存胶囊静默丢失"),
+                ChangelogItem("修复", "统一新增 RFC 5545 重复规则格式化器（RecurrenceEngine.formatRruleForRfc5545），在系统日历双向写回与 ICS 文件导出时将内部 UNTIL=YYYY-MM-DD 转换为全天 YYYYMMDD 或定时事件 UTC YYYYMMDDTHHMMSSZ 格式，避免第三方日历拒绝或丢弃截止日期"),
+                ChangelogItem("优化", "重复规则选择器（RecurrencePickerDialog）新增「农历每月（自定义日期）」独立预设，并为农历每年与农历每月补齐「永不结束 / 按次数 / 截止日期」编辑能力，重新打开带截止条件或经「删除此后全部」截断的农历规则时完整保留原边界，不再静默丢失或被重置为公历"),
+                ChangelogItem("修复", "永久删除任务、子任务或清理过期隐藏项时，自动核对历史专注记录（getDistinctFocusSessionTaskIdsOnce），对仍有历史专注会话引用的已删任务/子任务 ID 保留其在「不计入今日专注目标」排除集合中的配置，避免历史专注统计口径突增失真"),
+                ChangelogItem("修复", "完成父任务（含任务勾选、批量完成、进度推至 100%、多米诺推倒及通知栏快捷完成）时同步校验其未完成子任务的外部前置依赖（includeUndoneSubtaskPrerequisites），防止勾选父任务绕过已锁定子任务；同步强化环路检测（wouldCreateCycle），拦截父子跨依赖造成的完成死锁"),
+                ChangelogItem("修复", "晚间轻复盘总结（computeDailyWindDownSummary）与桌面习惯小组件打卡反馈（handleHabitCheckIn）的今日习惯分母统一排除今日已冻结或已跳过的未打卡习惯，与 App 内习惯页及微件列表保持完全一致，确保当日全清与里程碑反馈准确触发")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.8.0",
             versionCode = 234,
             releaseTime = "2026-12-31 04:38",

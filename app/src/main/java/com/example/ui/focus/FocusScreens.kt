@@ -1053,7 +1053,7 @@ fun FocusScreen(
                                         scope.launch {
                                             val (newProg, msg) = vm.repo.bumpTaskProgress(boundTask.id, 25)
                                             if (newProg == null && msg != null) {
-                                                if (vm.checkTaskUnlockedOrPrompt(boundTask.id, "完成此任务")) {
+                                                if (vm.checkTaskUnlockedOrPrompt(boundTask.id, "完成此任务", includeUndoneSubtaskPrerequisites = true)) {
                                                     vm.showMessage(msg)
                                                 }
                                             } else if (newProg != null) {

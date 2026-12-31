@@ -1490,7 +1490,7 @@ fun TasksHomeScreen(
                                 if (activeDominoToday.taskId > 0L) {
                                     val linked = tasksById[activeDominoToday.taskId]
                                     if (linked != null && linked.status == TaskStatus.TODO) {
-                                        if (!vm.checkTaskUnlockedOrPrompt(linked.id, "完成此任务")) {
+                                        if (!vm.checkTaskUnlockedOrPrompt(linked.id, "完成此任务", includeUndoneSubtaskPrerequisites = true)) {
                                             return@launch
                                         }
                                         vm.toggleTaskCompletion(linked.id)
