@@ -21,6 +21,21 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.7.8",
+            versionCode = 232,
+            releaseTime = "2026-12-31 03:35",
+            headline = "第三十三轮全链路逻辑优化：习惯追提醒深度撤销闭环、多模块旧提醒排期即时清理、日历时间盒无痕移除防复活、任务回收站与笔记编辑守卫、月度热力表目标排除同步及桌面微件口径校准",
+            items = listOf(
+                ChangelogItem("修复", "深链进入习惯详情（ROUTE_HABIT_DETAIL）时同步撤销挂起的 10 分钟 WorkManager 推迟任务与状态栏旧通知；设置页关闭「未处理时 10 分钟追提醒」时（cancelAllRetryAlarms）一并清理全部习惯推迟队列（cancelAllSnoozes），避免关闭开关后旧推迟提醒继续响铃"),
+                ChangelogItem("修复", "修改或关闭倒计时、课程、关联课组、全局节次作息时间及习惯提醒时间/重复星期时，统一补齐对应来源的旧提醒取消与重排通知（onSourceInvalidated / onSourceRescheduled），彻底消除已修改排期残留的 10 分钟补提醒与推迟任务"),
+                ChangelogItem("修复", "从日历单独移除任务时间盒日程（保留原任务）或删除单个时间盒时改为直接物理删除并支持撤销恢复，清空日程回收站同步清理历史遗留孤儿时间盒，杜绝回收站不可见的永久僵尸记录及日后恢复原任务时误复活已删时间盒"),
+                ChangelogItem("优化", "任务编辑页（TaskEditorScreen）补全回收站只读守卫（禁用保存/复制/存模板、屏蔽子任务增删排序与附件增删裁剪）并在笔记模式下隐藏截止日期/重复/提醒入口；仓库层为子任务与附件增删改补齐父任务状态校验，同步置灰回收站课程底部「保存并继续添加」按钮"),
+                ChangelogItem("修复", "月度专注热力表（MonthlyFocusHeatmapCard / FocusHistoryEngine.buildMonthlyHeatmap）接入「不计入今日专注目标」任务与关键词排除规则，使热力表等级及达标深绿判定与周趋势图、单日详情保持一致"),
+                ChangelogItem("优化", "桌面「今日习惯」与「四宫格总览」微件分母统一排除今日已冻结或已跳过的未打卡习惯，与 App 内习惯页达成率口径完全对齐"),
+                ChangelogItem("修复", "桌面微件点击勾选失效子任务（ACTION_TOGGLE_SUBTASK）时通过实际状态变更结果校验是否成功，父任务已进回收站/归档/转笔记等非前置锁拦截时正确弹出 Toast 提示而不再误弹「已完成 · 撤销」条")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.7.7",
             versionCode = 231,
             releaseTime = "2026-12-30 03:20",

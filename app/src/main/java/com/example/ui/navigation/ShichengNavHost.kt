@@ -346,6 +346,11 @@ fun ShichengRootScaffold(
                         cancelNotification = entityId != null && entityId > 0L
                     )
                 }
+                DeepLinkRouter.ROUTE_HABIT_DETAIL -> {
+                    if (entityId != null && entityId > 0L) {
+                        vm.reminderScheduler.cancelRetryAlarmsForSourceAsync("habit", entityId, cancelNotification = true)
+                    }
+                }
             }
             if (popCurrent) {
                 navController.popBackStack()

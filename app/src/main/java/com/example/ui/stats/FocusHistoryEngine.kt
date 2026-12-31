@@ -30,9 +30,11 @@ data class FocusHeatmapCell(
     val totalSeconds: Int,
     val sessionCount: Int,
     val pomodoroCount: Int,
-    val level: Int, // 0..4 GitHub-style intensity
+    val level: Int, // 0..4 GitHub-style intensity (calibrated on goal-counted focus)
     val isToday: Boolean,
-    val isFuture: Boolean
+    val isFuture: Boolean,
+    val goalMinutes: Int = minutes,
+    val goalSeconds: Int = totalSeconds
 )
 
 @Immutable
@@ -94,7 +96,12 @@ object FocusHistoryEngine {
         month: Int,
         weekStartDay: Int,
         dailyGoalMinutes: Int,
-        today: DateYmd = DateTimeUtil.today()
+        today: DateYmd = DateTimeUtil.today(),
+        excludedTaskIds: Set<Long> = emptySet(),
+        excludedKeywords: Set<String> = emptySet(),
+        tasksById: Map<Long, TaskEntity> = emptyMap(),
+        subtasksById: Map<Long, SubtaskEntity> = emptyMap(),
+        completedRecordsById: Map<Long, com.example.data.local.CompletedTaskRecordEntity> = emptyMap()
     ): MonthlyFocusHeatmap {
         val firstOfMonth = DateYmd(year, month, 1)
         val daysInMonth = DateTimeUtil.daysInMonth(year, month)
@@ -113,6 +120,7 @@ object FocusHistoryEngine {
         val gridStart = DateTimeUtil.startOfWeek(firstOfMonth, weekStartDay)
         val leadingDays = DateTimeUtil.daysBetween(gridStart, firstOfMonth).coerceIn(0, 6)
         val totalSlots = ((leadingDays + daysInMonth + 6) / 7) * 7
+        val hasExclusions = excludedTaskIds.isNotEmpty() || excludedKeywords.isNotEmpty()
 
         val cells = List(totalSlots) { idx ->
             val d = gridStart.plusDays(idx)
@@ -120,9 +128,25 @@ object FocusHistoryEngine {
             val list = if (inMonth) byDate[d].orEmpty() else emptyList()
             val secs = list.sumOf { it.effectiveSeconds.coerceAtLeast(0) }
             val mins = secs / 60
+            val goalList = if (!inMonth || !hasExclusions) {
+                list
+            } else {
+                list.filterNot {
+                    FocusGoalFilter.isExcludedFromDailyGoal(
+                        session = it,
+                        excludedTaskIds = excludedTaskIds,
+                        excludedKeywords = excludedKeywords,
+                        tasksById = tasksById,
+                        subtasksById = subtasksById,
+                        completedRecordsById = completedRecordsById
+                    )
+                }
+            }
+            val goalSecs = if (!hasExclusions) secs else goalList.sumOf { it.effectiveSeconds.coerceAtLeast(0) }
+            val goalMins = goalSecs / 60
             val pomos = list.count { it.mode == 0 }
             val level = if (inMonth) {
-                computeIntensityLevel(secs, list.size, dailyGoalMinutes)
+                computeIntensityLevel(goalSecs, goalList.size, dailyGoalMinutes)
             } else {
                 0
             }
@@ -135,7 +159,9 @@ object FocusHistoryEngine {
                 pomodoroCount = pomos,
                 level = level,
                 isToday = d == today,
-                isFuture = d > today
+                isFuture = d > today,
+                goalMinutes = goalMins,
+                goalSeconds = goalSecs
             )
         }
 

@@ -58,7 +58,8 @@ fun TaskAttachmentsSection(
     vm: ShichengViewModel,
     taskId: Long,
     attachments: List<TaskAttachmentEntity>,
-    onOpenImageCrop: (Long) -> Unit
+    onOpenImageCrop: (Long) -> Unit,
+    readOnly: Boolean = false
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -102,7 +103,7 @@ fun TaskAttachmentsSection(
         scope.launch {
             val result = withContext(Dispatchers.IO) { savePickedImage(context, uri) }
             result.onSuccess { (file, name) ->
-                vm.repo.addAttachment(
+                val insertedId = vm.repo.addAttachment(
                     TaskAttachmentEntity(
                         taskId = taskId,
                         type = AttachmentType.IMAGE,
@@ -111,7 +112,12 @@ fun TaskAttachmentsSection(
                         sizeBytes = file.length()
                     )
                 )
-                vm.showMessage("已添加图片附件")
+                if (insertedId > 0L) {
+                    vm.showMessage("已添加图片附件")
+                } else {
+                    withContext(Dispatchers.IO) { runCatching { file.delete() } }
+                    vm.showMessage("当前任务不可编辑，无法添加附件")
+                }
             }.onFailure { vm.showMessage(it.message ?: "图片导入失败") }
         }
     }
@@ -121,7 +127,7 @@ fun TaskAttachmentsSection(
         scope.launch {
             val result = withContext(Dispatchers.IO) { savePickedFile(context, uri) }
             result.onSuccess { (file, name) ->
-                vm.repo.addAttachment(
+                val insertedId = vm.repo.addAttachment(
                     TaskAttachmentEntity(
                         taskId = taskId,
                         type = AttachmentType.FILE,
@@ -130,7 +136,12 @@ fun TaskAttachmentsSection(
                         sizeBytes = file.length()
                     )
                 )
-                vm.showMessage("已添加文件附件")
+                if (insertedId > 0L) {
+                    vm.showMessage("已添加文件附件")
+                } else {
+                    withContext(Dispatchers.IO) { runCatching { file.delete() } }
+                    vm.showMessage("当前任务不可编辑，无法添加附件")
+                }
             }.onFailure { vm.showMessage(it.message ?: "文件导入失败") }
         }
     }
@@ -248,51 +259,53 @@ fun TaskAttachmentsSection(
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("附件（${attachments.size}）", style = MaterialTheme.typography.labelLarge)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                AttachmentActionTile(
-                    icon = Icons.Default.Image,
-                    label = "图片",
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("attachment_add_image"),
-                    onClick = {
-                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    }
-                )
-                AttachmentActionTile(
-                    icon = Icons.Default.AttachFile,
-                    label = "文件",
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("attachment_add_file"),
-                    onClick = { filePicker.launch(arrayOf("*/*")) }
-                )
-                AttachmentActionTile(
-                    icon = if (isRecording) Icons.Default.Stop else Icons.Default.Mic,
-                    label = if (isRecording) "停止录音" else "语音",
-                    containerColor = if (isRecording) MaterialTheme.colorScheme.errorContainer
-                    else MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = if (isRecording) MaterialTheme.colorScheme.onErrorContainer
-                    else MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("attachment_record_audio"),
-                    onClick = {
-                        if (isRecording) {
-                            stopRecordingAndSave()
-                        } else {
-                            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                            if (granted) startRecording() else audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            if (!readOnly) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AttachmentActionTile(
+                        icon = Icons.Default.Image,
+                        label = "图片",
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("attachment_add_image"),
+                        onClick = {
+                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         }
-                    }
-                )
+                    )
+                    AttachmentActionTile(
+                        icon = Icons.Default.AttachFile,
+                        label = "文件",
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("attachment_add_file"),
+                        onClick = { filePicker.launch(arrayOf("*/*")) }
+                    )
+                    AttachmentActionTile(
+                        icon = if (isRecording) Icons.Default.Stop else Icons.Default.Mic,
+                        label = if (isRecording) "停止录音" else "语音",
+                        containerColor = if (isRecording) MaterialTheme.colorScheme.errorContainer
+                        else MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = if (isRecording) MaterialTheme.colorScheme.onErrorContainer
+                        else MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("attachment_record_audio"),
+                        onClick = {
+                            if (isRecording) {
+                                stopRecordingAndSave()
+                            } else {
+                                val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                                if (granted) startRecording() else audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        }
+                    )
+                }
             }
 
             attachments.forEach { att ->
@@ -408,18 +421,20 @@ fun TaskAttachmentsSection(
                             Text(att.displayName, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
                             Text("${(att.sizeBytes / 1024).coerceAtLeast(1)} KB", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        if (att.type == AttachmentType.IMAGE) {
-                            IconButton(onClick = { onOpenImageCrop(att.id) }) {
-                                Icon(Icons.Default.Crop, contentDescription = "裁剪图片", modifier = Modifier.size(20.dp))
+                        if (!readOnly) {
+                            if (att.type == AttachmentType.IMAGE) {
+                                IconButton(onClick = { onOpenImageCrop(att.id) }) {
+                                    Icon(Icons.Default.Crop, contentDescription = "裁剪图片", modifier = Modifier.size(20.dp))
+                                }
                             }
-                        }
-                        IconButton(onClick = {
-                            if (playingAttachmentId == att.id) {
-                                stopAudioPlayback()
+                            IconButton(onClick = {
+                                if (playingAttachmentId == att.id) {
+                                    stopAudioPlayback()
+                                }
+                                scope.launch { vm.repo.deleteAttachment(att) }
+                            }) {
+                                Icon(Icons.Default.DeleteOutline, contentDescription = "删除附件", modifier = Modifier.size(20.dp))
                             }
-                            scope.launch { vm.repo.deleteAttachment(att) }
-                        }) {
-                            Icon(Icons.Default.DeleteOutline, contentDescription = "删除附件", modifier = Modifier.size(20.dp))
                         }
                     }
                 }
@@ -447,11 +462,13 @@ fun TaskAttachmentsSection(
                             .padding(12.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        FilledTonalButton(onClick = {
-                            val id = att.id
-                            previewImageAttachment = null
-                            onOpenImageCrop(id)
-                        }) { Text("裁剪") }
+                        if (!readOnly) {
+                            FilledTonalButton(onClick = {
+                                val id = att.id
+                                previewImageAttachment = null
+                                onOpenImageCrop(id)
+                            }) { Text("裁剪") }
+                        }
                         FilledTonalIconButton(onClick = { previewImageAttachment = null }) {
                             Icon(Icons.Default.Close, contentDescription = "关闭预览")
                         }

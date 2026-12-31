@@ -2075,7 +2075,7 @@ fun CourseEditorScreen(
 
             Spacer(Modifier.height(4.dp))
             FilledTonalButton(
-                enabled = !isSaving,
+                enabled = !isSaving && !isTrashed,
                 onClick = { attemptSave(continueAddSlot = true) },
                 modifier = Modifier.fillMaxWidth().testTag("course_save_and_add_another_btn")
             ) {

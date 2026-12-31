@@ -1002,17 +1002,20 @@ object WidgetRenderer {
         } else 0
 
         val allHabits = data.getHabits().filter { !it.isArchived && !it.isTrashed }
-        val activeHabits = allHabits.filter { HabitStatsEngine.isScheduledDay(it, today) }
         val allHabitLogs = data.getHabitLogs()
         val logsByHabit = allHabitLogs.groupBy { it.habitId }
         val allHabitFreezes = data.getHabitFreezes()
         val freezesByHabit = allHabitFreezes.groupBy { it.habitId }
         var checkedHabits = 0
+        var effectiveActiveHabits = 0
         var bestCurrentStreak = 0
         allHabits.forEach { h ->
             val hs = HabitStatsEngine.computeStats(h, logsByHabit[h.id].orEmpty(), freezesByHabit[h.id].orEmpty(), today)
             if (hs.currentStreak > bestCurrentStreak) bestCurrentStreak = hs.currentStreak
-            if (HabitStatsEngine.isScheduledDay(h, today) && hs.isTodayChecked) checkedHabits++
+            if (HabitStatsEngine.isScheduledDay(h, today)) {
+                if (hs.isTodayChecked) checkedHabits++
+                if (hs.isTodayChecked || (!hs.isTodayFrozen && !hs.isTodaySkipped)) effectiveActiveHabits++
+            }
         }
 
         val sessions = data.getFocusSessions()
@@ -1088,7 +1091,7 @@ object WidgetRenderer {
             rv.setTextViewText(R.id.quad_tasks_val, taskValText)
             rv.setTextViewText(R.id.quad_tasks_lbl, if (size.isWide && totalTodoCount > todayDueTodoCount) "今日/总待办" else "今日待办")
             rv.setTextViewText(R.id.quad_agenda_val, "${todayTaskCount + todayEventCount + todayCourseCount}")
-            rv.setTextViewText(R.id.quad_habits_val, "$checkedHabits/${activeHabits.size}")
+            rv.setTextViewText(R.id.quad_habits_val, "$checkedHabits/$effectiveActiveHabits")
             rv.setTextViewText(R.id.quad_focus_val, if (size.isWide) "${todayFocusMin}/${goalMins}分" else "${todayFocusMin}分")
 
             val valSp = if (size.isNarrow) 17f else 20f
@@ -1212,9 +1215,13 @@ class WidgetActionReceiver : BroadcastReceiver() {
                                 com.example.core.CompletedTaskLedger.recurringSubtaskOccurrenceRecordId(before.id, curDate)
                             } else null
                             val resultMsg = app.container.repository.updateSubtask(before.copy(isDone = !before.isDone))
-                            if (resultMsg != null && resultMsg.startsWith("🔒")) {
-                                withContext(Dispatchers.Main) {
-                                    android.widget.Toast.makeText(context.applicationContext, resultMsg, android.widget.Toast.LENGTH_SHORT).show()
+                            val after = app.container.repository.getSubtaskById(id)
+                            val toggledSucceeded = after != null && (after.isDone != before.isDone || after.dueAt != before.dueAt)
+                            if (!toggledSucceeded) {
+                                if (!resultMsg.isNullOrBlank()) {
+                                    withContext(Dispatchers.Main) {
+                                        android.widget.Toast.makeText(context.applicationContext, resultMsg, android.widget.Toast.LENGTH_SHORT).show()
+                                    }
                                 }
                             } else if (!before.isDone) {
                                 WidgetInstanceStore.recordTaskUndo(

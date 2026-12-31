@@ -154,6 +154,11 @@ fun MonthlyFocusHeatmapCard(
     syncAnchorDate: DateYmd? = null,
     today: DateYmd = DateTimeUtil.today(),
     embeddedInAccordion: Boolean = false,
+    excludedTaskIds: Set<Long> = emptySet(),
+    excludedKeywords: Set<String> = emptySet(),
+    tasksById: Map<Long, TaskEntity> = emptyMap(),
+    subtasksById: Map<Long, com.example.data.local.SubtaskEntity> = emptyMap(),
+    completedRecordsById: Map<Long, com.example.data.local.CompletedTaskRecordEntity> = emptyMap(),
     modifier: Modifier = Modifier
 ) {
     var monthOffset by rememberSaveable { mutableIntStateOf(0) }
@@ -169,14 +174,30 @@ fun MonthlyFocusHeatmapCard(
         DateYmd(today.year, today.month, 1).plusMonths(monthOffset)
     }
 
-    val heatmap = remember(focusSessions, targetMonthAnchor, weekStartDay, dailyGoalMinutes, today) {
+    val heatmap = remember(
+        focusSessions,
+        targetMonthAnchor,
+        weekStartDay,
+        dailyGoalMinutes,
+        today,
+        excludedTaskIds,
+        excludedKeywords,
+        tasksById,
+        subtasksById,
+        completedRecordsById
+    ) {
         FocusHistoryEngine.buildMonthlyHeatmap(
             focusSessions = focusSessions,
             year = targetMonthAnchor.year,
             month = targetMonthAnchor.month,
             weekStartDay = weekStartDay,
             dailyGoalMinutes = dailyGoalMinutes,
-            today = today
+            today = today,
+            excludedTaskIds = excludedTaskIds,
+            excludedKeywords = excludedKeywords,
+            tasksById = tasksById,
+            subtasksById = subtasksById,
+            completedRecordsById = completedRecordsById
         )
     }
 
@@ -344,7 +365,11 @@ fun MonthlyFocusHeatmapCard(
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(cellColor)
                                         .semantics {
-                                            contentDescription = "${cell.date.month}月${cell.date.day}日，专注${cell.minutes}分钟，共${cell.sessionCount}次"
+                                            contentDescription = if (cell.minutes > cell.goalMinutes) {
+                                                "${cell.date.month}月${cell.date.day}日，专注${cell.minutes}分钟（目标${cell.goalMinutes}分钟），共${cell.sessionCount}次"
+                                            } else {
+                                                "${cell.date.month}月${cell.date.day}日，专注${cell.minutes}分钟，共${cell.sessionCount}次"
+                                            }
                                         }
                                         .testTag("heatmap_cell_${cell.date.toIsoString()}")
                                         .clickable { onSelectDate(cell.date) },

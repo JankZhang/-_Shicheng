@@ -560,6 +560,9 @@ internal object WidgetListQueries {
             )
 
         val checkedCount = evaluated.count { it.second.isTodayChecked }
+        val effectiveTotalCount = evaluated.count { (_, st) ->
+            st.isTodayChecked || (!st.isTodayFrozen && !st.isTodaySkipped)
+        }
         val filtered = if (pendingOnly) {
             evaluated.filter { !it.second.isTodayChecked && !it.second.isTodayFrozen && !it.second.isTodaySkipped }
         } else {
@@ -612,13 +615,13 @@ internal object WidgetListQueries {
         val hint = when {
             allActive.isNotEmpty() && scheduled.isEmpty() -> "今天是习惯休息日 🌿"
             pendingOnly && evaluated.isNotEmpty() && rows.isEmpty() -> {
-                if (checkedCount == evaluated.size) "今日习惯已全部打卡 🎉" else "今日待办习惯已全部处理 🎉"
+                if (effectiveTotalCount > 0 && checkedCount >= effectiveTotalCount) "今日习惯已全部打卡 🎉" else "今日待办习惯已全部处理 🎉"
             }
             else -> null
         }
         return Triple(
             WidgetListSnapshot(
-                totalCount = evaluated.size,
+                totalCount = effectiveTotalCount,
                 shownCount = rows.size,
                 subtitleHint = hint,
                 rows = rows,

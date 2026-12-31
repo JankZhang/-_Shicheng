@@ -872,7 +872,12 @@ fun StatsScreen(
                                     onSelectDate = { d -> inspectedFocusDateIso = d.toIsoString() },
                                     syncAnchorDate = activeRange.startDate,
                                     today = today,
-                                    embeddedInAccordion = true
+                                    embeddedInAccordion = true,
+                                    excludedTaskIds = prefs.focusGoalExcludedTaskIds,
+                                    excludedKeywords = prefs.focusGoalExcludedKeywords,
+                                    tasksById = tasksById,
+                                    subtasksById = subtasksById,
+                                    completedRecordsById = completedRecordsById
                                 )
                             }
                         }

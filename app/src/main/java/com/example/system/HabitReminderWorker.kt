@@ -33,6 +33,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 object HabitReminderWorkManager {
     const val TAG_HABIT_REMINDERS = "shicheng_habit_reminders"
+    const val TAG_HABIT_SNOOZES = "shicheng_habit_reminder_snoozes"
     const val KEY_HABIT_ID = "habit_id"
     const val KEY_IS_SNOOZE = "is_snooze"
     const val KEY_SCHEDULED_TRIGGER_MS = "scheduled_trigger_ms"
@@ -274,6 +275,7 @@ object HabitReminderWorkManager {
                 )
             )
             .addTag(TAG_HABIT_REMINDERS)
+            .addTag(TAG_HABIT_SNOOZES)
             .addTag("habit_$habitId")
             .build()
 
@@ -282,6 +284,19 @@ object HabitReminderWorkManager {
             ExistingWorkPolicy.REPLACE,
             request
         )
+    }
+
+    /**
+     * Cancels all pending WorkManager snooze jobs across habits (both tagged jobs and any legacy unique names).
+     */
+    fun cancelAllSnoozes(context: Context, habitIds: Collection<Long> = emptyList()) {
+        val wm = WorkManager.getInstance(context)
+        wm.cancelAllWorkByTag(TAG_HABIT_SNOOZES)
+        habitIds.forEach { id ->
+            if (id > 0L) {
+                wm.cancelUniqueWork(snoozeWorkName(id))
+            }
+        }
     }
 
     /**

@@ -218,6 +218,8 @@ class ReminderScheduler(
             scheduledSignatures.remove(rec.requestCode)
             utilDao.deleteScheduledAlarm(rec.requestCode)
         }
+        val habitIds = db.habitDao().getAllHabitsOnce().map { it.id }
+        HabitReminderWorkManager.cancelAllSnoozes(context, habitIds)
     }
 
     suspend fun syncHabitReminder(habitId: Long): Long? {

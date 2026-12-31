@@ -295,6 +295,10 @@ fun TaskEditorScreen(
 
     fun saveAndExit() {
         if (isSaving) return
+        if (isTrashed) {
+            vm.showMessage("该任务位于回收站中，请先恢复后再编辑")
+            return
+        }
         val finalTitle = title.trim()
         val finalDue = dueAt
         val finalAllDay = isAllDay
@@ -395,7 +399,7 @@ fun TaskEditorScreen(
                         }
                     }
                     Button(
-                        enabled = loaded && !isSaving,
+                        enabled = loaded && !isSaving && !isTrashed,
                         onClick = { saveAndExit() },
                         modifier = Modifier.testTag("task_save_button")
                     ) { Text(if (isSaving) "保存中…" else "保存") }
@@ -405,18 +409,20 @@ fun TaskEditorScreen(
                                 Icon(Icons.Default.MoreVert, contentDescription = "更多操作")
                             }
                             DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
-                                DropdownMenuItem(
-                                    text = { Text("复制任务") },
-                                    leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        scope.launch {
-                                            vm.repo.duplicateTask(taskId)
-                                            vm.showMessage("已复制任务")
-                                            onBack()
+                                if (!isTrashed) {
+                                    DropdownMenuItem(
+                                        text = { Text("复制任务") },
+                                        leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            scope.launch {
+                                                vm.repo.duplicateTask(taskId)
+                                                vm.showMessage("已复制任务")
+                                                onBack()
+                                            }
                                         }
-                                    }
-                                )
+                                    )
+                                }
                                 if (!isNote) {
                                     if (existingTask?.status == TaskStatus.TODO) {
                                         DropdownMenuItem(
@@ -441,11 +447,13 @@ fun TaskEditorScreen(
                                         )
                                     }
                                 }
-                                DropdownMenuItem(
-                                    text = { Text("存为模板") },
-                                    leadingIcon = { Icon(Icons.Default.BookmarkAdd, contentDescription = null) },
-                                    onClick = { showMoreMenu = false; showSaveTemplateDialog = true }
-                                )
+                                if (!isTrashed) {
+                                    DropdownMenuItem(
+                                        text = { Text("存为模板") },
+                                        leadingIcon = { Icon(Icons.Default.BookmarkAdd, contentDescription = null) },
+                                        onClick = { showMoreMenu = false; showSaveTemplateDialog = true }
+                                    )
+                                }
                                 if (isTrashed) {
                                     DropdownMenuItem(
                                         text = { Text("恢复任务") },
@@ -533,7 +541,7 @@ fun TaskEditorScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            "该任务位于回收站中",
+                            "该任务位于回收站中，请先恢复后再编辑",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.weight(1f)
@@ -677,54 +685,56 @@ fun TaskEditorScreen(
                     label = { Text(listChipLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     modifier = Modifier.testTag("task_attr_list_btn")
                 )
-                FilterChip(
-                    selected = dueAt != null,
-                    onClick = { showWheelPicker = true },
-                    border = null,
-                    colors = shichengTonalFilterChipColors(),
-                    leadingIcon = { Icon(Icons.Default.Event, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    trailingIcon = if (dueAt != null) {
-                        {
+                if (!isNote) {
+                    FilterChip(
+                        selected = dueAt != null,
+                        onClick = { showWheelPicker = true },
+                        border = null,
+                        colors = shichengTonalFilterChipColors(),
+                        leadingIcon = { Icon(Icons.Default.Event, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        trailingIcon = if (dueAt != null) {
+                            {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "清除截止日期",
+                                    modifier = Modifier
+                                        .size(15.dp)
+                                        .clickable {
+                                            dueAt = null
+                                            recurrenceRule = null
+                                            draftReminders = draftReminders.filterNot { TaskReminderEngine.dependsOnDueDate(it) }
+                                        }
+                                )
+                            }
+                        } else null,
+                        label = { Text(dueChipLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.testTag("task_due_button")
+                    )
+                    FilterChip(
+                        selected = !recurrenceRule.isNullOrBlank(),
+                        onClick = { showRecurrenceDialog = true },
+                        border = null,
+                        colors = shichengTonalFilterChipColors(),
+                        leadingIcon = { Icon(Icons.Default.Repeat, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text(recurrenceChipLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.testTag("task_attr_recurrence_btn")
+                    )
+                    FilterChip(
+                        selected = draftReminders.isNotEmpty(),
+                        onClick = { showReminderDialog = true },
+                        border = null,
+                        colors = shichengTonalFilterChipColors(),
+                        leadingIcon = {
                             Icon(
-                                Icons.Default.Close,
-                                contentDescription = "清除截止日期",
-                                modifier = Modifier
-                                    .size(15.dp)
-                                    .clickable {
-                                        dueAt = null
-                                        recurrenceRule = null
-                                        draftReminders = draftReminders.filterNot { TaskReminderEngine.dependsOnDueDate(it) }
-                                    }
+                                if (draftReminders.isNotEmpty()) Icons.Default.NotificationsActive else Icons.Default.NotificationsNone,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
                             )
-                        }
-                    } else null,
-                    label = { Text(dueChipLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    modifier = Modifier.testTag("task_due_button")
-                )
-                FilterChip(
-                    selected = !recurrenceRule.isNullOrBlank(),
-                    onClick = { showRecurrenceDialog = true },
-                    border = null,
-                    colors = shichengTonalFilterChipColors(),
-                    leadingIcon = { Icon(Icons.Default.Repeat, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    label = { Text(recurrenceChipLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    modifier = Modifier.testTag("task_attr_recurrence_btn")
-                )
-                FilterChip(
-                    selected = draftReminders.isNotEmpty(),
-                    onClick = { showReminderDialog = true },
-                    border = null,
-                    colors = shichengTonalFilterChipColors(),
-                    leadingIcon = {
-                        Icon(
-                            if (draftReminders.isNotEmpty()) Icons.Default.NotificationsActive else Icons.Default.NotificationsNone,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    },
-                    label = { Text(reminderChipLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    modifier = Modifier.testTag("task_attr_reminder_btn")
-                )
+                        },
+                        label = { Text(reminderChipLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.testTag("task_attr_reminder_btn")
+                    )
+                }
                 if (!isNote) {
                     val qColor = taskQuadrantAccentColor(quadrant)
                     FilterChip(
@@ -985,7 +995,7 @@ fun TaskEditorScreen(
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
-                        if (localSubtasks.isNotEmpty()) {
+                        if (localSubtasks.isNotEmpty() && !isTrashed) {
                             Text(
                                 text = if (localSubtasks.size >= 2) "拖左侧排序 · 左右滑/长按操作" else "左右滑/长按快捷操作",
                                 style = MaterialTheme.typography.labelSmall,
@@ -993,7 +1003,7 @@ fun TaskEditorScreen(
                             )
                         }
                     }
-                    if (localSubtasks.isEmpty()) {
+                    if (localSubtasks.isEmpty() && !isTrashed) {
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.32f),
@@ -1167,7 +1177,7 @@ fun TaskEditorScreen(
                                             .padding(horizontal = 10.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        if (localSubtasks.size >= 2) {
+                                        if (localSubtasks.size >= 2 && !isTrashed) {
                                             Box(
                                                 contentAlignment = Alignment.Center,
                                                 modifier = Modifier
@@ -1389,22 +1399,24 @@ fun TaskEditorScreen(
                             }
                         }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = newSubtaskTitle,
-                            onValueChange = { newSubtaskTitle = it },
-                            placeholder = { Text(if (subtasks.isEmpty()) "写下 2 分钟能开干的最小第一步…" else "添加子任务") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        FilledTonalButton(
-                            enabled = newSubtaskTitle.trim().isNotEmpty(),
-                            onClick = {
-                                val s = newSubtaskTitle.trim()
-                                newSubtaskTitle = ""
-                                scope.launch { vm.repo.addSubtask(taskId, s) }
-                            }
-                        ) { Text("添加") }
+                    if (!isTrashed) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = newSubtaskTitle,
+                                onValueChange = { newSubtaskTitle = it },
+                                placeholder = { Text(if (subtasks.isEmpty()) "写下 2 分钟能开干的最小第一步…" else "添加子任务") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilledTonalButton(
+                                enabled = newSubtaskTitle.trim().isNotEmpty(),
+                                onClick = {
+                                    val s = newSubtaskTitle.trim()
+                                    newSubtaskTitle = ""
+                                    scope.launch { vm.repo.addSubtask(taskId, s) }
+                                }
+                            ) { Text("添加") }
+                        }
                     }
                 }
             }
@@ -1500,7 +1512,8 @@ fun TaskEditorScreen(
                     vm = vm,
                     taskId = taskId,
                     attachments = attachments,
-                    onOpenImageCrop = onOpenImageCrop
+                    onOpenImageCrop = onOpenImageCrop,
+                    readOnly = isTrashed
                 )
             } else {
                 Text(
@@ -2239,20 +2252,22 @@ fun TaskEditorScreen(
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
                 )
                 HorizontalDivider()
-                ListItem(
-                    headlineContent = { Text(if (sub.isDone) "标为未完成" else "标记为已完成") },
-                    leadingContent = {
-                        Icon(
-                            if (sub.isDone) Icons.Default.Replay else Icons.Default.CheckCircleOutline,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    },
-                    modifier = Modifier.clickable {
-                        subtaskActionTarget = null
-                        vm.toggleSubtaskCompletion(sub)
-                    }
-                )
+                if (!isTrashed) {
+                    ListItem(
+                        headlineContent = { Text(if (sub.isDone) "标为未完成" else "标记为已完成") },
+                        leadingContent = {
+                            Icon(
+                                if (sub.isDone) Icons.Default.Replay else Icons.Default.CheckCircleOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        modifier = Modifier.clickable {
+                            subtaskActionTarget = null
+                            vm.toggleSubtaskCompletion(sub)
+                        }
+                    )
+                }
                 val parentIsActiveTodo = !isNote && (existingTask == null || existingTask?.status == TaskStatus.TODO)
                 if (!sub.isDone && parentIsActiveTodo) {
                     ListItem(
@@ -2301,36 +2316,38 @@ fun TaskEditorScreen(
                     )
                 }
                 ListItem(
-                    headlineContent = { Text("编辑子任务详情") },
+                    headlineContent = { Text(if (isTrashed) "查看子任务详情" else "编辑子任务详情") },
                     leadingContent = { Icon(Icons.Default.Edit, contentDescription = null) },
                     modifier = Modifier.clickable {
                         subtaskActionTarget = null
                         onOpenSubtaskEditor(sub.id)
                     }
                 )
-                ListItem(
-                    headlineContent = { Text("复制子任务") },
-                    leadingContent = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
-                    modifier = Modifier.clickable {
-                        subtaskActionTarget = null
-                        scope.launch {
-                            vm.repo.duplicateSubtask(sub.id)
-                            vm.showMessage("已复制子任务")
+                if (!isTrashed) {
+                    ListItem(
+                        headlineContent = { Text("复制子任务") },
+                        leadingContent = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+                        modifier = Modifier.clickable {
+                            subtaskActionTarget = null
+                            scope.launch {
+                                vm.repo.duplicateSubtask(sub.id)
+                                vm.showMessage("已复制子任务")
+                            }
                         }
-                    }
-                )
-                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                ListItem(
-                    headlineContent = { Text("删除子任务", color = MaterialTheme.colorScheme.error) },
-                    leadingContent = { Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-                    modifier = Modifier.clickable {
-                        subtaskActionTarget = null
-                        scope.launch {
-                            vm.repo.deleteSubtask(sub.id)
-                            vm.showMessage("已删除子任务：${sub.title}")
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    ListItem(
+                        headlineContent = { Text("删除子任务", color = MaterialTheme.colorScheme.error) },
+                        leadingContent = { Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                        modifier = Modifier.clickable {
+                            subtaskActionTarget = null
+                            scope.launch {
+                                vm.repo.deleteSubtask(sub.id)
+                                vm.showMessage("已删除子任务：${sub.title}")
+                            }
                         }
-                    }
-                )
+                    )
+                }
             }
         }
     }
