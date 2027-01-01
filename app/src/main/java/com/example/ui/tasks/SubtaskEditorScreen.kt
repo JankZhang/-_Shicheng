@@ -84,6 +84,7 @@ fun SubtaskEditorScreen(
     var selectedTags by remember(subtaskId) { mutableStateOf(setOf<String>()) }
     var draftReminders by remember(subtaskId) { mutableStateOf<List<TaskReminderEntity>>(emptyList()) }
     var prerequisiteIds by remember(subtaskId) { mutableStateOf<List<Long>>(emptyList()) }
+    var initialPrerequisiteIds by remember(subtaskId) { mutableStateOf<List<Long>>(emptyList()) }
     var excludeFromFocusGoalDraft by remember(subtaskId) { mutableStateOf(false) }
 
     val focusEncodedId = remember(subtaskId) { FocusGoalFilter.encodeSubtaskFocusId(subtaskId) }
@@ -112,6 +113,7 @@ fun SubtaskEditorScreen(
             excludeFromFocusGoalDraft = sub.excludeFromFocusGoal || (focusEncodedId in prefs.focusGoalExcludedTaskIds)
             val prereqMap = com.example.core.TaskDependencyEngine.parsePrerequisites(prefs.taskPrerequisitesJson)
             prerequisiteIds = prereqMap[focusEncodedId].orEmpty()
+            initialPrerequisiteIds = prerequisiteIds
         }
         loaded = true
     }
@@ -119,7 +121,7 @@ fun SubtaskEditorScreen(
     var initialFingerprint by remember(subtaskId) { mutableStateOf<String?>(null) }
     val currentFingerprint = remember(
         title, content, isDone, dueAt, isAllDay,
-        priority, progress, quadrant, recurrenceRule, selectedTags, draftReminders, prerequisiteIds, excludeFromFocusGoalDraft
+        priority, progress, quadrant, recurrenceRule, selectedTags, draftReminders, excludeFromFocusGoalDraft
     ) {
         listOf(
             title.trim(),
@@ -133,7 +135,6 @@ fun SubtaskEditorScreen(
             recurrenceRule.orEmpty(),
             selectedTags.sorted().joinToString(","),
             draftReminders.joinToString("|") { "${it.offsetMinutes}:${it.absoluteTimeHm.orEmpty()}" },
-            prerequisiteIds.joinToString(","),
             excludeFromFocusGoalDraft.toString()
         ).joinToString("::")
     }
@@ -146,7 +147,8 @@ fun SubtaskEditorScreen(
     val isParentArchived = parentTask?.status == TaskStatus.ARCHIVED
     val isParentNote = parentTask?.isNote == true
     val isParentReadOnly = isParentTrashed || isParentArchived || isParentNote
-    val hasUnsavedChanges = loaded && !isParentReadOnly && initialFingerprint != null && currentFingerprint != initialFingerprint
+    val hasUnsavedChanges = loaded && !isParentReadOnly && initialFingerprint != null &&
+        (currentFingerprint != initialFingerprint || prerequisiteIds != initialPrerequisiteIds)
     var showDiscardDialog by remember { mutableStateOf(false) }
 
     var showWheelPicker by remember { mutableStateOf(false) }
@@ -189,6 +191,7 @@ fun SubtaskEditorScreen(
         if (syncDraftPrerequisitesFirst && savedPrereqMap[focusEncodedId].orEmpty() != prerequisiteIds) {
             scope.launch {
                 vm.syncTaskPrerequisitesNow(focusEncodedId, prerequisiteIds, subtasksByIdMap)
+                initialPrerequisiteIds = prerequisiteIds
                 onAllowed()
             }
             return

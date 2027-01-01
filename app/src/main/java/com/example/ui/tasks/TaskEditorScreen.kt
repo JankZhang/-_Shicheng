@@ -276,12 +276,22 @@ fun TaskEditorScreen(
         com.example.core.RetentionAndRitualEngine.parseTaskPostponeCounts(prefs.taskPostponeCountsJson)
     }
 
-    fun guardTaskActionWithDraftPrereqs(actionLabel: String, onAllowed: () -> Unit) {
+    fun guardTaskActionWithDraftPrereqs(
+        actionLabel: String,
+        includeUndoneSubtaskPrerequisites: Boolean = false,
+        onAllowed: () -> Unit
+    ) {
         if (taskId == null) {
             onAllowed()
             return
         }
-        if (!vm.checkTaskUnlockedWithDraftPrerequisitesOrPrompt(taskId, prerequisiteIds, actionLabel)) return
+        if (!vm.checkTaskUnlockedWithDraftPrerequisitesOrPrompt(
+                rawNodeId = taskId,
+                draftDirectPrerequisiteIds = prerequisiteIds,
+                actionLabel = actionLabel,
+                includeUndoneSubtaskPrerequisites = includeUndoneSubtaskPrerequisites
+            )
+        ) return
         if (savedTaskDirectPrereqs != prerequisiteIds) {
             scope.launch {
                 vm.syncTaskPrerequisitesNow(taskId, prerequisiteIds, allSubtasksById)
@@ -293,6 +303,58 @@ fun TaskEditorScreen(
         onAllowed()
     }
 
+    suspend fun persistCurrentTaskDraft(finalTitle: String): Long {
+        val base = existingTask ?: TaskEntity(title = finalTitle)
+        val updated = base.copy(
+            title = finalTitle,
+            content = content,
+            isNote = isNote,
+            listId = listId,
+            sectionId = sectionId,
+            dueAt = if (isNote) null else dueAt,
+            isAllDay = if (isNote) false else isAllDay,
+            priority = TaskQuadrant.toPriority(quadrant),
+            progress = if (isNote) 0 else progress,
+            quadrant = quadrant,
+            recurrenceRule = if (isNote) null else recurrenceRule,
+            tagsCsv = selectedTags.joinToString(",")
+        )
+        val savedId = vm.repo.saveTask(updated, if (isNote) emptyList() else draftReminders)
+        if (!isNote) {
+            val shouldWriteEst = if (taskId == null) estimatedPomodoros > 0 else estimatedPomodoros != initialEstimatedPomodoros
+            if (shouldWriteEst) {
+                vm.prefs.setTaskEstimatedPomodoros(savedId, estimatedPomodoros)
+            }
+            val shouldWriteWoop = if (taskId == null) woopPlan.isNotBlank() else woopPlan.trim() != initialWoopPlan.trim()
+            if (shouldWriteWoop) {
+                vm.prefs.setTaskWoopPlan(savedId, woopPlan)
+            }
+            val shouldWritePrereqs = if (taskId == null) prerequisiteIds.isNotEmpty() else prerequisiteIds != savedTaskDirectPrereqs
+            if (shouldWritePrereqs) {
+                vm.prefs.setTaskPrerequisites(savedId, prerequisiteIds, allSubtasksById)
+            }
+            val pendingText = newSubtaskTitle.trim()
+            if (taskId == null) {
+                if (draftExcludeFromFocusGoal) {
+                    vm.prefs.toggleTaskExcludedFromFocusGoal(savedId, true)
+                }
+                val pendingSubs = buildList {
+                    addAll(draftSubtaskTitles)
+                    if (pendingText.isNotEmpty()) add(pendingText)
+                }
+                if (pendingSubs.isNotEmpty()) {
+                    vm.repo.addSubtasksBatch(savedId, pendingSubs)
+                }
+            } else if (pendingText.isNotEmpty()) {
+                vm.repo.addSubtasksBatch(savedId, listOf(pendingText))
+            }
+            if (pendingText.isNotEmpty()) {
+                newSubtaskTitle = ""
+            }
+        }
+        return savedId
+    }
+
     fun saveAndExit() {
         if (isSaving) return
         if (isTrashed) {
@@ -300,9 +362,6 @@ fun TaskEditorScreen(
             return
         }
         val finalTitle = title.trim()
-        val finalDue = dueAt
-        val finalAllDay = isAllDay
-        val finalRule = recurrenceRule
 
         if (finalTitle.isEmpty()) {
             vm.showMessage("请输入标题")
@@ -311,54 +370,7 @@ fun TaskEditorScreen(
         isSaving = true
         scope.launch {
             try {
-                val base = existingTask ?: TaskEntity(title = finalTitle)
-                val updated = base.copy(
-                    title = finalTitle,
-                    content = content,
-                    isNote = isNote,
-                    listId = listId,
-                    sectionId = sectionId,
-                    dueAt = if (isNote) null else finalDue,
-                    isAllDay = if (isNote) false else finalAllDay,
-                    priority = TaskQuadrant.toPriority(quadrant),
-                    progress = if (isNote) 0 else progress,
-                    quadrant = quadrant,
-                    recurrenceRule = if (isNote) null else finalRule,
-                    tagsCsv = selectedTags.joinToString(",")
-                )
-                val savedId = vm.repo.saveTask(updated, if (isNote) emptyList() else draftReminders)
-                if (!isNote) {
-                    val shouldWriteEst = if (taskId == null) estimatedPomodoros > 0 else estimatedPomodoros != initialEstimatedPomodoros
-                    if (shouldWriteEst) {
-                        vm.prefs.setTaskEstimatedPomodoros(savedId, estimatedPomodoros)
-                    }
-                    val shouldWriteWoop = if (taskId == null) woopPlan.isNotBlank() else woopPlan.trim() != initialWoopPlan.trim()
-                    if (shouldWriteWoop) {
-                        vm.prefs.setTaskWoopPlan(savedId, woopPlan)
-                    }
-                    val shouldWritePrereqs = if (taskId == null) prerequisiteIds.isNotEmpty() else prerequisiteIds != savedTaskDirectPrereqs
-                    if (shouldWritePrereqs) {
-                        vm.prefs.setTaskPrerequisites(savedId, prerequisiteIds, allSubtasksById)
-                    }
-                    val pendingText = newSubtaskTitle.trim()
-                    if (taskId == null) {
-                        if (draftExcludeFromFocusGoal) {
-                            vm.prefs.toggleTaskExcludedFromFocusGoal(savedId, true)
-                        }
-                        val pendingSubs = buildList {
-                            addAll(draftSubtaskTitles)
-                            if (pendingText.isNotEmpty()) add(pendingText)
-                        }
-                        if (pendingSubs.isNotEmpty()) {
-                            vm.repo.addSubtasksBatch(savedId, pendingSubs)
-                        }
-                    } else if (pendingText.isNotEmpty()) {
-                        vm.repo.addSubtasksBatch(savedId, listOf(pendingText))
-                    }
-                    if (pendingText.isNotEmpty()) {
-                        newSubtaskTitle = ""
-                    }
-                }
+                persistCurrentTaskDraft(finalTitle)
                 vm.showMessage(if (taskId == null) "已创建" else "已保存")
                 onBack()
             } finally {
@@ -1660,8 +1672,33 @@ fun TaskEditorScreen(
         TwoMinuteKillDialog(
             task = liveOpenTask.copy(title = title.ifBlank { liveOpenTask.title }),
             onMarkCompleted = {
-                vm.toggleTaskCompletion(taskId)
-                onBack()
+                if (isSaving || isTrashed) return@TwoMinuteKillDialog
+                if (!vm.checkTaskUnlockedWithDraftPrerequisitesOrPrompt(
+                        rawNodeId = taskId,
+                        draftDirectPrerequisiteIds = prerequisiteIds,
+                        actionLabel = "完成此任务",
+                        includeUndoneSubtaskPrerequisites = true
+                    )
+                ) {
+                    return@TwoMinuteKillDialog
+                }
+                isSaving = true
+                scope.launch {
+                    try {
+                        if (hasUnsavedChanges) {
+                            val effectiveTitle = title.trim().ifBlank { liveOpenTask.title.trim().ifBlank { "未命名任务" } }
+                            persistCurrentTaskDraft(effectiveTitle)
+                        } else if (savedTaskDirectPrereqs != prerequisiteIds) {
+                            vm.syncTaskPrerequisitesNow(taskId, prerequisiteIds, allSubtasksById)
+                            initialPrerequisiteIds = prerequisiteIds
+                        }
+                        val msg = vm.repo.toggleTaskCompletion(taskId)
+                        if (msg != null) vm.showMessage(msg)
+                        onBack()
+                    } finally {
+                        isSaving = false
+                    }
+                }
             },
             onEscalateToFiveMinFocus = {
                 onStartFocusForTask(

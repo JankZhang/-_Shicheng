@@ -311,6 +311,7 @@ fun TimeCapsuleLettersCard(
 ) {
     var showWriteDialog by remember { mutableStateOf(false) }
     var readingLetter by remember { mutableStateOf<TimeCapsuleLetter?>(null) }
+    var pendingDeleteLetter by remember { mutableStateOf<TimeCapsuleLetter?>(null) }
     val todayIso = today.toIsoString()
 
     Column(
@@ -457,7 +458,7 @@ fun TimeCapsuleLettersCard(
                             }
                         } else {
                             IconButton(
-                                onClick = { onDeleteLetter(letter.id) }
+                                onClick = { pendingDeleteLetter = letter }
                             ) {
                                 Icon(
                                     Icons.Default.DeleteOutline,
@@ -637,12 +638,49 @@ fun TimeCapsuleLettersCard(
             dismissButton = {
                 TextButton(
                     onClick = {
-                        onDeleteLetter(letter.id)
-                        readingLetter = null
+                        pendingDeleteLetter = letter
                     }
                 ) {
                     Text("删除", color = MaterialTheme.colorScheme.error)
                 }
+            }
+        )
+    }
+
+    pendingDeleteLetter?.let { target ->
+        val isStillSealed = target.unlockDateIso > todayIso
+        AlertDialog(
+            onDismissRequest = { pendingDeleteLetter = null },
+            title = { Text("确认删除时光胶囊？", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    if (isStillSealed) {
+                        "「${target.title}」尚未到达拆封日期（${target.unlockDateIso}），删除后无法恢复，确定要销毁这封封存信吗？"
+                    } else {
+                        "确定要永久删除「${target.title}」吗？删除后无法恢复。"
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteLetter(target.id)
+                        if (readingLetter?.id == target.id) {
+                            readingLetter = null
+                        }
+                        pendingDeleteLetter = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_capsule_button")
+                ) {
+                    Text("确认删除")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteLetter = null }) { Text("取消") }
             }
         )
     }

@@ -229,9 +229,9 @@ object CalendarSearchEngine {
                         } else null
                     } else {
                         val repDate = resolveRepresentativeEventDate(ev, anchorDate, endDate, today)
-                        val repRange = resolveEventOccurrence(ev, repDate)
-                            ?: (ev.startTime to ev.endTime.coerceAtLeast(ev.startTime))
-                        repDate to repRange
+                        repDate?.let { d ->
+                            resolveEventOccurrence(ev, d)?.let { d to it }
+                        }
                     }
 
                     if (matchedPair != null) {
@@ -370,7 +370,7 @@ object CalendarSearchEngine {
         anchorDate: DateYmd,
         endDate: DateYmd,
         today: DateYmd
-    ): DateYmd {
+    ): DateYmd? {
         if (ev.recurrenceRule.isNullOrBlank()) {
             return if (today in anchorDate..endDate) today else anchorDate
         }
@@ -379,7 +379,14 @@ object CalendarSearchEngine {
         val upcoming = RecurrenceEngine.expand(anchorDate, ev.recurrenceRule, exceptions, today, today.plusDays(180), maxResults = 1)
         if (upcoming.isNotEmpty()) return upcoming.first()
         val recent = RecurrenceEngine.expand(anchorDate, ev.recurrenceRule, exceptions, today.plusDays(-180), today)
-        return recent.lastOrNull() ?: anchorDate
+        if (recent.isNotEmpty()) return recent.last()
+        val futureFar = RecurrenceEngine.expand(anchorDate, ev.recurrenceRule, exceptions, today.plusDays(181), today.plusDays(3650), maxResults = 1)
+        if (futureFar.isNotEmpty()) return futureFar.first()
+        if (anchorDate < today.plusDays(-180)) {
+            val pastFar = RecurrenceEngine.expand(anchorDate, ev.recurrenceRule, exceptions, anchorDate, today.plusDays(-181))
+            if (pastFar.isNotEmpty()) return pastFar.last()
+        }
+        return null
     }
 
     private fun canMatchDateIndex(token: String): Boolean {

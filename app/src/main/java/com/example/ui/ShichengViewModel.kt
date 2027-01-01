@@ -353,7 +353,8 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
     fun checkTaskUnlockedWithDraftPrerequisitesOrPrompt(
         rawNodeId: Long?,
         draftDirectPrerequisiteIds: List<Long>,
-        actionLabel: String
+        actionLabel: String,
+        includeUndoneSubtaskPrerequisites: Boolean = false
     ): Boolean {
         val nodeId = rawNodeId ?: return true
         if (!TaskDependencyEngine.isValidNodeId(nodeId)) return true
@@ -372,7 +373,8 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
             subtasksById = subtasksById,
             prerequisitesMap = prereqMap,
             completedRecordIds = cachedCompletedIdSet(),
-            today = DateTimeUtil.today()
+            today = DateTimeUtil.today(),
+            includeUndoneSubtaskPrerequisites = includeUndoneSubtaskPrerequisites
         )
         if (blocking.isEmpty()) return true
         val targetRef = TaskDependencyEngine.resolveNodeRef(nodeId, tasksById, subtasksById) ?: return true

@@ -233,7 +233,7 @@ fun TaskAttachmentsSection(
                     }
                 }
                 if (savedBytes > 0L && file != null) {
-                    vm.repo.addAttachment(
+                    val insertedId = vm.repo.addAttachment(
                         TaskAttachmentEntity(
                             taskId = taskId,
                             type = AttachmentType.AUDIO,
@@ -242,7 +242,12 @@ fun TaskAttachmentsSection(
                             sizeBytes = savedBytes
                         )
                     )
-                    vm.showMessage("已保存语音附件")
+                    if (insertedId > 0L) {
+                        vm.showMessage("已保存语音附件")
+                    } else {
+                        withContext(Dispatchers.IO) { runCatching { file.delete() } }
+                        vm.showMessage("当前任务不可编辑，无法添加附件")
+                    }
                 } else if (savedBytes < 0L) {
                     vm.showMessage("录音过短或保存失败")
                 }

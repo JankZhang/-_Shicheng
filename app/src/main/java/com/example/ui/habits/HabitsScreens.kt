@@ -342,7 +342,8 @@ fun HabitsScreen(
             habit = habit,
             stats = st,
             activeTodayCheckedCount = activeTodayStats.first,
-            activeTotalCount = activeTodayStats.second
+            activeTotalCount = activeTodayStats.second,
+            isScheduledToday = habit.id in scheduledTodayIds
         )
         if (plan.willComplete) {
             val evt = plan.achievementEvent
@@ -368,7 +369,8 @@ fun HabitsScreen(
             stats = st,
             activeTodayCheckedCount = activeTodayStats.first,
             activeTotalCount = activeTodayStats.second,
-            forceFull = true
+            forceFull = true,
+            isScheduledToday = habit.id in scheduledTodayIds
         )
         scope.launch {
             val snap = vm.repo.checkInHabitWithUndo(
@@ -3182,13 +3184,20 @@ fun HabitDetailScreen(
     if (liveHabit != null) {
         cachedHabit = liveHabit
     }
+    var hasExited by remember(habitId) { mutableStateOf(false) }
+    fun triggerBack() {
+        if (!hasExited) {
+            hasExited = true
+            onBack()
+        }
+    }
     var wasActiveOnEntry by remember(habitId) { mutableStateOf(false) }
     LaunchedEffect(liveHabit?.id, liveHabit?.isTrashed) {
         val current = liveHabit
         if (current != null && !current.isTrashed) {
             wasActiveOnEntry = true
         } else if (wasActiveOnEntry && (current == null || current.isTrashed)) {
-            onBack()
+            triggerBack()
         }
     }
 
@@ -3209,7 +3218,7 @@ fun HabitDetailScreen(
                     expandedHeight = 52.dp,
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                     title = { Text("习惯详情") },
-                    navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回") } }
+                    navigationIcon = { IconButton(onClick = { triggerBack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回") } }
                 )
             }
         ) { p ->
@@ -3236,7 +3245,7 @@ fun HabitDetailScreen(
                 expandedHeight = 52.dp,
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                 title = { Text("${h.icon} ${h.name}", fontWeight = FontWeight.SemiBold) },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回") } },
+                navigationIcon = { IconButton(onClick = { triggerBack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回") } },
                 actions = {
                     if (!h.isTrashed) {
                         IconButton(onClick = {
@@ -3264,7 +3273,7 @@ fun HabitDetailScreen(
                         IconButton(onClick = { onEdit(h.id) }) { Icon(Icons.Default.Edit, contentDescription = "编辑习惯") }
                         IconButton(onClick = {
                             vm.deleteHabitWithUndo(h.id)
-                            onBack()
+                            triggerBack()
                         }) { Icon(Icons.Default.DeleteOutline, contentDescription = "删除习惯", tint = MaterialTheme.colorScheme.error) }
                     }
                 }
@@ -3421,7 +3430,7 @@ fun HabitDetailScreen(
                             scope.launch {
                                 vm.repo.archiveHabit(h.id, true)
                                 vm.showMessage("已归档习惯")
-                                onBack()
+                                triggerBack()
                             }
                         },
                         shape = RoundedCornerShape(14.dp)
@@ -3562,7 +3571,7 @@ fun HabitDetailScreen(
             onConfirm = {
                 showPermanentDeleteConfirm = false
                 vm.deleteHabitPermanently(h.id)
-                onBack()
+                triggerBack()
             }
         )
     }

@@ -21,6 +21,22 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.8.5",
+            versionCode = 239,
+            releaseTime = "2027-01-01 05:12",
+            headline = "第四十轮全链路逻辑优化：任务编辑页 2 分钟秒杀草稿与子任务前置保护、语音附件写库防泄漏、习惯休息日打卡里程碑校准、习惯详情页防双次退栈、日历搜索重复幽灵清理及成就/胶囊交互完善",
+            items = listOf(
+                ChangelogItem("修复", "任务编辑页「2 分钟秒杀」弹窗点击立即标记完成前，统一按含未完成子任务前置依赖的口径校验解锁状态，并在完成前自动持久化当前未保存草稿，彻底避免未保存编辑静默丢失及子任务受阻时仍提前退出编辑页"),
+                ChangelogItem("修复", "任务语音附件录音保存（stopRecordingAndSave）改为校验 addAttachment 返回值，若父任务在录音期间已被回收、归档或删除则立即清理落盘音频文件并给出不可编辑提示，消除孤儿文件泄漏与误报成功"),
+                ChangelogItem("修复", "习惯列表对「今日休息日」非排期习惯执行常规或保底打卡时，向反馈规划器透传 isScheduledToday 状态，避免误触「今日习惯全部达成」里程碑横幅与震动"),
+                ChangelogItem("修复", "日历全局搜索解析重复日程代表日期（resolveRepresentativeEventDate）时不再回退伪造已排除的 anchorDate 幽灵实例，先跨窗检索真实未排除实例，整条序列均已删除时自动过滤不展示"),
+                ChangelogItem("修复", "习惯详情页（HabitDetailScreen）引入单次退栈守卫 triggerBack()，消除顶栏删除按钮同步返回与退场动画期间 LaunchedEffect 监听到回收状态后再次 popBackStack() 导致的双次退栈误退下层页面"),
+                ChangelogItem("修复", "成就中心嵌套子周期标签页（NestedAchievementStatRow）透传已兑现奖励状态（claimed），使周/月/年视图下子周期成就的自定义奖励徽章与主视图兑现状态保持一致"),
+                ChangelogItem("修复", "子任务编辑页（SubtaskEditorScreen）拆分前置依赖基准状态 initialPrerequisiteIds，在启动专注前提前同步依赖后同步刷新基准，消除返回时误弹「放弃未保存更改？」确认框"),
+                ChangelogItem("优化", "时光胶囊信件（列表封存信与读信弹窗）删除操作增加二次确认弹窗，对尚未到达拆封日期的封存信给出额外提醒，防止误触永久销毁")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.8.4",
             versionCode = 238,
             releaseTime = "2027-01-01 04:35",

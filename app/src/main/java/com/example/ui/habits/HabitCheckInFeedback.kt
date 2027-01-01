@@ -108,7 +108,8 @@ object HabitCheckInFeedbackPlanner {
         forceFull: Boolean = false,
         isRetroactiveDate: Boolean = false,
         dateLabel: String? = null,
-        eventId: Long = System.currentTimeMillis()
+        eventId: Long = System.currentTimeMillis(),
+        isScheduledToday: Boolean = true
     ): HabitCheckInPlan {
         if (stats.isTodayFrozen && !isRetroactiveDate) {
             return HabitCheckInPlan(willComplete = false, projectedStreak = stats.currentStreak, achievementEvent = null)
@@ -136,6 +137,7 @@ object HabitCheckInFeedbackPlanner {
         }
 
         val completesAllToday = !isRetroactiveDate &&
+            isScheduledToday &&
             activeTotalCount > 1 &&
             (activeTodayCheckedCount + 1) >= activeTotalCount
 

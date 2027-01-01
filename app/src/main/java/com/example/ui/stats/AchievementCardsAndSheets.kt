@@ -139,9 +139,11 @@ fun PeriodAchievementsCardBody(
                 }
                 group.rows.forEach { row ->
                     val reward = rewards[row.key]
+                    val claimed = row.key in claimedRewards
                     NestedAchievementStatRow(
                         row = row,
                         reward = reward,
+                        claimed = claimed,
                         onClick = { onInspectKey(row.key) }
                     )
                 }
@@ -245,6 +247,7 @@ private fun PeriodAchievementItemRow(
 private fun NestedAchievementStatRow(
     row: NestedAchievementRow,
     reward: String?,
+    claimed: Boolean,
     onClick: () -> Unit
 ) {
     val pct = if (row.totalUnits > 0) (row.completedUnits * 100) / row.totalUnits else 0
@@ -352,7 +355,7 @@ private fun NestedAchievementStatRow(
             }
 
             if (!reward.isNullOrBlank()) {
-                RewardInlineBadge(reward = reward, claimed = false)
+                RewardInlineBadge(reward = reward, claimed = claimed)
             }
         }
     }
