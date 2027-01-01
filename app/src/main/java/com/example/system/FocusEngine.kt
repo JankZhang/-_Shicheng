@@ -1151,7 +1151,7 @@ class FocusEngine(
         lastResumeElapsedMs = SystemClock.elapsedRealtime()
         lastResumeWallMs = nowWall
         targetDurationMs = 0L
-        val baseSecs = comp.lastCompletedEffectiveSeconds.coerceAtLeast(cur.totalPhaseSeconds)
+        val baseSecs = comp.lastCompletedEffectiveSeconds.takeIf { it > 0 } ?: cur.totalPhaseSeconds
         _state.value = cur.copy(
             phase = FocusPhase.FLOW_OVERTIME,
             isPaused = false,
@@ -2594,7 +2594,14 @@ class FocusEngine(
             if (phase == FocusPhase.FOCUSING || phase == FocusPhase.COUNTDOWN) {
                 val effectiveSecs = (savedTargetMs / 1000L).toInt().coerceAtLeast(1)
                 val modeInt = if (phase == FocusPhase.COUNTDOWN) 2 else 0
-                val finishedWall = (savedStartedWall + savedTargetMs).coerceAtMost(nowWall)
+                val remainingAtResumeMs = (savedTargetMs - savedAccumMs).coerceAtLeast(0L)
+                val finishedWall = if (savedLastResumeWall > 0L) {
+                    (savedLastResumeWall + remainingAtResumeMs)
+                        .coerceAtMost(nowWall)
+                        .coerceAtLeast(minOf(savedStartedWall, nowWall))
+                } else {
+                    (savedStartedWall + savedTargetMs).coerceAtMost(nowWall)
+                }
                 val newPomodoros = if (phase == FocusPhase.FOCUSING) savedPomodoros + 1 else savedPomodoros
                 val restoredCur = FocusUiState(
                     phase = phase,

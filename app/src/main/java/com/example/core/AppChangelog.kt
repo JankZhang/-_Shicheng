@@ -21,6 +21,21 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.8.3",
+            versionCode = 237,
+            releaseTime = "2027-01-01 04:08",
+            headline = "第三十八轮全链路逻辑优化：每日日报与零点习惯提醒早醒防丢、心流顺延与离线暂停专注计时校准、重复日程截断防僵尸残留、习惯周期回滚边界对齐及目标/转笔记联动清理",
+            items = listOf(
+                ChangelogItem("修复", "每日日报闹钟（ReminderScheduler.rebuildAllAlarms）在系统提前唤醒触发防重过滤时，动态将候选下界提升至本次触发时刻之后并跨日推进，彻底避免次日日报闹钟漏排（同步兼容 00:00 跨日早醒场景）"),
+                ChangelogItem("修复", "番茄钟或倒计时「提前完成并记录」后顺势进入心流顺延模式（FocusEngine.enterFlowtimeOvertime）时，基准时长改为优先取本次实际有效专注秒数而非强制拉高到完整预设时长，使计时界面、应用锁拦截页、结算文案与落库时长保持一致"),
+                ChangelogItem("修复", "专注中途曾暂停并在后台被杀离线到期后恢复（FocusEngine.restoreRuntimeSnapshot）时，改为按最后恢复时刻与剩余有效时长推算真实结束时间戳（兼容系统时间回拨保护），避免忽略暂停耗时导致跨午夜专注错误归属到前一天"),
+                ChangelogItem("修复", "习惯定时提醒（HabitReminderWorker.doWork）对 00:00 等午夜节点被 WorkManager 提前数秒唤醒的场景，改为以意图触发时刻所属自然日评估当日打卡/冻结/跳过状态，且仅在链式排期的目标日与当日一致时才透传 skipToday，防止前一天打卡状态串日导致零点漏发及新一天全部提醒被误跳过"),
+                ChangelogItem("修复", "对重复日程执行「删除此实例及以后」（deleteRecurringEventScope）时，截断规则后主动校验此前是否仍存在有效未例外实例，若已无剩余实例则直接移入回收站，杜绝首实例晚于锚点日时残留不可见且无法恢复的僵尸日程"),
+                ChangelogItem("修复", "习惯取消历史打卡触发周期回滚（rollbackHabitCycleIfNeeded）时，补齐不早于习惯创建日（createdDateIso）的下界过滤，与 HabitStatsEngine 及正向周期推进口径保持严格一致，消除创建日前补卡导致的周期数回退失真"),
+                ChangelogItem("优化", "编辑习惯修改数值目标或打卡模式（saveHabit）时纳入提醒重排判定，若当日因此达标立即撤回已弹出通知与挂起推迟任务；任务转为笔记（saveTask）前同步核对历史专注引用（getDistinctFocusSessionTaskIdsOnce），保留仍有历史专注记录的任务排除标记以防统计口径突增")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.8.2",
             versionCode = 236,
             releaseTime = "2026-12-31 06:28",

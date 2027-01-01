@@ -512,7 +512,10 @@ class ShichengRepository(
             syncWeeklyBig3LinkedTaskIfApplicable(savedId, isDone = false, today = today)
             prefs.setTaskEstimatedPomodoros(savedId, 0)
             prefs.setTaskWoopPlan(savedId, "")
-            prefs.toggleTaskExcludedFromFocusGoal(savedId, false)
+            val hasFocusHistory = savedId in utilDao.getDistinctFocusSessionTaskIdsOnce()
+            if (!hasFocusHistory) {
+                prefs.toggleTaskExcludedFromFocusGoal(savedId, false)
+            }
             prefs.clearTaskPostponeCount(savedId)
             val removedNodeIds = buildList {
                 add(savedId)
@@ -3020,10 +3023,19 @@ class ShichengRepository(
             return true to warn
         } else {
             val cutBefore = instanceDate.plusDays(-1)
-            if (cutBefore < anchor) {
+            val truncated = RecurrenceEngine.truncateUntil(rule, instanceDate)
+            val exceptions = RecurrenceEngine.parseExceptions(ev.exceptionDatesCsv).toSet()
+            val hasRemainingBefore = cutBefore >= anchor && RecurrenceEngine.expand(
+                anchorDate = anchor,
+                rawRule = truncated,
+                exceptionDates = exceptions,
+                windowStart = anchor,
+                windowEnd = cutBefore,
+                maxResults = 1
+            ).isNotEmpty()
+            if (!hasRemainingBefore) {
                 calDao.updateEvent(ev.copy(isTrashed = true, trashedAt = System.currentTimeMillis(), updatedAt = System.currentTimeMillis()))
             } else {
-                val truncated = RecurrenceEngine.truncateUntil(rule, instanceDate)
                 calDao.updateEvent(ev.copy(recurrenceRule = truncated, updatedAt = System.currentTimeMillis()))
             }
             onSourceInvalidated("event", eventId)
@@ -3149,6 +3161,8 @@ class ShichengRepository(
             }
             evaluateAndLockAchievements()
         }
+        val targetRuleChanged = prev != null &&
+            (prev.targetValue != savedHabit.targetValue || prev.isNumeric != savedHabit.isNumeric)
         if (prev != null) {
             val reminderDisabled = savedHabit.isArchived ||
                 savedHabit.isTrashed ||
@@ -3156,9 +3170,13 @@ class ShichengRepository(
                 savedHabit.reminderTimeHm.isNullOrBlank()
             val scheduleChanged = prev.reminderTimeHm != savedHabit.reminderTimeHm ||
                 prev.repeatDaysCsv != savedHabit.repeatDaysCsv
+            val completedTodayAfterTargetChange = !reminderDisabled && targetRuleChanged && run {
+                val todayLog = habitDao.getLogForDate(id, DateTimeUtil.today().toIsoString())
+                HabitStatsEngine.isLogCompleted(savedHabit, todayLog)
+            }
             if (reminderDisabled) {
                 onSourceInvalidated("habit", id)
-            } else if (scheduleChanged) {
+            } else if (scheduleChanged || completedTodayAfterTargetChange) {
                 onSourceRescheduled("habit", id)
             }
         }
@@ -3169,7 +3187,8 @@ class ShichengRepository(
                 prev.repeatDaysCsv != savedHabit.repeatDaysCsv ||
                 prev.isArchived != savedHabit.isArchived ||
                 prev.isTrashed != savedHabit.isTrashed ||
-                prev.purgedAt != savedHabit.purgedAt
+                prev.purgedAt != savedHabit.purgedAt ||
+                (targetRuleChanged && !savedHabit.isArchived && !savedHabit.isTrashed && savedHabit.purgedAt == null && !savedHabit.reminderTimeHm.isNullOrBlank())
         }
         if (alarmRelevantChanged) onDataMutated() else onDataMutatedNoAlarms()
         return id
@@ -3452,11 +3471,12 @@ class ShichengRepository(
         if (removedDate >= curCycleStart) return habit
 
         val today = DateTimeUtil.today()
+        val createdDate = DateYmd.parse(habit.createdDateIso)
         val updatedLogs = habitDao.getLogsForHabitOnce(habit.id)
         val completedDates = updatedLogs
             .filter { HabitStatsEngine.isLogCompleted(habit, it) }
             .mapNotNull { DateYmd.parse(it.dateIso) }
-            .filter { it <= today }
+            .filter { (createdDate == null || it >= createdDate) && it <= today }
             .distinct()
             .sorted()
 

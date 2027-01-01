@@ -411,19 +411,26 @@ class HabitReminderWorker(
             return Result.success()
         }
 
-        val today = DateTimeUtil.today()
+        val firedTriggerMs = inputData.getLong(HabitReminderWorkManager.KEY_SCHEDULED_TRIGGER_MS, 0L)
+        val nowBeforeCheckMs = System.currentTimeMillis()
+        val effectiveMomentMs = if (!isSnooze && firedTriggerMs > 0L) {
+            maxOf(nowBeforeCheckMs, firedTriggerMs)
+        } else {
+            nowBeforeCheckMs
+        }
+        val effectiveToday = DateTimeUtil.fromMillis(effectiveMomentMs)
         val logs = db.habitDao().getLogsForHabitOnce(habitId)
         val freezes = db.habitDao().getFreezesForHabitOnce(habitId)
-        val stats = HabitStatsEngine.computeStats(habit, logs, freezes, today)
+        val stats = HabitStatsEngine.computeStats(habit, logs, freezes, effectiveToday)
 
-        val shouldNotifyToday = HabitStatsEngine.isScheduledDay(habit, today) &&
+        val shouldNotifyToday = HabitStatsEngine.isScheduledDay(habit, effectiveToday) &&
             !stats.isTodayFrozen &&
             !stats.isTodaySkipped &&
             !stats.isTodayChecked
 
         if (shouldNotifyToday) {
             NotificationChannels.ensureAll(applicationContext)
-            val nowHm = DateTimeUtil.timeFromMillis(System.currentTimeMillis()).toHmString()
+            val nowHm = DateTimeUtil.timeFromMillis(effectiveMomentMs).toHmString()
             val title = "${habit.icon} ${habit.name} · 习惯打卡提醒"
             val body = when {
                 habit.isNumeric -> "今日进度 ${stats.todayValue}/${habit.targetValue}${habit.unit}，点击继续完成打卡"
@@ -450,17 +457,18 @@ class HabitReminderWorker(
         // or jumps to tomorrow if already checked in today or no more slots remain today)
         if (!isSnooze) {
             val nowMs = System.currentTimeMillis()
-            val firedTriggerMs = inputData.getLong(HabitReminderWorkManager.KEY_SCHEDULED_TRIGGER_MS, 0L)
             val searchAfterMs = HabitReminderWorkManager.computeChainedSearchAfterMillis(
                 nowMillis = nowMs,
                 firedTriggerMillis = firedTriggerMs
             )
+            val searchDay = DateTimeUtil.fromMillis(searchAfterMs)
+            val shouldSkipSearchDay = searchDay == effectiveToday && (stats.isTodayChecked || stats.isTodaySkipped)
             HabitReminderWorkManager.scheduleForHabit(
                 context = applicationContext,
                 habit = habit,
                 freezes = freezes,
                 nowMillis = nowMs,
-                skipToday = stats.isTodayChecked || stats.isTodaySkipped,
+                skipToday = shouldSkipSearchDay,
                 searchAfterMillis = searchAfterMs
             )
         }

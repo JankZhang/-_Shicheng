@@ -555,8 +555,21 @@ class ReminderScheduler(
         if (pref.dailyDigestEnabled) {
             val hm = TimeHm.parse(pref.dailyDigestTimeHm)
             if (hm != null) {
+                val digestMinTrigger = if (
+                    justFiredSourceType == "digest" &&
+                    justFiredSourceId == 1L &&
+                    justFiredTriggerAt > 0L
+                ) {
+                    maxOf(minTrigger, justFiredTriggerAt + 2_001L)
+                } else {
+                    minTrigger
+                }
+                var dayOffset = 0
                 var trig = today.toMillisAt(hm.hour, hm.minute)
-                if (trig < minTrigger) trig = today.plusDays(1).toMillisAt(hm.hour, hm.minute)
+                while (trig < digestMinTrigger && dayOffset < 3) {
+                    dayOffset++
+                    trig = today.plusDays(dayOffset).toMillisAt(hm.hour, hm.minute)
+                }
                 candidates.add(
                     Candidate(
                         sourceType = "digest",
