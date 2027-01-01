@@ -365,10 +365,10 @@ class ShichengRepository(
             }
         } else null
 
-        // Normalize default Inbox list row ID to null so tasks always land in Inbox (listId == null)
+        // Normalize default Inbox or deleted/missing list row ID to null so tasks never become orphaned
         val normalizedListId = task.listId?.let { lid ->
             val targetList = orgDao.getListById(lid)
-            if (targetList != null && targetList.isDefault) null else lid
+            if (targetList == null || targetList.isDefault) null else lid
         }
         // Confirmed rule: if moving to a list where sectionId doesn't match, try matching same-name section, else clear
         var finalSectionId = task.sectionId
@@ -2473,9 +2473,9 @@ class ShichengRepository(
         onDataMutatedNoAlarms()
     }
 
-    // --- Tags (strictly unique by trimmed name) ---
+    // --- Tags (strictly unique by trimmed/normalized name without leading '#') ---
     suspend fun createTag(name: String): Result<Long> {
-        val clean = name.trim()
+        val clean = normalizeSmartListTag(name)
         if (clean.isEmpty()) return Result.failure(IllegalArgumentException("标签名不能为空"))
         if (orgDao.getTagByName(clean) != null) return Result.failure(IllegalArgumentException("已存在同名标签"))
         val count = orgDao.getTagsOnce().size
@@ -2490,7 +2490,7 @@ class ShichengRepository(
     }
 
     suspend fun renameTag(tag: TagEntity, newName: String): Result<Unit> {
-        val clean = newName.trim()
+        val clean = normalizeSmartListTag(newName)
         if (clean.isEmpty()) return Result.failure(IllegalArgumentException("重命名失败：新名为空或已存在同名标签"))
         val conflict = orgDao.getTagByName(clean)
         if (conflict != null && conflict.id != tag.id) {
@@ -3564,12 +3564,22 @@ class ShichengRepository(
         if (res != HabitCheckInResult.CHECKED_IN && res != HabitCheckInResult.RESET) return null
         val afterLog = habitDao.getLogForDate(habitId, iso)
         if (afterLog == prevLog) return null
+        val isToday = date == DateTimeUtil.today()
+        val dateLabel = if (isToday) "今日" else "${date.month}/${date.day}"
         val defaultLabel = if (res == HabitCheckInResult.RESET) {
-            "已取消「${habit.name}」今日打卡"
+            "已取消「${habit.name}」${dateLabel}打卡"
         } else if (habit.isNumeric) {
-            "「${habit.name}」已记录 ${afterLog?.value ?: 0}/${habit.targetValue}${habit.unit}"
+            if (isToday) {
+                "「${habit.name}」已记录 ${afterLog?.value ?: 0}/${habit.targetValue}${habit.unit}"
+            } else {
+                "「${habit.name}」${dateLabel}已记录 ${afterLog?.value ?: 0}/${habit.targetValue}${habit.unit}"
+            }
         } else {
-            "已完成「${habit.name}」打卡"
+            if (isToday) {
+                "已完成「${habit.name}」打卡"
+            } else {
+                "已补打「${habit.name}」${dateLabel}打卡"
+            }
         }
         return UndoSnapshot.HabitCheckInChange(
             habitId = habitId,

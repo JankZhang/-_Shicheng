@@ -1672,7 +1672,7 @@ fun TaskEditorScreen(
         TwoMinuteKillDialog(
             task = liveOpenTask.copy(title = title.ifBlank { liveOpenTask.title }),
             onMarkCompleted = {
-                if (isSaving || isTrashed) return@TwoMinuteKillDialog
+                if (isSaving || isTrashed || liveOpenTask.status != TaskStatus.TODO) return@TwoMinuteKillDialog
                 if (!vm.checkTaskUnlockedWithDraftPrerequisitesOrPrompt(
                         rawNodeId = taskId,
                         draftDirectPrerequisiteIds = prerequisiteIds,
@@ -1685,15 +1685,19 @@ fun TaskEditorScreen(
                 isSaving = true
                 scope.launch {
                     try {
+                        val effectiveTitle = title.trim().ifBlank { liveOpenTask.title.trim().ifBlank { "未命名任务" } }
                         if (hasUnsavedChanges) {
-                            val effectiveTitle = title.trim().ifBlank { liveOpenTask.title.trim().ifBlank { "未命名任务" } }
                             persistCurrentTaskDraft(effectiveTitle)
                         } else if (savedTaskDirectPrereqs != prerequisiteIds) {
                             vm.syncTaskPrerequisitesNow(taskId, prerequisiteIds, allSubtasksById)
                             initialPrerequisiteIds = prerequisiteIds
                         }
                         val msg = vm.repo.toggleTaskCompletion(taskId)
-                        if (msg != null) vm.showMessage(msg)
+                        if (msg != null && msg.startsWith("🔒")) {
+                            vm.showMessage(msg)
+                            return@launch
+                        }
+                        vm.showMessage(msg ?: "⚡ 已完成「$effectiveTitle」")
                         onBack()
                     } finally {
                         isSaving = false
@@ -1701,14 +1705,16 @@ fun TaskEditorScreen(
                 }
             },
             onEscalateToFiveMinFocus = {
-                onStartFocusForTask(
-                    TaskFocusLaunchRequest(
-                        taskId = taskId,
-                        taskTitle = title.ifBlank { liveOpenTask.title }.ifBlank { "破冰任务" },
-                        mode = com.example.system.TaskFocusLaunchMode.MICRO_5_MIN,
-                        countdownMinutes = 5
+                guardTaskActionWithDraftPrereqs("开启专注") {
+                    onStartFocusForTask(
+                        TaskFocusLaunchRequest(
+                            taskId = taskId,
+                            taskTitle = title.ifBlank { liveOpenTask.title }.ifBlank { "破冰任务" },
+                            mode = com.example.system.TaskFocusLaunchMode.MICRO_5_MIN,
+                            countdownMinutes = 5
+                        )
                     )
-                )
+                }
             },
             onDismiss = { showTwoMinKillDialog = false }
         )

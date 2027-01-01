@@ -1495,9 +1495,10 @@ fun TagsScreen(
             onDismiss = { showAdd = false },
             onConfirm = { name ->
                 showAdd = false
+                val clean = com.example.data.repository.ShichengRepository.normalizeSmartListTag(name)
                 scope.launch {
-                    vm.repo.createTag(name)
-                        .onSuccess { vm.showMessage("已创建标签 #$name") }
+                    vm.repo.createTag(clean)
+                        .onSuccess { vm.showMessage("已创建标签 #$clean") }
                         .onFailure { vm.showMessage(it.message ?: "创建失败") }
                 }
             }
@@ -1513,8 +1514,8 @@ fun TagsScreen(
             onConfirm = { newName ->
                 renamingTag = null
                 scope.launch {
-                    vm.repo.renameTag(t, newName)
-                        .onSuccess { vm.showMessage("标签已重命名为 #$newName") }
+                    vm.renameTag(t, newName)
+                        .onSuccess { cleanName -> vm.showMessage("标签已重命名为 #$cleanName") }
                         .onFailure { vm.showMessage(it.message ?: "重命名失败") }
                 }
             }
@@ -1550,7 +1551,7 @@ fun TagsScreen(
             onDismiss = { deletingTag = null },
             onConfirm = {
                 deletingTag = null
-                scope.launch { vm.repo.deleteTag(t); vm.showMessage("已删除标签") }
+                scope.launch { vm.deleteTag(t); vm.showMessage("已删除标签") }
             }
         )
     }

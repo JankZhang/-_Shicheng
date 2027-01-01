@@ -369,7 +369,49 @@ object TaskScheduleEngine {
             else -> emptyList()
         }
     }
+
+    /**
+     * Computes target due timestamp and postpone semantics for swipe POSTPONE_TOMORROW:
+     * - Undated or due <= today -> moves to tomorrow (only counts as a deferral when previously dated).
+     * - Already due tomorrow or later -> shifts forward by +1 day (never pulls a future task earlier).
+     */
+    fun computeSwipePostponePlan(
+        currentDueAt: Long?,
+        currentIsAllDay: Boolean,
+        today: DateYmd
+    ): SwipePostponePlan {
+        val tomorrow = today.plusDays(1)
+        val prevDueDate = currentDueAt?.let { DateTimeUtil.fromMillis(it) }
+        val targetDate = if (prevDueDate != null && prevDueDate >= tomorrow) {
+            prevDueDate.plusDays(1)
+        } else {
+            tomorrow
+        }
+        val targetDueAtMillis = if (currentDueAt != null && !currentIsAllDay) {
+            val hm = DateTimeUtil.timeFromMillis(currentDueAt)
+            targetDate.toMillisAt(hm.hour, hm.minute)
+        } else {
+            targetDate.toMillisAt(9, 0)
+        }
+        val targetIsAllDay = if (currentDueAt == null) true else currentIsAllDay
+        val isDeferral = prevDueDate != null && targetDate > prevDueDate
+        return SwipePostponePlan(
+            targetDate = targetDate,
+            targetDueAtMillis = targetDueAtMillis,
+            targetIsAllDay = targetIsAllDay,
+            isDeferral = isDeferral,
+            isTomorrow = targetDate == tomorrow
+        )
+    }
 }
+
+data class SwipePostponePlan(
+    val targetDate: DateYmd,
+    val targetDueAtMillis: Long,
+    val targetIsAllDay: Boolean,
+    val isDeferral: Boolean,
+    val isTomorrow: Boolean
+)
 
 enum class TaskDueBucket(val label: String, val subtitle: String) {
     OVERDUE("已逾期", "建议优先处理"),

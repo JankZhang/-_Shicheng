@@ -2217,4 +2217,147 @@ class ShichengCoreEnginesTest {
         val merged200 = com.example.system.SystemCalendarSyncManager.mergeExDatesCsv("", extraByMaster[200L].orEmpty())
         assertEquals(listOf(may12), RecurrenceEngine.parseExceptions(merged200))
     }
+
+    @Test
+    fun taskScheduleEngine_swipePostpone_preservesFutureDates_andDistinguishesDeferral() {
+        val today = DateYmd(2026, 6, 10)
+        val tomorrow = DateYmd(2026, 6, 11)
+
+        // 1. Undated task -> scheduled to tomorrow, all-day, NOT counted as a deferral
+        val undated = TaskScheduleEngine.computeSwipePostponePlan(null, false, today)
+        assertEquals(tomorrow, undated.targetDate)
+        assertEquals(tomorrow.toMillisAt(9, 0), undated.targetDueAtMillis)
+        assertTrue(undated.targetIsAllDay)
+        assertFalse(undated.isDeferral)
+        assertTrue(undated.isTomorrow)
+
+        // 2. Overdue timed task -> moved to tomorrow preserving HH:mm, counted as deferral
+        val overdue = TaskScheduleEngine.computeSwipePostponePlan(
+            DateYmd(2026, 6, 8).toMillisAt(14, 30),
+            false,
+            today
+        )
+        assertEquals(tomorrow, overdue.targetDate)
+        assertEquals(tomorrow.toMillisAt(14, 30), overdue.targetDueAtMillis)
+        assertFalse(overdue.targetIsAllDay)
+        assertTrue(overdue.isDeferral)
+        assertTrue(overdue.isTomorrow)
+
+        // 3. Today all-day task -> moved to tomorrow 09:00, counted as deferral
+        val todayAllDay = TaskScheduleEngine.computeSwipePostponePlan(
+            today.toMillisAt(9, 0),
+            true,
+            today
+        )
+        assertEquals(tomorrow, todayAllDay.targetDate)
+        assertTrue(todayAllDay.targetIsAllDay)
+        assertTrue(todayAllDay.isDeferral)
+        assertTrue(todayAllDay.isTomorrow)
+
+        // 4. Tomorrow timed task -> pushed +1 day to day-after-tomorrow preserving time
+        val tomorrowTask = TaskScheduleEngine.computeSwipePostponePlan(
+            tomorrow.toMillisAt(10, 15),
+            false,
+            today
+        )
+        assertEquals(DateYmd(2026, 6, 12), tomorrowTask.targetDate)
+        assertEquals(DateYmd(2026, 6, 12).toMillisAt(10, 15), tomorrowTask.targetDueAtMillis)
+        assertTrue(tomorrowTask.isDeferral)
+        assertFalse(tomorrowTask.isTomorrow)
+
+        // 5. Future task (+5 days) -> pushed +1 day (+6 days), NEVER pulled earlier to tomorrow
+        val futureTask = TaskScheduleEngine.computeSwipePostponePlan(
+            DateYmd(2026, 6, 15).toMillisAt(18, 0),
+            false,
+            today
+        )
+        assertEquals(DateYmd(2026, 6, 16), futureTask.targetDate)
+        assertEquals(DateYmd(2026, 6, 16).toMillisAt(18, 0), futureTask.targetDueAtMillis)
+        assertTrue(futureTask.isDeferral)
+        assertFalse(futureTask.isTomorrow)
+    }
+
+    @Test
+    fun momentumProEngine_weeklyChallenges_usesEffective60sForTotalAndActiveDays_andDeep5MinForMorning() {
+        val mon = DateYmd(2026, 6, 8) // Monday
+        val tue = DateYmd(2026, 6, 9)
+        val wed = DateYmd(2026, 6, 10)
+        val thu = DateYmd(2026, 6, 11)
+        val fri = DateYmd(2026, 6, 12)
+
+        val sessions = listOf(
+            // 3 x 2-minute morning sessions (120s >= 60s, < 300s): count toward total mins & active days, NOT morning ≥5m
+            FocusSessionEntity(id = 1, startedAt = mon.toMillisAt(9, 0), finishedAt = mon.toMillisAt(9, 2), effectiveSeconds = 120, completed = true),
+            FocusSessionEntity(id = 2, startedAt = tue.toMillisAt(9, 0), finishedAt = tue.toMillisAt(9, 2), effectiveSeconds = 120, completed = true),
+            FocusSessionEntity(id = 3, startedAt = wed.toMillisAt(9, 0), finishedAt = wed.toMillisAt(9, 2), effectiveSeconds = 120, completed = true),
+            // 1 x 6-minute morning session (360s >= 300s): counts toward all 3 challenges
+            FocusSessionEntity(id = 4, startedAt = thu.toMillisAt(10, 0), finishedAt = thu.toMillisAt(10, 6), effectiveSeconds = 360, completed = true),
+            // 1 x 30-second noise session (< 60s): ignored everywhere
+            FocusSessionEntity(id = 5, startedAt = fri.toMillisAt(11, 0), finishedAt = fri.toMillisAt(11, 1), effectiveSeconds = 30, completed = true)
+        )
+
+        val (_, items) = MomentumProEngine.computeWeeklyChallenges(
+            today = fri,
+            weekStartDay = 1,
+            tasks = emptyList(),
+            completedRecords = emptyList(),
+            focusSessions = sessions,
+            habits = emptyList(),
+            habitLogs = emptyList(),
+            storedWeekIso = "",
+            claimedIdsCsv = ""
+        )
+
+        val focusChallenge = items.first { it.id == "wk_focus_mins" }
+        val morningChallenge = items.first { it.id == "wk_morning_focus" }
+        val activeDaysChallenge = items.first { it.id == "wk_active_days" }
+
+        assertEquals(12, focusChallenge.currentValue) // (120*3 + 360) / 60 = 12 mins
+        assertEquals(1, morningChallenge.currentValue) // only the 6-min session qualifies for >=5 min
+        assertEquals(4, activeDaysChallenge.currentValue) // Mon, Tue, Wed, Thu (Fri 30s excluded)
+    }
+
+    @Test
+    fun habitCheckInFeedbackPlanner_unscheduledRestDay_doesNotTriggerAllDoneMilestone() {
+        val habit = HabitEntity(
+            id = 10L,
+            name = "周末跑步",
+            repeatDaysCsv = "6,7",
+            createdDateIso = "2026-06-01"
+        )
+        val stats = HabitComputedStats(
+            currentStreak = 1,
+            longestStreak = 1,
+            totalCheckIns = 1,
+            todayValue = 0,
+            isTodayChecked = false,
+            isTodaySkipped = false,
+            isTodayFrozen = false,
+            activeFreezeEndIso = null,
+            cycleDaysDone = 1,
+            isCycleCompleted = false
+        )
+
+        val restDayPlan = com.example.ui.habits.HabitCheckInFeedbackPlanner.planCheckInFeedback(
+            habit = habit,
+            stats = stats,
+            activeTodayCheckedCount = 1,
+            activeTotalCount = 2,
+            isScheduledToday = false
+        )
+        assertTrue(restDayPlan.willComplete)
+        assertNotEquals("今日习惯全部达成", restDayPlan.achievementEvent?.title)
+        assertFalse(restDayPlan.achievementEvent?.isMilestone == true)
+
+        val scheduledPlan = com.example.ui.habits.HabitCheckInFeedbackPlanner.planCheckInFeedback(
+            habit = habit,
+            stats = stats,
+            activeTodayCheckedCount = 1,
+            activeTotalCount = 2,
+            isScheduledToday = true
+        )
+        assertTrue(scheduledPlan.willComplete)
+        assertEquals("今日习惯全部达成", scheduledPlan.achievementEvent?.title)
+        assertTrue(scheduledPlan.achievementEvent?.isMilestone == true)
+    }
 }

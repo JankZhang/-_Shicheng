@@ -168,10 +168,12 @@ fun TasksHomeScreen(
     val tasks = tasksLoadedState ?: emptyList()
     val completedTaskRecords by vm.completedTaskRecords.collectAsStateWithLifecycle()
     val subtasks by vm.subtasks.collectAsStateWithLifecycle()
-    val lists by vm.lists.collectAsStateWithLifecycle()
+    val listsLoadedState by vm.listsLoaded.collectAsStateWithLifecycle()
+    val lists = listsLoadedState ?: emptyList()
     val listGroups by vm.listGroups.collectAsStateWithLifecycle()
     val sections by vm.sections.collectAsStateWithLifecycle()
-    val smartLists by vm.smartLists.collectAsStateWithLifecycle()
+    val smartListsLoadedState by vm.smartListsLoaded.collectAsStateWithLifecycle()
+    val smartLists = smartListsLoadedState ?: emptyList()
     val focusSessions by vm.focusSessions.collectAsStateWithLifecycle()
     val prefs by vm.appPrefs.collectAsStateWithLifecycle()
     val perms by vm.permissions.collectAsStateWithLifecycle()
@@ -184,6 +186,65 @@ fun TasksHomeScreen(
     }
     var selectedListMode by rememberSaveable { mutableStateOf<Long?>(null) }
     var selectedSmartListId by rememberSaveable { mutableStateOf<Long?>(null) }
+
+    LaunchedEffect(listsLoadedState, selectedListMode) {
+        val loaded = listsLoadedState ?: return@LaunchedEffect
+        val mode = selectedListMode
+        if (mode != null && mode > 0L && loaded.none { it.id == mode }) {
+            selectedListMode = null
+        }
+    }
+    LaunchedEffect(smartListsLoadedState, selectedSmartListId) {
+        val loaded = smartListsLoadedState ?: return@LaunchedEffect
+        val sid = selectedSmartListId
+        if (sid != null && loaded.none { it.id == sid }) {
+            selectedSmartListId = null
+        }
+    }
+
+    fun postponeTaskBySwipe(task: TaskEntity, currentToday: DateYmd) {
+        if (task.isNote) return
+        val plan = TaskScheduleEngine.computeSwipePostponePlan(
+            currentDueAt = task.dueAt,
+            currentIsAllDay = task.isAllDay,
+            today = currentToday
+        )
+        scope.launch {
+            vm.repo.saveTask(
+                task.copy(
+                    dueAt = plan.targetDueAtMillis,
+                    isAllDay = plan.targetIsAllDay,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+            if (plan.isDeferral) {
+                vm.prefs.incrementTaskPostponeCounts(listOf(task.id))
+            }
+            val msg = when {
+                !plan.isDeferral -> "已安排至明天：${task.title}"
+                plan.isTomorrow -> "已推迟至明天：${task.title}"
+                else -> "已推迟一天至 ${plan.targetDate.month}/${plan.targetDate.day}：${task.title}"
+            }
+            vm.showMessage(msg)
+        }
+    }
+
+    fun postponeSubtaskBySwipe(sub: SubtaskEntity, currentToday: DateYmd) {
+        val plan = TaskScheduleEngine.computeSwipePostponePlan(
+            currentDueAt = sub.dueAt,
+            currentIsAllDay = sub.isAllDay,
+            today = currentToday
+        )
+        scope.launch {
+            vm.repo.updateSubtask(sub.copy(dueAt = plan.targetDueAtMillis, isAllDay = plan.targetIsAllDay))
+            val msg = when {
+                !plan.isDeferral -> "已安排至明天：${sub.title}"
+                plan.isTomorrow -> "已推迟至明天：${sub.title}"
+                else -> "已推迟一天至 ${plan.targetDate.month}/${plan.targetDate.day}：${sub.title}"
+            }
+            vm.showMessage(msg)
+        }
+    }
 
     var archiveScopeName by rememberSaveable { mutableStateOf(UnifiedArchiveScope.ALL.name) }
     val archiveScope = remember(archiveScopeName) {
@@ -2006,27 +2067,7 @@ fun TasksHomeScreen(
                                     false
                                 }
                                 SwipeAction.POSTPONE_TOMORROW -> {
-                                    if (!task.isNote) {
-                                        val tomorrow = today.plusDays(1)
-                                        val targetMs = if (task.dueAt != null && !task.isAllDay) {
-                                            val hm = DateTimeUtil.timeFromMillis(task.dueAt)
-                                            tomorrow.toMillisAt(hm.hour, hm.minute)
-                                        } else {
-                                            tomorrow.toMillisAt(9, 0)
-                                        }
-                                        val targetIsAllDay = if (task.dueAt == null) true else task.isAllDay
-                                        scope.launch {
-                                            vm.repo.saveTask(
-                                                task.copy(
-                                                    dueAt = targetMs,
-                                                    isAllDay = targetIsAllDay,
-                                                    updatedAt = System.currentTimeMillis()
-                                                )
-                                            )
-                                            vm.prefs.incrementTaskPostponeCounts(listOf(task.id))
-                                            vm.showMessage("已推迟至明天：${task.title}")
-                                        }
-                                    }
+                                    postponeTaskBySwipe(task, today)
                                     false
                                 }
                                 SwipeAction.DELETE -> {
@@ -2121,18 +2162,7 @@ fun TasksHomeScreen(
                                                 countdownMinutes = 5
                                             )
                                         )
-                                        SwipeAction.POSTPONE_TOMORROW -> {
-                                            val tomorrow = today.plusDays(1)
-                                            val targetMs = if (sub.dueAt != null && !sub.isAllDay) {
-                                                val hm = DateTimeUtil.timeFromMillis(sub.dueAt)
-                                                tomorrow.toMillisAt(hm.hour, hm.minute)
-                                            } else tomorrow.toMillisAt(9, 0)
-                                            val targetIsAllDay = if (sub.dueAt == null) true else sub.isAllDay
-                                            scope.launch {
-                                                vm.repo.updateSubtask(sub.copy(dueAt = targetMs, isAllDay = targetIsAllDay))
-                                                vm.showMessage("已推迟至明天：${sub.title}")
-                                            }
-                                        }
+                                        SwipeAction.POSTPONE_TOMORROW -> postponeSubtaskBySwipe(sub, today)
                                         SwipeAction.DELETE -> scope.launch {
                                             vm.repo.deleteSubtask(sub.id)
                                             vm.showMessage("已删除子任务：${sub.title}")
@@ -2215,27 +2245,7 @@ fun TasksHomeScreen(
                                         false
                                     }
                                     SwipeAction.POSTPONE_TOMORROW -> {
-                                        if (!task.isNote) {
-                                            val tomorrow = today.plusDays(1)
-                                            val targetMs = if (task.dueAt != null && !task.isAllDay) {
-                                                val hm = DateTimeUtil.timeFromMillis(task.dueAt)
-                                                tomorrow.toMillisAt(hm.hour, hm.minute)
-                                            } else {
-                                                tomorrow.toMillisAt(9, 0)
-                                            }
-                                            val targetIsAllDay = if (task.dueAt == null) true else task.isAllDay
-                                            scope.launch {
-                                                vm.repo.saveTask(
-                                                    task.copy(
-                                                        dueAt = targetMs,
-                                                        isAllDay = targetIsAllDay,
-                                                        updatedAt = System.currentTimeMillis()
-                                                    )
-                                                )
-                                                vm.prefs.incrementTaskPostponeCounts(listOf(task.id))
-                                                vm.showMessage("已推迟至明天：${task.title}")
-                                            }
-                                        }
+                                        postponeTaskBySwipe(task, today)
                                         false
                                     }
                                     SwipeAction.DELETE -> {
@@ -2331,18 +2341,7 @@ fun TasksHomeScreen(
                                                     countdownMinutes = 5
                                                 )
                                             )
-                                            SwipeAction.POSTPONE_TOMORROW -> {
-                                                val tomorrow = today.plusDays(1)
-                                                val targetMs = if (sub.dueAt != null && !sub.isAllDay) {
-                                                    val hm = DateTimeUtil.timeFromMillis(sub.dueAt)
-                                                    tomorrow.toMillisAt(hm.hour, hm.minute)
-                                                } else tomorrow.toMillisAt(9, 0)
-                                                val targetIsAllDay = if (sub.dueAt == null) true else sub.isAllDay
-                                                scope.launch {
-                                                    vm.repo.updateSubtask(sub.copy(dueAt = targetMs, isAllDay = targetIsAllDay))
-                                                    vm.showMessage("已推迟至明天：${sub.title}")
-                                                }
-                                            }
+                                            SwipeAction.POSTPONE_TOMORROW -> postponeSubtaskBySwipe(sub, today)
                                             SwipeAction.DELETE -> scope.launch {
                                                 vm.repo.deleteSubtask(sub.id)
                                                 vm.showMessage("已删除子任务：${sub.title}")
@@ -2433,27 +2432,7 @@ fun TasksHomeScreen(
                                     false
                                 }
                                 SwipeAction.POSTPONE_TOMORROW -> {
-                                    if (!task.isNote) {
-                                        val tomorrow = today.plusDays(1)
-                                        val targetMs = if (task.dueAt != null && !task.isAllDay) {
-                                            val hm = DateTimeUtil.timeFromMillis(task.dueAt)
-                                            tomorrow.toMillisAt(hm.hour, hm.minute)
-                                        } else {
-                                            tomorrow.toMillisAt(9, 0)
-                                        }
-                                        val targetIsAllDay = if (task.dueAt == null) true else task.isAllDay
-                                        scope.launch {
-                                            vm.repo.saveTask(
-                                                task.copy(
-                                                    dueAt = targetMs,
-                                                    isAllDay = targetIsAllDay,
-                                                    updatedAt = System.currentTimeMillis()
-                                                )
-                                            )
-                                            vm.prefs.incrementTaskPostponeCounts(listOf(task.id))
-                                            vm.showMessage("已推迟至明天：${task.title}")
-                                        }
-                                    }
+                                    postponeTaskBySwipe(task, today)
                                     false
                                 }
                                 SwipeAction.DELETE -> {
@@ -2621,18 +2600,7 @@ fun TasksHomeScreen(
                                                 countdownMinutes = 5
                                             )
                                         )
-                                        SwipeAction.POSTPONE_TOMORROW -> {
-                                            val tomorrow = today.plusDays(1)
-                                            val targetMs = if (sub.dueAt != null && !sub.isAllDay) {
-                                                val hm = DateTimeUtil.timeFromMillis(sub.dueAt)
-                                                tomorrow.toMillisAt(hm.hour, hm.minute)
-                                            } else tomorrow.toMillisAt(9, 0)
-                                            val targetIsAllDay = if (sub.dueAt == null) true else sub.isAllDay
-                                            scope.launch {
-                                                vm.repo.updateSubtask(sub.copy(dueAt = targetMs, isAllDay = targetIsAllDay))
-                                                vm.showMessage("已推迟至明天：${sub.title}")
-                                            }
-                                        }
+                                        SwipeAction.POSTPONE_TOMORROW -> postponeSubtaskBySwipe(sub, today)
                                         SwipeAction.DELETE -> scope.launch {
                                             vm.repo.deleteSubtask(sub.id)
                                             vm.showMessage("已删除子任务：${sub.title}")

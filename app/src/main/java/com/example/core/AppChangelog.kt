@@ -21,6 +21,22 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.8.6",
+            versionCode = 240,
+            releaseTime = "2027-01-01 05:43",
+            headline = "第四十一轮全链路逻辑优化：自定义/智能清单删除防悬空、标签筛选联动与去重 # 规范化、滑动推迟未来任务保护、每周挑战专注口径对齐、2 分钟秒杀拦截保护及全屏专注/习惯小组件细节校准",
+            items = listOf(
+                ChangelogItem("修复", "任务保存（saveTask）发现目标 listId 对应清单已不存在时自动回落至收集箱并清理关联分组，消除孤儿任务；任务主页同步监听已加载的自定义清单与智能清单列表，当前选中的清单或智能清单被删除后自动重置回默认视图"),
+                ChangelogItem("修复", "标签新建与重命名统一去除首尾空白及多余前导 # 号（避免提示中出现 ## 标签名），并在 ViewModel 中通过 renameTag / deleteTag 同步更新或清空首页当前生效的标签筛选（activeTagFilter），杜绝重命名/删除标签后任务页永久空列表"),
+                ChangelogItem("修复", "任务与子任务全部 6 处滑动「推迟至明天」动作统一改由 TaskScheduleEngine.computeSwipePostponePlan 计算：已排期至明天或更晚的未来任务改为顺延 +1 天（不再被错误拉回明天），无截止日任务首次安排至明天时不再误记拖延次数"),
+                ChangelogItem("修复", "每周挑战（computeWeeklyChallenges）的本周/上周累计专注分钟与自律活跃天数阈值与统计页对齐为有效专注下限（≥60 秒），同时保留「上午黄金启动」单次 ≥5 分钟的深度门槛"),
+                ChangelogItem("修复", "任务编辑页「2 分钟秒杀」弹窗点击标记完成时，若校验或仓库层返回前置依赖锁定（🔒）则保留在编辑页不误退，并在成功完成时展示明确反馈；「顺势转 5 分钟」同步接入草稿前置依赖守卫（guardTaskActionWithDraftPrereqs）"),
+                ChangelogItem("修复", "习惯周矩阵补卡或取消历史日期打卡（checkInHabitWithUndo）的撤销提示改为按实际日期动态展示（如「已取消 6/10 打卡」「已补打 6/10 打卡」），不再一律误显为「今日打卡」"),
+                ChangelogItem("修复", "专注全屏页（FocusFullscreenOverlay）两处「+25%」推进进度触发完成校验时补齐 includeUndoneSubtaskPrerequisites = true，与普通专注页及任务列表的前置依赖拦截口径完全一致"),
+                ChangelogItem("修复", "桌面习惯小组件一键打卡（handleHabitCheckIn）显式校验并透传 isScheduledToday 给反馈规划器，避免在非排期休息日打卡时误触「今日习惯全部达成」里程碑震动")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.8.5",
             versionCode = 239,
             releaseTime = "2027-01-01 05:12",

@@ -478,11 +478,11 @@ object MomentumProEngine {
         } else emptySet()
 
         val thisWeekFocus = focusSessions.filter {
-            it.completed && it.effectiveSeconds >= FocusGoalFilter.DEEP_FOCUS_MIN_SECONDS && it.finishedAt in weekStartMs..weekEndMs
+            it.completed && it.effectiveSeconds >= FocusGoalFilter.EFFECTIVE_FOCUS_MIN_SECONDS && it.finishedAt in weekStartMs..weekEndMs
         }
         val prevWeekFocusMins = focusSessions
             .filter {
-                it.completed && it.effectiveSeconds >= FocusGoalFilter.DEEP_FOCUS_MIN_SECONDS && it.finishedAt in prevWeekStartMs..prevWeekEndMs
+                it.completed && it.effectiveSeconds >= FocusGoalFilter.EFFECTIVE_FOCUS_MIN_SECONDS && it.finishedAt in prevWeekStartMs..prevWeekEndMs
             }
             .sumOf { it.effectiveSeconds } / 60
 
@@ -490,7 +490,8 @@ object MomentumProEngine {
         val thisWeekFocusMins = thisWeekFocus.sumOf { it.effectiveSeconds } / 60
 
         val morningFocusSessions = thisWeekFocus.count { s ->
-            DateTimeUtil.timeFromMillis(s.startedAt).hour < 12
+            s.effectiveSeconds >= FocusGoalFilter.DEEP_FOCUS_MIN_SECONDS &&
+                DateTimeUtil.timeFromMillis(s.startedAt).hour < 12
         }
         val morningTarget = 3
 

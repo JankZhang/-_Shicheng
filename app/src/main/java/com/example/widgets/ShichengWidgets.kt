@@ -1505,6 +1505,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
                     today = today
                 )
                 if (!st.isTodayFrozen && !st.isTodayChecked) {
+                    val isTargetScheduledToday = HabitStatsEngine.isScheduledDay(target, today)
                     val todayIso = today.toIsoString()
                     val scheduledHabits = habitDao.getAllHabitsOnce()
                         .filter { !it.isArchived && !it.isTrashed && HabitStatsEngine.isScheduledDay(it, today) }
@@ -1515,7 +1516,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
                         val checkedToday = HabitStatsEngine.isLogCompleted(h, log)
                         val frozenToday = HabitStatsEngine.isFrozenOn(freezesByHabit[h.id].orEmpty(), today) != null
                         val skippedToday = log?.isSkipped == true
-                        h.id == target.id || checkedToday || (!frozenToday && !skippedToday)
+                        (isTargetScheduledToday && h.id == target.id) || checkedToday || (!frozenToday && !skippedToday)
                     }
                     val activeChecked = effectiveActiveHabits.count { h ->
                         HabitStatsEngine.isLogCompleted(h, todayLogByHabit[h.id])
@@ -1524,7 +1525,8 @@ class WidgetActionReceiver : BroadcastReceiver() {
                         habit = target,
                         stats = st,
                         activeTodayCheckedCount = activeChecked,
-                        activeTotalCount = effectiveActiveHabits.size.coerceAtLeast(1)
+                        activeTotalCount = effectiveActiveHabits.size,
+                        isScheduledToday = isTargetScheduledToday
                     )
                 }
             }

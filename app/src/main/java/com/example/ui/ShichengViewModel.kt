@@ -105,7 +105,11 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
     val reminders: StateFlow<List<TaskReminderEntity>> = repo.allReminders
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val lists: StateFlow<List<TaskListEntity>> = repo.allLists
+    val listsLoaded: StateFlow<List<TaskListEntity>?> = repo.allLists
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val lists: StateFlow<List<TaskListEntity>> = listsLoaded
+        .filterNotNull()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val listGroups: StateFlow<List<TaskListGroupEntity>> = repo.allListGroups
@@ -117,7 +121,11 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
     val tags: StateFlow<List<TagEntity>> = repo.allTags
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val smartLists: StateFlow<List<SmartListEntity>> = repo.allSmartLists
+    val smartListsLoaded: StateFlow<List<SmartListEntity>?> = repo.allSmartLists
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val smartLists: StateFlow<List<SmartListEntity>> = smartListsLoaded
+        .filterNotNull()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val kanbanColumns: StateFlow<List<KanbanColumnEntity>> = repo.allKanbanColumns
@@ -403,6 +411,22 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
 
     fun setTagFilter(tag: String?) {
         _activeTagFilter.value = tag
+    }
+
+    suspend fun renameTag(tag: TagEntity, newName: String): Result<String> {
+        val clean = com.example.data.repository.ShichengRepository.normalizeSmartListTag(newName)
+        val res = repo.renameTag(tag, clean)
+        if (res.isSuccess && _activeTagFilter.value == tag.name) {
+            _activeTagFilter.value = clean
+        }
+        return res.map { clean }
+    }
+
+    suspend fun deleteTag(tag: TagEntity) {
+        repo.deleteTag(tag)
+        if (_activeTagFilter.value == tag.name) {
+            _activeTagFilter.value = null
+        }
     }
 
     private val _isAppLocked = MutableStateFlow(false)
