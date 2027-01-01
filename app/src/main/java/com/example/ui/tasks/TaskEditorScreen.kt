@@ -1708,16 +1708,14 @@ fun TaskEditorScreen(
             },
             onStartBoredWhiteNoiseFocus = {
                 guardTaskActionWithDraftPrereqs("开启专注") {
-                    scope.launch {
-                        vm.prefs.updateFocusConfig(whiteNoise = true)
-                        vm.prefs.clearTaskPostponeCount(taskId)
-                    }
+                    scope.launch { vm.prefs.clearTaskPostponeCount(taskId) }
                     onStartFocusForTask(
                         TaskFocusLaunchRequest(
                             taskId = taskId,
                             taskTitle = title.ifBlank { liveOpenTask.title }.ifBlank { "轻番茄任务" },
                             mode = com.example.system.TaskFocusLaunchMode.COUNTDOWN,
-                            countdownMinutes = 10
+                            countdownMinutes = 10,
+                            enableWhiteNoise = true
                         )
                     )
                 }

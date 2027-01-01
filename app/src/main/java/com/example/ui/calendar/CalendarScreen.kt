@@ -998,12 +998,18 @@ fun CalendarScreen(
                                 FilledTonalButton(
                                     onClick = {
                                         timeboxActionTarget = null
+                                        val targetMins = blockDurationMin.coerceIn(15, 90)
+                                        val mode = if (targetMins == prefs.focusPomodoroMinutes) {
+                                            com.example.system.TaskFocusLaunchMode.POMODORO
+                                        } else {
+                                            com.example.system.TaskFocusLaunchMode.COUNTDOWN
+                                        }
                                         onStartFocusForTask(
                                             com.example.system.TaskFocusLaunchRequest(
                                                 taskId = linkedTask.id,
                                                 taskTitle = linkedTask.title,
-                                                mode = com.example.system.TaskFocusLaunchMode.POMODORO,
-                                                countdownMinutes = blockDurationMin.coerceIn(15, 90)
+                                                mode = mode,
+                                                countdownMinutes = targetMins
                                             )
                                         )
                                     },

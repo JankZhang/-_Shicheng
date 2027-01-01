@@ -21,6 +21,20 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.8.4",
+            versionCode = 238,
+            releaseTime = "2027-01-01 04:35",
+            headline = "第三十九轮全链路逻辑优化：桌面专注小组件防覆盖保护、冲刺队列隔离清理、仪式提醒跨午夜校准、拖延急救白噪音真实启播、时间块专注时长对齐及清单删除迁移计数精准化",
+            items = listOf(
+                ChangelogItem("修复", "桌面「专注控制」小组件的全部快捷启动动作（番茄、5 分钟破冰、正计时、倒计时及快速专注）统一增加同步空闲态守卫与并发启动防重锁，运行中点击改为跳转专注页并刷新小组件，杜绝误覆盖进行中的专注会话或吞没押注拾光豆"),
+                ChangelogItem("修复", "在连跑冲刺队列（Sprint Queue）休息阶段或单轮结算卡片期间，外部发起独立专注（番茄、倒计时、正计时或 5 分钟破冰）时自动清空旧冲刺队列状态（startTimedPhase / startStopwatch），避免独立专注错误继承上一轮连跑进度与下一项提示"),
+                ChangelogItem("修复", "仪式提醒（RitualReminderWorker）补齐 WorkManager 跨午夜提前数秒唤醒的意图日期校正，并将每日提醒、周日复盘及胶囊排期的下次触发计算统一锚定于 searchAfter 所属自然日，彻底消除跨午夜早醒导致的当日漏发、短时重复调度及周复盘偏离周日漂移"),
+                ChangelogItem("修复", "首页与任务编辑页「拖延急救」中的「白噪音 + 10 分钟轻番茄启动」改为通过 TaskFocusLaunchRequest.enableWhiteNoise 在专注正式启动时调用 focusEngine.toggleWhiteNoise(true) 并同步配置，真正播放送达声景且取消切换/呼吸前奏时不再误改设置"),
+                ChangelogItem("修复", "日历时间块快捷面板点击「开始专注」时，若时间块时长与全局默认番茄时长不同，改为按时间块自身时长以倒计时模式启动（与任务页保持一致），不再忽略时间块规划时长"),
+                ChangelogItem("修复", "删除自定义清单时的任务迁移统计（TaskDao.countTasksInList）过滤已归档、回收站及隐藏保留期任务（仅统计 TODO/DONE），消除空清单删除时误报迁移数量的问题，同时保持全量清理关联 listId/sectionId 防止悬空引用")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.8.3",
             versionCode = 237,
             releaseTime = "2027-01-01 04:08",

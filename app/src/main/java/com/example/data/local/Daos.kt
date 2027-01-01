@@ -51,7 +51,7 @@ interface TaskDao {
     @Query("DELETE FROM tasks WHERE status = 1 AND (recurrenceRule IS NULL OR recurrenceRule = '')")
     suspend fun clearNonRecurringCompletedTasks()
 
-    @Query("SELECT COUNT(*) FROM tasks WHERE listId = :listId")
+    @Query("SELECT COUNT(*) FROM tasks WHERE listId = :listId AND status IN (0, 1)")
     suspend fun countTasksInList(listId: Long): Int
 
     @Query("UPDATE tasks SET listId = NULL, sectionId = NULL, updatedAt = :now WHERE listId = :listId")

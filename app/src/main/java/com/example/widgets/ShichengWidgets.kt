@@ -1160,7 +1160,13 @@ class WidgetActionReceiver : BroadcastReceiver() {
             context.startActivity(DeepLinkRouter.createLaunchIntent(context, route, entityId))
             return
         }
-        if (intent.action == ACTION_QUICK_FOCUS && app.container.focusEngine.state.value.phase != FocusPhase.IDLE) {
+        val isWidgetFocusStartAction = intent.action == ACTION_QUICK_FOCUS ||
+            intent.action == ACTION_FOCUS_START ||
+            intent.action == ACTION_FOCUS_START_FIVE_MIN ||
+            intent.action == ACTION_FOCUS_START_STOPWATCH ||
+            intent.action == ACTION_FOCUS_START_COUNTDOWN
+        if (isWidgetFocusStartAction && app.container.focusEngine.state.value.phase != FocusPhase.IDLE) {
+            app.container.widgetUpdateBus.refreshFocusWidgetOnly()
             context.startActivity(DeepLinkRouter.createLaunchIntent(context, DeepLinkRouter.ROUTE_FOCUS))
             return
         }
@@ -1287,82 +1293,120 @@ class WidgetActionReceiver : BroadcastReceiver() {
                         bus.refreshQuadHubNow()
                     }
                     ACTION_FOCUS_START, ACTION_QUICK_FOCUS -> {
-                        val cur = app.container.focusEngine.state.value
-                        val resolved = app.container.focusEngine.resolveRunnableBoundTask(cur.boundTaskId, cur.boundTaskTitle)
-                        if (resolved.blockedMessage != null) {
-                            withContext(Dispatchers.Main) {
-                                android.widget.Toast.makeText(context.applicationContext, resolved.blockedMessage, android.widget.Toast.LENGTH_SHORT).show()
-                            }
-                        } else {
-                            resolved.unboundNotice?.let { notice ->
-                                withContext(Dispatchers.Main) {
-                                    android.widget.Toast.makeText(context.applicationContext, notice, android.widget.Toast.LENGTH_SHORT).show()
+                        if (focusStartInFlight.compareAndSet(false, true)) {
+                            try {
+                                val cur = app.container.focusEngine.state.value
+                                if (cur.phase == FocusPhase.IDLE) {
+                                    val resolved = app.container.focusEngine.resolveRunnableBoundTask(cur.boundTaskId, cur.boundTaskTitle)
+                                    if (resolved.blockedMessage != null) {
+                                        withContext(Dispatchers.Main) {
+                                            android.widget.Toast.makeText(context.applicationContext, resolved.blockedMessage, android.widget.Toast.LENGTH_SHORT).show()
+                                        }
+                                    } else if (app.container.focusEngine.state.value.phase == FocusPhase.IDLE) {
+                                        resolved.unboundNotice?.let { notice ->
+                                            withContext(Dispatchers.Main) {
+                                                android.widget.Toast.makeText(context.applicationContext, notice, android.widget.Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                        app.container.focusEngine.startPomodoroAndWait(
+                                            taskId = resolved.taskId,
+                                            taskTitle = resolved.taskTitle
+                                        )
+                                    }
                                 }
+                            } finally {
+                                focusStartInFlight.set(false)
                             }
-                            app.container.focusEngine.startPomodoroAndWait(
-                                taskId = resolved.taskId,
-                                taskTitle = resolved.taskTitle
-                            )
                         }
                         bus.refreshFocusAndQuickAddNow()
                     }
                     ACTION_FOCUS_START_FIVE_MIN -> {
-                        val cur = app.container.focusEngine.state.value
-                        val resolved = app.container.focusEngine.resolveRunnableBoundTask(cur.boundTaskId, cur.boundTaskTitle)
-                        if (resolved.blockedMessage != null) {
-                            withContext(Dispatchers.Main) {
-                                android.widget.Toast.makeText(context.applicationContext, resolved.blockedMessage, android.widget.Toast.LENGTH_SHORT).show()
-                            }
-                        } else {
-                            val title = resolved.taskTitle?.takeIf { it.isNotBlank() } ?: "5 分钟破冰启动"
-                            withContext(Dispatchers.Main) {
-                                resolved.unboundNotice?.let { notice ->
-                                    android.widget.Toast.makeText(context.applicationContext, notice, android.widget.Toast.LENGTH_SHORT).show()
+                        if (focusStartInFlight.compareAndSet(false, true)) {
+                            try {
+                                val cur = app.container.focusEngine.state.value
+                                if (cur.phase == FocusPhase.IDLE) {
+                                    val resolved = app.container.focusEngine.resolveRunnableBoundTask(cur.boundTaskId, cur.boundTaskTitle)
+                                    if (resolved.blockedMessage != null) {
+                                        withContext(Dispatchers.Main) {
+                                            android.widget.Toast.makeText(context.applicationContext, resolved.blockedMessage, android.widget.Toast.LENGTH_SHORT).show()
+                                        }
+                                    } else {
+                                        val title = resolved.taskTitle?.takeIf { it.isNotBlank() } ?: "5 分钟破冰启动"
+                                        withContext(Dispatchers.Main) {
+                                            if (app.container.focusEngine.state.value.phase == FocusPhase.IDLE) {
+                                                resolved.unboundNotice?.let { notice ->
+                                                    android.widget.Toast.makeText(context.applicationContext, notice, android.widget.Toast.LENGTH_SHORT).show()
+                                                }
+                                                app.container.focusEngine.startMicroFocus(5, resolved.taskId, title)
+                                            }
+                                        }
+                                    }
                                 }
-                                app.container.focusEngine.startMicroFocus(5, resolved.taskId, title)
+                            } finally {
+                                focusStartInFlight.set(false)
                             }
                         }
                         bus.refreshFocusAndQuickAddNow()
                     }
                     ACTION_FOCUS_START_STOPWATCH -> {
-                        val cur = app.container.focusEngine.state.value
-                        val resolved = app.container.focusEngine.resolveRunnableBoundTask(cur.boundTaskId, cur.boundTaskTitle)
-                        if (resolved.blockedMessage != null) {
-                            withContext(Dispatchers.Main) {
-                                android.widget.Toast.makeText(context.applicationContext, resolved.blockedMessage, android.widget.Toast.LENGTH_SHORT).show()
-                            }
-                        } else {
-                            withContext(Dispatchers.Main) {
-                                resolved.unboundNotice?.let { notice ->
-                                    android.widget.Toast.makeText(context.applicationContext, notice, android.widget.Toast.LENGTH_SHORT).show()
+                        if (focusStartInFlight.compareAndSet(false, true)) {
+                            try {
+                                val cur = app.container.focusEngine.state.value
+                                if (cur.phase == FocusPhase.IDLE) {
+                                    val resolved = app.container.focusEngine.resolveRunnableBoundTask(cur.boundTaskId, cur.boundTaskTitle)
+                                    if (resolved.blockedMessage != null) {
+                                        withContext(Dispatchers.Main) {
+                                            android.widget.Toast.makeText(context.applicationContext, resolved.blockedMessage, android.widget.Toast.LENGTH_SHORT).show()
+                                        }
+                                    } else {
+                                        withContext(Dispatchers.Main) {
+                                            if (app.container.focusEngine.state.value.phase == FocusPhase.IDLE) {
+                                                resolved.unboundNotice?.let { notice ->
+                                                    android.widget.Toast.makeText(context.applicationContext, notice, android.widget.Toast.LENGTH_SHORT).show()
+                                                }
+                                                app.container.focusEngine.startStopwatch(
+                                                    taskId = resolved.taskId,
+                                                    taskTitle = resolved.taskTitle
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
-                                app.container.focusEngine.startStopwatch(
-                                    taskId = resolved.taskId,
-                                    taskTitle = resolved.taskTitle
-                                )
+                            } finally {
+                                focusStartInFlight.set(false)
                             }
                         }
                         bus.refreshFocusAndQuickAddNow()
                     }
                     ACTION_FOCUS_START_COUNTDOWN -> {
-                        val cur = app.container.focusEngine.state.value
-                        val resolved = app.container.focusEngine.resolveRunnableBoundTask(cur.boundTaskId, cur.boundTaskTitle)
-                        if (resolved.blockedMessage != null) {
-                            withContext(Dispatchers.Main) {
-                                android.widget.Toast.makeText(context.applicationContext, resolved.blockedMessage, android.widget.Toast.LENGTH_SHORT).show()
-                            }
-                        } else {
-                            val mins = app.container.prefs.getSnapshot().focusCountdownMinutes.coerceAtLeast(1)
-                            resolved.unboundNotice?.let { notice ->
-                                withContext(Dispatchers.Main) {
-                                    android.widget.Toast.makeText(context.applicationContext, notice, android.widget.Toast.LENGTH_SHORT).show()
+                        if (focusStartInFlight.compareAndSet(false, true)) {
+                            try {
+                                val cur = app.container.focusEngine.state.value
+                                if (cur.phase == FocusPhase.IDLE) {
+                                    val resolved = app.container.focusEngine.resolveRunnableBoundTask(cur.boundTaskId, cur.boundTaskTitle)
+                                    if (resolved.blockedMessage != null) {
+                                        withContext(Dispatchers.Main) {
+                                            android.widget.Toast.makeText(context.applicationContext, resolved.blockedMessage, android.widget.Toast.LENGTH_SHORT).show()
+                                        }
+                                    } else {
+                                        val mins = app.container.prefs.getSnapshot().focusCountdownMinutes.coerceAtLeast(1)
+                                        if (app.container.focusEngine.state.value.phase == FocusPhase.IDLE) {
+                                            resolved.unboundNotice?.let { notice ->
+                                                withContext(Dispatchers.Main) {
+                                                    android.widget.Toast.makeText(context.applicationContext, notice, android.widget.Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                            app.container.focusEngine.startCountdownAndWait(
+                                                minutes = mins,
+                                                taskId = resolved.taskId,
+                                                taskTitle = resolved.taskTitle
+                                            )
+                                        }
+                                    }
                                 }
+                            } finally {
+                                focusStartInFlight.set(false)
                             }
-                            app.container.focusEngine.startCountdownAndWait(
-                                minutes = mins,
-                                taskId = resolved.taskId,
-                                taskTitle = resolved.taskTitle
-                            )
                         }
                         bus.refreshFocusAndQuickAddNow()
                     }
@@ -1503,6 +1547,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
     }
 
     companion object {
+        private val focusStartInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
         const val EXTRA_ID = "entity_id"
         const val EXTRA_ROUTE = "widget_route"
         const val EXTRA_WIDGET_ID = "widget_instance_id"

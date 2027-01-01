@@ -4095,16 +4095,14 @@ fun TasksHomeScreen(
             },
             onStartBoredWhiteNoiseFocus = {
                 if (vm.checkTaskUnlockedOrPrompt(target.id, "开启专注")) {
-                    scope.launch {
-                        vm.prefs.updateFocusConfig(whiteNoise = true)
-                        vm.prefs.clearTaskPostponeCount(target.id)
-                    }
+                    scope.launch { vm.prefs.clearTaskPostponeCount(target.id) }
                     onStartFocusForTask(
                         TaskFocusLaunchRequest(
                             taskId = target.id,
                             taskTitle = target.title.ifBlank { "轻番茄任务" },
                             mode = TaskFocusLaunchMode.COUNTDOWN,
-                            countdownMinutes = 10
+                            countdownMinutes = 10,
+                            enableWhiteNoise = true
                         )
                     )
                 }

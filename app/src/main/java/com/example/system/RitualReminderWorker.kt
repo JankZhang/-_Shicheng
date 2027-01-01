@@ -149,12 +149,13 @@ object RitualReminderScheduler {
                     .filter { it.openedAt == null && it.id !in notifiedIds }
                     .mapNotNull { com.example.core.DateYmd.parse(it.unlockDateIso) }
                     .minOrNull()
-                val today = DateTimeUtil.fromMillis(now)
+                val searchAfter = if (firedTriggerMillis > 0L) maxOf(now, firedTriggerMillis) else now
+                val anchorDay = DateTimeUtil.fromMillis(searchAfter)
                 val targetTrigger = if (nextCapsuleDate != null) {
                     val nineAmTarget = nextCapsuleDate.toMillisAt(9, 0)
                     when {
-                        nineAmTarget > now + 30_000L -> nineAmTarget
-                        firedTriggerMillis > 0L || forceNextCycle -> today.plusDays(1).toMillisAt(9, 0)
+                        nineAmTarget > searchAfter + 30_000L -> nineAmTarget
+                        firedTriggerMillis > 0L || forceNextCycle -> anchorDay.plusDays(1).toMillisAt(9, 0)
                         else -> now + 30_000L
                     }
                 } else {
@@ -196,20 +197,22 @@ object RitualReminderScheduler {
         forceNextCycle: Boolean = false,
         firedTriggerMillis: Long = 0L
     ): Long {
-        val today = DateTimeUtil.fromMillis(nowMillis)
-        val todayTarget = today.toMillisAt(hm.hour, hm.minute)
+        val searchAfter = if (firedTriggerMillis > 0L) maxOf(nowMillis, firedTriggerMillis) else nowMillis
+        val anchorDay = DateTimeUtil.fromMillis(searchAfter)
+        val anchorTarget = anchorDay.toMillisAt(hm.hour, hm.minute)
         if (firedTriggerMillis > 0L) {
-            val searchAfter = maxOf(nowMillis, firedTriggerMillis)
-            return if (todayTarget > searchAfter + 30_000L) {
-                todayTarget
-            } else {
-                today.plusDays(1).toMillisAt(hm.hour, hm.minute)
+            for (offset in 0..2) {
+                val ms = anchorDay.plusDays(offset).toMillisAt(hm.hour, hm.minute)
+                if (ms > searchAfter + 30_000L) {
+                    return ms
+                }
             }
+            return anchorDay.plusDays(1).toMillisAt(hm.hour, hm.minute)
         }
-        return if (!forceNextCycle && todayTarget > nowMillis + 30_000L) {
-            todayTarget
+        return if (!forceNextCycle && anchorTarget > nowMillis + 30_000L) {
+            anchorTarget
         } else {
-            today.plusDays(1).toMillisAt(hm.hour, hm.minute)
+            anchorDay.plusDays(1).toMillisAt(hm.hour, hm.minute)
         }
     }
 
@@ -219,11 +222,11 @@ object RitualReminderScheduler {
         forceNextCycle: Boolean = false,
         firedTriggerMillis: Long = 0L
     ): Long {
-        val today = DateTimeUtil.fromMillis(nowMillis)
+        val searchAfter = if (firedTriggerMillis > 0L) maxOf(nowMillis, firedTriggerMillis) else nowMillis
+        val anchorDay = DateTimeUtil.fromMillis(searchAfter)
         if (firedTriggerMillis > 0L) {
-            val searchAfter = maxOf(nowMillis, firedTriggerMillis)
-            for (offset in 0..7) {
-                val candidate = today.plusDays(offset)
+            for (offset in 0..14) {
+                val candidate = anchorDay.plusDays(offset)
                 if (candidate.dayOfWeekIso() == 7) {
                     val ms = candidate.toMillisAt(hm.hour, hm.minute)
                     if (ms > searchAfter + 30_000L) {
@@ -231,11 +234,11 @@ object RitualReminderScheduler {
                     }
                 }
             }
-            return nowMillis + TimeUnit.DAYS.toMillis(7)
+            return anchorDay.plusDays(7).toMillisAt(hm.hour, hm.minute)
         }
-        val startOffset = if (forceNextCycle && today.dayOfWeekIso() == 7) 1 else 0
-        for (offset in startOffset..7) {
-            val candidate = today.plusDays(offset)
+        val startOffset = if (forceNextCycle && anchorDay.dayOfWeekIso() == 7) 1 else 0
+        for (offset in startOffset..14) {
+            val candidate = anchorDay.plusDays(offset)
             if (candidate.dayOfWeekIso() == 7) {
                 val ms = candidate.toMillisAt(hm.hour, hm.minute)
                 if (ms > nowMillis + 30_000L) {
@@ -243,7 +246,7 @@ object RitualReminderScheduler {
                 }
             }
         }
-        return nowMillis + TimeUnit.DAYS.toMillis(7)
+        return anchorDay.plusDays(7).toMillisAt(hm.hour, hm.minute)
     }
 
     internal fun notificationIdFor(kind: String): Int = when (kind) {
@@ -265,7 +268,14 @@ class RitualReminderWorker(
         val db = app?.container?.db ?: ShichengDatabase.getInstance(applicationContext)
         val prefs = prefsRepo.getSnapshot()
 
-        val today = DateTimeUtil.today()
+        val nowMs = System.currentTimeMillis()
+        val firedTriggerMs = inputData.getLong(RitualReminderScheduler.KEY_SCHEDULED_TRIGGER_MS, 0L)
+        val effectiveNowMs = if (firedTriggerMs > nowMs && firedTriggerMs - nowMs <= 15L * 60_000L) {
+            firedTriggerMs
+        } else {
+            nowMs
+        }
+        val today = DateTimeUtil.fromMillis(effectiveNowMs)
         val todayIso = today.toIsoString()
 
         when (kind) {
@@ -406,7 +416,6 @@ class RitualReminderWorker(
         }
 
         // Re-schedule ONLY this ritual kind's next occurrence so simultaneous rituals never cancel each other
-        val firedTriggerMs = inputData.getLong(RitualReminderScheduler.KEY_SCHEDULED_TRIGGER_MS, 0L)
         RitualReminderScheduler.syncKind(
             context = applicationContext,
             prefs = prefs,

@@ -58,7 +58,8 @@ data class TaskFocusLaunchRequest(
     val taskId: Long? = null,
     val taskTitle: String,
     val mode: TaskFocusLaunchMode,
-    val countdownMinutes: Int = 25
+    val countdownMinutes: Int = 25,
+    val enableWhiteNoise: Boolean = false
 )
 
 data class SprintQueueItem(
@@ -458,7 +459,7 @@ class FocusEngine(
             sprintIndex = 0,
             sessionMicroGoal = ""
         )
-        startPomodoro(taskId = first.taskId, taskTitle = first.taskTitle)
+        startPomodoro(taskId = first.taskId, taskTitle = first.taskTitle, clearSprintQueue = false)
     }
 
     data class ResolvedFocusBinding(
@@ -620,7 +621,8 @@ class FocusEngine(
                 durationSeconds = p.focusPomodoroMinutes * 60,
                 taskId = nextItem.taskId,
                 taskTitle = nextItem.taskTitle,
-                resetSessionCount = false
+                resetSessionCount = false,
+                clearSprintQueue = false
             )
             if (skipped > 0) {
                 showSprintToast("已自动跳过 $skipped 项不可用或被前置锁定的连跑任务")
@@ -662,7 +664,8 @@ class FocusEngine(
     fun startPomodoro(
         taskId: Long? = _state.value.boundTaskId,
         taskTitle: String? = _state.value.boundTaskTitle,
-        onStarted: (() -> Unit)? = null
+        onStarted: (() -> Unit)? = null,
+        clearSprintQueue: Boolean = true
     ) {
         val startGen = sessionGeneration.incrementAndGet()
         val requestedStake = _state.value.activeStakeBeans
@@ -676,7 +679,8 @@ class FocusEngine(
                 taskId = taskId,
                 taskTitle = taskTitle,
                 resetSessionCount = _state.value.phase == FocusPhase.IDLE,
-                overrideStakeBeans = effectiveStake
+                overrideStakeBeans = effectiveStake,
+                clearSprintQueue = clearSprintQueue
             )
             stakeNotice?.let { showSprintToast(it) }
             onStarted?.invoke()
@@ -728,6 +732,8 @@ class FocusEngine(
             boundTaskTitle = taskTitle?.takeIf { it.isNotBlank() },
             isMicroStart = false,
             activeStakeBeans = 0,
+            sprintQueue = emptyList(),
+            sprintIndex = 0,
             pendingCompletion = null
         )
         persistRuntimeSnapshot()
@@ -827,7 +833,8 @@ class FocusEngine(
         taskTitle: String?,
         resetSessionCount: Boolean,
         isMicroStart: Boolean = false,
-        overrideStakeBeans: Int? = null
+        overrideStakeBeans: Int? = null,
+        clearSprintQueue: Boolean = true
     ) {
         sessionGeneration.incrementAndGet()
         phaseCompleting = false
@@ -852,6 +859,8 @@ class FocusEngine(
             } else {
                 (overrideStakeBeans ?: _state.value.activeStakeBeans).coerceIn(0, 50)
             },
+            sprintQueue = if (clearSprintQueue) emptyList() else _state.value.sprintQueue,
+            sprintIndex = if (clearSprintQueue) 0 else _state.value.sprintIndex,
             pendingCompletion = null
         )
         if (!_state.value.isBlockingEligible) {
@@ -934,11 +943,12 @@ class FocusEngine(
                             sessionMicroGoal = ""
                         )
                         startTimedPhase(
-                            FocusPhase.FOCUSING,
-                            p.focusPomodoroMinutes * 60,
-                            nextItem.taskId,
-                            nextItem.taskTitle,
-                            false
+                            phase = FocusPhase.FOCUSING,
+                            durationSeconds = p.focusPomodoroMinutes * 60,
+                            taskId = nextItem.taskId,
+                            taskTitle = nextItem.taskTitle,
+                            resetSessionCount = false,
+                            clearSprintQueue = false
                         )
                         if (skipped > 0) {
                             showSprintToast("已自动跳过 $skipped 项不可用或被前置锁定的连跑任务")
@@ -988,7 +998,8 @@ class FocusEngine(
             durationSeconds = comp.suggestedNextDurationSeconds,
             taskId = cur.boundTaskId,
             taskTitle = cur.boundTaskTitle,
-            resetSessionCount = false
+            resetSessionCount = false,
+            clearSprintQueue = nextPhase == FocusPhase.FOCUSING
         )
         onCompleted?.invoke()
     }
@@ -1057,7 +1068,8 @@ class FocusEngine(
                     durationSeconds = comp.suggestedNextDurationSeconds,
                     taskId = cur.boundTaskId,
                     taskTitle = cur.boundTaskTitle,
-                    resetSessionCount = false
+                    resetSessionCount = false,
+                    clearSprintQueue = nextPhase == FocusPhase.FOCUSING
                 )
                 return@withContext null
             }
@@ -1084,7 +1096,8 @@ class FocusEngine(
                         durationSeconds = comp.suggestedNextDurationSeconds,
                         taskId = nextItem.taskId,
                         taskTitle = nextItem.taskTitle,
-                        resetSessionCount = false
+                        resetSessionCount = false,
+                        clearSprintQueue = false
                     )
                     if (skipped > 0) {
                         showSprintToast("已自动跳过 $skipped 项不可用或被前置锁定的连跑任务")
@@ -2128,7 +2141,14 @@ class FocusEngine(
                                 sessionMicroGoal = "",
                                 pendingCompletion = null
                             )
-                            startTimedPhase(FocusPhase.FOCUSING, nextFocusDur, nextItem.taskId, nextItem.taskTitle, false)
+                            startTimedPhase(
+                                phase = FocusPhase.FOCUSING,
+                                durationSeconds = nextFocusDur,
+                                taskId = nextItem.taskId,
+                                taskTitle = nextItem.taskTitle,
+                                resetSessionCount = false,
+                                clearSprintQueue = false
+                            )
                         } else {
                             val resolvedBound = if (effectiveCur.boundTaskId != null) {
                                 resolveRunnableBoundTask(

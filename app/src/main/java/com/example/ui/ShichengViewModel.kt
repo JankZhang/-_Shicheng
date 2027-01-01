@@ -592,6 +592,12 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
                     com.example.system.TaskFocusLaunchMode.MICRO_5_MIN ->
                         focusEngine.startMicroFocus(req.countdownMinutes.coerceAtLeast(1), req.taskId, normalizedTitle)
                 }
+                if (req.enableWhiteNoise) {
+                    if (!focusEngine.state.value.isWhiteNoisePlaying) {
+                        focusEngine.toggleWhiteNoise(true)
+                    }
+                    viewModelScope.launch { prefs.updateFocusConfig(whiteNoise = true) }
+                }
             }
             is PendingFocusPreludeLaunch.SprintLaunch -> {
                 if (launch.items.isNotEmpty()) {
