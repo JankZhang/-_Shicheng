@@ -249,6 +249,9 @@ object TaskDependencyEngine {
         return false
     }
 
+    private fun isParentActiveForSubtask(parent: TaskEntity): Boolean =
+        !parent.isNote && (parent.status == TaskStatus.TODO || parent.status == TaskStatus.DONE)
+
     /**
      * Checks whether a single node (parent task or subtask) is satisfied (unblocked).
      */
@@ -265,7 +268,7 @@ object TaskDependencyEngine {
         val subId = decodeSubtaskNodeId(nodeId) ?: return true
         val sub = subtasksById[subId] ?: return true
         val parent = tasksById[sub.taskId] ?: return true
-        if (parent.isNote || parent.status != TaskStatus.TODO) return true
+        if (!isParentActiveForSubtask(parent)) return true
         if (sub.isDone) return true
         if (!sub.recurrenceRule.isNullOrBlank()) {
             val recurringSubTodayId = CompletedTaskLedger.recurringSubtaskOccurrenceRecordId(sub.id, today)
@@ -320,7 +323,7 @@ object TaskDependencyEngine {
             val sub = subtasksById[subId] ?: return emptyList()
             if (sub.isDone) return emptyList()
             val parent = tasksById[sub.taskId]
-            if (parent != null && (parent.isNote || parent.status != TaskStatus.TODO)) return emptyList()
+            if (parent != null && !isParentActiveForSubtask(parent)) return emptyList()
             val ownPrereqs = prerequisitesMap[nodeId].orEmpty()
             val parentPrereqs = prerequisitesMap[sub.taskId].orEmpty()
             if (ownPrereqs.isEmpty()) parentPrereqs
@@ -400,7 +403,7 @@ object TaskDependencyEngine {
                 val s = subsById[subId] ?: return@mapNotNull null
                 if (s.isDone) return@mapNotNull null
                 val p = tasksById[s.taskId] ?: return@mapNotNull null
-                if (p.isNote || p.status != TaskStatus.TODO) return@mapNotNull null
+                if (!isParentActiveForSubtask(p)) return@mapNotNull null
                 PrerequisiteNodeRef(
                     nodeId = dependentId,
                     title = s.title,
@@ -455,7 +458,7 @@ object TaskDependencyEngine {
                 val depSub = subsById[subId] ?: return@mapNotNull null
                 if (depSub.isDone) return@mapNotNull null
                 val parent = tasksById[depSub.taskId] ?: return@mapNotNull null
-                if (parent.isNote || parent.status != TaskStatus.TODO) return@mapNotNull null
+                if (!isParentActiveForSubtask(parent)) return@mapNotNull null
                 PrerequisiteNodeRef(
                     nodeId = dependentId,
                     title = depSub.title,

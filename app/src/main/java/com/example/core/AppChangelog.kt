@@ -21,6 +21,35 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.9.1",
+            versionCode = 245,
+            releaseTime = "2027-01-02 05:35",
+            headline = "第四十六轮全链路逻辑优化：待赎回池全模式达标领回、备份补回今日焦点精准校准、标签大小写全实体同步、晚间零点自然语言解析修正、活跃焦点推荐与顺延计数精算及系统日历删改同步",
+            items = listOf(
+                ChangelogItem("修复", "补齐专注「待赎回池」拾光豆自动领回链路：正计时、无押注倒计时、切换任务自动归档及心流顺延（FLOW_OVERTIME）在有效总时长达到 10 分钟（600 秒）并以完成态落库时，统一自动领回待赎回池拾光豆并给出即时反馈"),
+                ChangelogItem("修复", "校准本地备份补回已完成记录（recoverDeletedCompletedRecordsFromLocalBackups）的今日三要事（MIT）判定：新增完成时间落在今日区间的校验防止历史旧记录误入今日快照；过滤笔记并兼容已完成父任务下的未完成子任务，避免误标今日焦点全通关"),
+                ChangelogItem("修复", "统一标签重命名（renameTag）与删除（deleteTag）对任务、已完成账本、子任务及任务模板 tagsCsv 的大小写匹配策略，沿用 matchIgnoreCase 并在重命名后规范去重，消除历史大小写变体残留"),
+                ChangelogItem("修复", "修正批量自然语言解析（DisciplinePlusEngine）对「今晚/晚上/明晚 12 点」的时间换算：整点晚间 12 点收敛至对应当日 23:59（避免解析为已过去的当日 00:00 瞬间逾期），晚间 12 点半及之后自动顺延至次日 00:xx 并同步日期标签"),
+                ChangelogItem("优化", "拆分活跃未完成焦点（activeMitTaskIdsToday / activeMitSubtaskIdsToday）用于日负荷过载评估与「现在做什么」决策推荐，避免已完成焦点子任务继续给未完成父任务叠加高权重；推荐命中带未完成焦点子任务的父任务时优先提示该焦点子任务"),
+                ChangelogItem("修复", "新增 batchRescheduleTasksPreservingTimeIds / batchPostponeTasksToTomorrowIds 返回实际顺延生效的任务 ID 列表，日负荷过载横幅、任务菜单顺延明天、逾期减负及晚间收尾均仅对实际顺延成功的任务累加顺延次数"),
+                ChangelogItem("优化", "系统日历同步（SystemCalendarSyncManager）补齐远端已删除或已取消（STATUS_CANCELED / DELETED=1）日程的双向状态对齐：经 CalendarContract 直接核验后，将本地未修改过的对应活跃日程安全移入回收站并自动重建提醒，同步结果提示新增已删日程移入回收站数量")
+            )
+        ),
+        AppReleaseNote(
+            versionName = "2.9.0",
+            versionCode = 244,
+            releaseTime = "2027-01-02 04:30",
+            headline = "第四十五轮全链路逻辑优化：已完成父任务下未完成子任务的提醒、依赖锁、专注执行、桌面小组件与今日焦点快照全链路对齐",
+            items = listOf(
+                ChangelogItem("修复", "修正今日三要事（MIT）完成快照与子任务删除逻辑：父任务为已完成状态但子任务未完成时，移入回收站或永久删除不再将该未完成子任务误记为「今日已完成」快照；直接删除已完成子任务前先补记今日 MIT 完成快照且保留全通关态，不再误删当日已达成的通关记录"),
+                ChangelogItem("修复", "统一提醒调度器（ReminderScheduler）与任务保存链路对子任务提醒的活跃判定：父任务标记完成后不再清空其下未完成子任务的提醒与延迟重响队列，闹钟重建、到期触发及通知栏「完成」按钮均持续对已完成父任务下的未完成子任务生效"),
+                ChangelogItem("修复", "统一前置依赖引擎（TaskDependencyEngine）、前置选择器（PrerequisitePickerSheet）与首页解锁计数口径：已完成父任务下的未完成子任务正常参与前置满足校验、阻塞锁定、解锁计数及下游解锁提醒，且可在前置选择器中展开已完成父任务单独选用"),
+                ChangelogItem("修复", "打通已完成父任务下未完成子任务的完整专注执行链路：FocusEngine、专注启动前置校验、翻转专注、任务/子任务编辑页、列表长按菜单及任务左滑均允许正常开启与续跑专注，不再被静默回落为自由专注"),
+                ChangelogItem("优化", "专注绑定任务选择器（FocusBindTaskPickerSheet）与冲刺连跑配置（FocusSprintQueueSheet）支持展示含未完成子任务的已完成父任务作为可展开容器（父项本身不可选，子任务可直接选用）；专注排除页修正子任务完成态标记；专注结算栏（FocusCompletionTaskCheckOffBar）在父任务已完成但仍有未完成子任务时继续保留快捷勾选入口"),
+                ChangelogItem("修复", "桌面待办小组件（ShichengWidgetListService）与四象限总览小组件（ShichengWidgets）同步纳入已完成父任务下的未完成今日焦点子任务，支持直接展示、计数、跳转编辑与勾选完成")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.8.9",
             versionCode = 243,
             releaseTime = "2027-01-02 03:18",

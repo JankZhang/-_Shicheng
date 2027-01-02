@@ -216,6 +216,7 @@ fun NowPickerSheet(
     onStartTwoMinKill: ((TaskEntity) -> Unit)? = null,
     onOpenProcrastinationDetox: ((TaskEntity) -> Unit)? = null,
     lockedNodeIds: Set<Long> = emptySet(),
+    mitSubtaskIdsToday: Set<Long> = emptySet(),
     onDismiss: () -> Unit
 ) {
     var availableMins by remember { mutableIntStateOf(25) }
@@ -236,7 +237,7 @@ fun NowPickerSheet(
     }
 
     val recommendation = remember(
-        tasks, subtasksByTask, mitIdsToday, estimatedPomos, postponeCounts,
+        tasks, subtasksByTask, mitIdsToday, mitSubtaskIdsToday, estimatedPomos, postponeCounts,
         availableMins, energy, pomodoroMinutes, skippedIds, today, lockedNodeIds
     ) {
         MomentumProEngine.pickBestTaskForNow(
@@ -250,7 +251,8 @@ fun NowPickerSheet(
             pomodoroMinutes = pomodoroMinutes,
             excludedIds = skippedIds,
             today = today,
-            lockedNodeIds = lockedNodeIds
+            lockedNodeIds = lockedNodeIds,
+            mitSubtaskIdsToday = mitSubtaskIdsToday
         )
     }
 

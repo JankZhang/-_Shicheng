@@ -184,12 +184,15 @@ internal object WidgetListQueries {
         val mitParentTaskIdsToday = activeMitItems.map { it.taskId }.toSet()
         val end7 = today.plusDays(6)
         fun targetMitSubFor(task: TaskEntity): com.example.core.TodayMitItem? {
-            if (task.id in mitDirectTaskIds) return null
+            if (task.status == TaskStatus.TODO && task.id in mitDirectTaskIds) return null
             return mitSubtasksByParent[task.id]?.firstOrNull()
         }
         val all = allTasksRaw
             .filter { t ->
-                if (t.status != TaskStatus.TODO || t.isNote) return@filter false
+                if (t.isNote) return@filter false
+                val isTodo = t.status == TaskStatus.TODO
+                val isDoneWithActiveMitSub = t.status == TaskStatus.DONE && t.id in mitSubtasksByParent
+                if (!isTodo && !isDoneWithActiveMitSub) return@filter false
                 when (scope) {
                     WidgetTaskScope.TODAY_AND_OVERDUE -> {
                         if (t.id in mitParentTaskIdsToday) return@filter true

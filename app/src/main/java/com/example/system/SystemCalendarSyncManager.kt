@@ -29,7 +29,8 @@ import java.util.TimeZone
 data class SystemCalendarSyncResult(
     val importedOrUpdated: Int,
     val writtenBack: Int,
-    val writeBackError: String? = null
+    val writeBackError: String? = null,
+    val removedFromRemote: Int = 0
 )
 
 /**
@@ -167,9 +168,11 @@ class SystemCalendarSyncManager(
                 val toInsert = mutableListOf<CalendarEventEntity>()
                 val toUpdate = mutableListOf<Pair<Long, CalendarEventEntity>>()
                 val overwrittenLocalIds = mutableSetOf<Long>()
+                val activeSystemEventIds = HashSet<Long>(scannedRows.size)
 
                 scannedRows.forEach { row ->
                     if (row.isCanceled || row.rawStartMs <= 0L) return@forEach
+                    activeSystemEventIds.add(row.sysId)
                     val isExceptionOverride = row.originalId != null
                     val effectiveRrule = if (isExceptionOverride) null else row.rrule
                     val exDatesCsv = if (isExceptionOverride) {
@@ -246,7 +249,31 @@ class SystemCalendarSyncManager(
                     }
                 }
 
-                if (toInsert.isNotEmpty() || toUpdate.isNotEmpty()) {
+                val candidateMissingLocal = allLocalEvents.filter { ev ->
+                    val sysId = ev.systemEventId
+                    !ev.isTrashed &&
+                        ev.purgedAt == null &&
+                        ev.id > 0L &&
+                        sysId != null &&
+                        sysId !in activeSystemEventIds &&
+                        !com.example.core.TimeboxEventUtil.isTaskTimeboxEvent(ev) &&
+                        ev.updatedAt <= ev.lastSyncedAt
+                }
+                val confirmedRemovedSysIds = if (candidateMissingLocal.isNotEmpty()) {
+                    findRemotelyRemovedSystemEventIds(
+                        candidateMissingLocal.mapNotNull { it.systemEventId }.distinct()
+                    )
+                } else {
+                    emptySet()
+                }
+                val toTrash = if (confirmedRemovedSysIds.isNotEmpty()) {
+                    candidateMissingLocal.filter { it.systemEventId in confirmedRemovedSysIds }
+                } else {
+                    emptyList()
+                }
+                var removedFromRemote = 0
+
+                if (toInsert.isNotEmpty() || toUpdate.isNotEmpty() || toTrash.isNotEmpty()) {
                     db.withTransaction {
                         toInsert.forEach { calDao.insertEvent(it) }
                         toUpdate.forEach { (expectedUpdatedAt, updated) ->
@@ -256,6 +283,27 @@ class SystemCalendarSyncManager(
                                 importedOrUpdated++
                             } else {
                                 overwrittenLocalIds.remove(updated.id)
+                            }
+                        }
+                        toTrash.forEach { candidate ->
+                            val latest = calDao.getEventById(candidate.id)
+                            if (
+                                latest != null &&
+                                !latest.isTrashed &&
+                                latest.purgedAt == null &&
+                                latest.systemEventId == candidate.systemEventId &&
+                                latest.updatedAt == candidate.updatedAt
+                            ) {
+                                calDao.updateEvent(
+                                    latest.copy(
+                                        isTrashed = true,
+                                        trashedAt = now,
+                                        updatedAt = now,
+                                        lastSyncedAt = now
+                                    )
+                                )
+                                overwrittenLocalIds.add(latest.id)
+                                removedFromRemote++
                             }
                         }
                     }
@@ -273,10 +321,17 @@ class SystemCalendarSyncManager(
                     candidates = latestCandidates,
                     twoWayEnabled = pref.systemCalendarTwoWaySync
                 )
-                if (importedOrUpdated > 0) {
+                if (importedOrUpdated > 0 || removedFromRemote > 0) {
                     onDataMutated()
                 }
-                return@withContext Result.success(SystemCalendarSyncResult(importedOrUpdated, writtenBack, writeErr))
+                return@withContext Result.success(
+                    SystemCalendarSyncResult(
+                        importedOrUpdated = importedOrUpdated,
+                        writtenBack = writtenBack,
+                        writeBackError = writeErr,
+                        removedFromRemote = removedFromRemote
+                    )
+                )
             }
 
             // Cursor was null: still run two-way write-back if enabled
@@ -295,6 +350,56 @@ class SystemCalendarSyncManager(
         } finally {
             syncMutex.unlock()
         }
+    }
+
+    /**
+     * Directly verifies candidate systemEventIds against CalendarContract.Events to confirm whether
+     * each event was physically removed, soft-deleted (DELETED=1), or canceled (STATUS_CANCELED).
+     * If a provider query fails or returns null, candidates in that chunk are conservatively kept.
+     */
+    private fun findRemotelyRemovedSystemEventIds(candidateSysIds: List<Long>): Set<Long> {
+        if (candidateSysIds.isEmpty()) return emptySet()
+        val confirmedRemoved = HashSet<Long>()
+        val projection = arrayOf(
+            CalendarContract.Events._ID,
+            CalendarContract.Events.DELETED,
+            CalendarContract.Events.STATUS
+        )
+        candidateSysIds.chunked(200).forEach { chunk ->
+            val placeholders = chunk.joinToString(",") { "?" }
+            val args = chunk.map { it.toString() }.toTypedArray()
+            val cursor = runCatching {
+                context.contentResolver.query(
+                    CalendarContract.Events.CONTENT_URI,
+                    projection,
+                    "${CalendarContract.Events._ID} IN ($placeholders)",
+                    args,
+                    null
+                )
+            }.getOrNull() ?: return@forEach
+            cursor.use { c ->
+                val idxId = c.getColumnIndex(CalendarContract.Events._ID)
+                val idxDeleted = c.getColumnIndex(CalendarContract.Events.DELETED)
+                val idxStatus = c.getColumnIndex(CalendarContract.Events.STATUS)
+                val stillActiveInChunk = HashSet<Long>()
+                while (c.moveToNext()) {
+                    if (idxId < 0 || c.isNull(idxId)) continue
+                    val id = c.getLong(idxId)
+                    val deleted = idxDeleted >= 0 && !c.isNull(idxDeleted) && c.getInt(idxDeleted) == 1
+                    val canceled = idxStatus >= 0 && !c.isNull(idxStatus) &&
+                        c.getInt(idxStatus) == CalendarContract.Events.STATUS_CANCELED
+                    if (!deleted && !canceled) {
+                        stillActiveInChunk.add(id)
+                    }
+                }
+                chunk.forEach { sysId ->
+                    if (sysId !in stillActiveInChunk) {
+                        confirmedRemoved.add(sysId)
+                    }
+                }
+            }
+        }
+        return confirmedRemoved
     }
 
     private suspend fun writeBackModifiedLocalEvents(

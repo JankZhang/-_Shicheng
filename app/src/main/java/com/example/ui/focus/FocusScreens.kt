@@ -283,7 +283,7 @@ fun FocusScreen(
                         val isBindingValid = if (subId != null) {
                             val sub = allSubtasks.firstOrNull { it.id == subId }
                             val parent = sub?.let { s -> allTasks.firstOrNull { it.id == s.taskId } }
-                            sub != null && !sub.isDone && parent != null && !parent.isNote && parent.status == TaskStatus.TODO
+                            sub != null && !sub.isDone && parent != null && !parent.isNote && (parent.status == TaskStatus.TODO || parent.status == TaskStatus.DONE)
                         } else {
                             val t = allTasks.firstOrNull { it.id == effectiveBoundId }
                             t != null && !t.isNote && t.status == TaskStatus.TODO

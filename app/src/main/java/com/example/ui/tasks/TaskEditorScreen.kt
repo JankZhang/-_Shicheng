@@ -1031,7 +1031,7 @@ fun TaskEditorScreen(
 
             // Subtasks section (available once task exists)
             if (taskId != null && !isNote) {
-                val parentAllowsSubtaskSwipe = existingTask?.status == TaskStatus.TODO
+                val parentAllowsSubtaskSwipe = existingTask?.status == TaskStatus.TODO || existingTask?.status == TaskStatus.DONE
                 val haptic = LocalHapticFeedback.current
                 var localSubtasks by remember { mutableStateOf(subtasks) }
                 var draggingSubtaskId by remember { mutableStateOf<Long?>(null) }
@@ -2386,7 +2386,7 @@ fun TaskEditorScreen(
                         }
                     )
                 }
-                val parentIsActiveTodo = !isNote && (existingTask == null || existingTask?.status == TaskStatus.TODO)
+                val parentIsActiveTodo = !isNote && (existingTask == null || existingTask?.status == TaskStatus.TODO || existingTask?.status == TaskStatus.DONE)
                 if (!sub.isDone && parentIsActiveTodo) {
                     ListItem(
                         headlineContent = { Text("开始专注计时") },

@@ -151,7 +151,8 @@ object MomentumProEngine {
         excludedIds: Set<Long>,
         today: DateYmd = DateTimeUtil.today(),
         nowMillis: Long = System.currentTimeMillis(),
-        lockedNodeIds: Set<Long> = emptySet()
+        lockedNodeIds: Set<Long> = emptySet(),
+        mitSubtaskIdsToday: Set<Long> = emptySet()
     ): NowPickerRecommendation? {
         val todayEndMs = today.toEndOfDayMillis()
         val todayStartMs = today.toStartOfDayMillis()
@@ -257,7 +258,8 @@ object MomentumProEngine {
             }
         }
         val winner = best ?: return null
-        val firstSub = subtasksByTask[winner.id].orEmpty().firstOrNull(::isSubtaskActionable)?.title
+        val actionableSubs = subtasksByTask[winner.id].orEmpty().filter(::isSubtaskActionable)
+        val firstSub = (actionableSubs.firstOrNull { it.id in mitSubtaskIdsToday } ?: actionableSubs.firstOrNull())?.title
         val suggestedMins = when {
             energy == NowEnergyOption.TIRED -> 5
             availableMinutes <= 15 -> availableMinutes.coerceIn(5, 15)

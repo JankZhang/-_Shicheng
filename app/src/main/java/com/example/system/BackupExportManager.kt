@@ -391,6 +391,8 @@ class BackupExportManager(
                 val pref = prefs.getSnapshot()
                 val today = DateTimeUtil.today()
                 val todayIso = today.toIsoString()
+                val todayStartMs = today.toStartOfDayMillis()
+                val todayEndMs = today.toEndOfDayMillis()
                 val todayMitIds = if (pref.dailyMitDateIso == todayIso) pref.dailyMitTaskIds.toSet() else emptySet()
                 val existingMitSnapIds = com.example.core.CompletedTaskLedger.parseMitDoneSnapshots(
                     pref.dailyMitDoneSnapshotsJson,
@@ -413,7 +415,7 @@ class BackupExportManager(
                             recordsToUpsert.add(rec)
                             existingRecordIds.add(tid)
                         }
-                        if (tid in todayMitIds && tid !in existingMitSnapIds) {
+                        if (tid in todayMitIds && tid !in existingMitSnapIds && rec.completedAt in todayStartMs..todayEndMs) {
                             recoveredMitDonePairs[tid] = rec.title.ifBlank { "(无标题)" }
                         }
                     }
@@ -425,7 +427,7 @@ class BackupExportManager(
                             recordsToUpsert.add(rec)
                             existingRecordIds.add(tid)
                         }
-                        if (tid in todayMitIds && tid !in existingMitSnapIds) {
+                        if (tid in todayMitIds && tid !in existingMitSnapIds && rec.completedAt in todayStartMs..todayEndMs) {
                             recoveredMitDonePairs[tid] = rec.title.ifBlank { "(无标题)" }
                         }
                     }
@@ -445,12 +447,11 @@ class BackupExportManager(
                         if (subId != null) {
                             val sub = liveSubtasksById[subId]
                             val parent = sub?.let { liveTasksById[it.taskId] }
-                            sub != null && sub.isDone && parent != null &&
-                                parent.status != TaskStatus.TRASHED &&
-                                parent.status != TaskStatus.PURGED_HIDDEN &&
-                                parent.status != TaskStatus.ARCHIVED
+                            sub != null && sub.isDone && parent != null && !parent.isNote &&
+                                (parent.status == TaskStatus.TODO || parent.status == TaskStatus.DONE)
                         } else {
-                            liveTasksById[id]?.status == TaskStatus.DONE
+                            val t = liveTasksById[id]
+                            t != null && !t.isNote && t.status == TaskStatus.DONE
                         }
                     }
                     val allDoneIds = existingMitSnapIds + recoveredMitDonePairs.keys + liveDoneMitIds
@@ -459,11 +460,11 @@ class BackupExportManager(
                         if (subId != null) {
                             val sub = liveSubtasksById[subId]
                             val parent = sub?.let { liveTasksById[it.taskId] }
-                            sub != null && !sub.isDone && parent != null &&
-                                parent.status == TaskStatus.TODO
+                            sub != null && !sub.isDone && parent != null && !parent.isNote &&
+                                (parent.status == TaskStatus.TODO || parent.status == TaskStatus.DONE)
                         } else {
                             val t = liveTasksById[id]
-                            t != null && t.status == TaskStatus.TODO
+                            t != null && !t.isNote && t.status == TaskStatus.TODO
                         }
                     }
                     val markAllCleared = !hasUndoneLiveMit && allDoneIds.isNotEmpty()

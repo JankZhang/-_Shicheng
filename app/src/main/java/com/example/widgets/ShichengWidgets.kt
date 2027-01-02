@@ -981,9 +981,12 @@ object WidgetRenderer {
             emptyList()
         }
         val mitParentTaskIdsToday = mitTodayItems.filter { !it.isDone }.map { it.taskId }.toSet()
-        val todoTasks = allTasks.filter { it.status == TaskStatus.TODO }
-        val totalTodoCount = todoTasks.size
-        val todayDueTodoCount = todoTasks.count { t ->
+        val mitSubtaskParentIdsToday = mitTodayItems.filter { !it.isDone && it.isSubtask }.map { it.taskId }.toSet()
+        val activeWidgetTasks = allTasks.filter { t ->
+            t.status == TaskStatus.TODO || (t.status == TaskStatus.DONE && t.id in mitSubtaskParentIdsToday)
+        }
+        val totalTodoCount = activeWidgetTasks.size
+        val todayDueTodoCount = activeWidgetTasks.count { t ->
             if (t.id in mitParentTaskIdsToday) return@count true
             val due = t.dueAt ?: return@count false
             DateTimeUtil.fromMillis(due) <= today

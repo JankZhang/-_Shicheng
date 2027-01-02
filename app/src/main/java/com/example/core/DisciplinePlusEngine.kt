@@ -203,15 +203,18 @@ object DisciplinePlusEngine {
     private val PRIO_LOW_TOKEN_REGEX = Regex("(?:^|\\s)低优先(?=\\s|$|[，,。；;])")
     private val MULTI_SPACE_REGEX = Regex("\\s{2,}")
 
-    private fun adjustHourForPeriod(period: String, rawHour: Int): Int = when (period) {
-        "下午", "傍晚" -> if (rawHour in 1..11) rawHour + 12 else rawHour
-        "中午" -> if (rawHour in 1..5) rawHour + 12 else rawHour
+    private data class ResolvedPeriodTime(val hour: Int, val minute: Int, val dayOffset: Int = 0)
+
+    private fun resolveTimeForPeriod(period: String, rawHour: Int, rawMinute: Int): ResolvedPeriodTime = when (period) {
+        "下午", "傍晚" -> ResolvedPeriodTime(if (rawHour in 1..11) rawHour + 12 else rawHour, rawMinute)
+        "中午" -> ResolvedPeriodTime(if (rawHour in 1..5) rawHour + 12 else rawHour, rawMinute)
         "晚上", "今晚" -> when {
-            rawHour in 1..11 -> rawHour + 12
-            rawHour == 12 -> 0
-            else -> rawHour
+            rawHour in 1..11 -> ResolvedPeriodTime(rawHour + 12, rawMinute)
+            rawHour == 12 && rawMinute == 0 -> ResolvedPeriodTime(23, 59, 0)
+            rawHour == 12 && rawMinute > 0 -> ResolvedPeriodTime(0, rawMinute, 1)
+            else -> ResolvedPeriodTime(rawHour, rawMinute)
         }
-        else -> rawHour
+        else -> ResolvedPeriodTime(rawHour, rawMinute)
     }
 
     fun parseBatchTaskLines(
@@ -467,32 +470,47 @@ object DisciplinePlusEngine {
 
         // Time
         var parsedTime: TimeHm? = null
+        var timeDayOffset = 0
         val colonMatch = TIME_COLON_REGEX.find(text)
         if (colonMatch != null) {
             val period = colonMatch.groupValues[1].ifEmpty { impliedPeriod.orEmpty() }
-            var h = colonMatch.groupValues[2].toIntOrNull() ?: -1
-            val min = colonMatch.groupValues[3].toIntOrNull() ?: -1
-            if (h in 0..23 && min in 0..59) {
-                h = adjustHourForPeriod(period, h)
-                parsedTime = TimeHm(h, min)
+            val rawH = colonMatch.groupValues[2].toIntOrNull() ?: -1
+            val rawMin = colonMatch.groupValues[3].toIntOrNull() ?: -1
+            if (rawH in 0..23 && rawMin in 0..59) {
+                val resolved = resolveTimeForPeriod(period, rawH, rawMin)
+                parsedTime = TimeHm(resolved.hour, resolved.minute)
+                timeDayOffset = resolved.dayOffset
                 text = text.removeRange(colonMatch.range).trim()
             }
         } else {
             val cnMatch = TIME_CN_REGEX.find(text)
             if (cnMatch != null) {
                 val period = cnMatch.groupValues[1].ifEmpty { impliedPeriod.orEmpty() }
-                var h = cnMatch.groupValues[2].toIntOrNull() ?: -1
+                val rawH = cnMatch.groupValues[2].toIntOrNull() ?: -1
                 val isHalf = cnMatch.groupValues[3] == "半"
-                val min = if (isHalf) 30 else (cnMatch.groupValues[4].toIntOrNull() ?: 0)
-                if (h in 0..23 && min in 0..59) {
-                    h = adjustHourForPeriod(period, h)
-                    parsedTime = TimeHm(h, min)
+                val rawMin = if (isHalf) 30 else (cnMatch.groupValues[4].toIntOrNull() ?: 0)
+                if (rawH in 0..23 && rawMin in 0..59) {
+                    val resolved = resolveTimeForPeriod(period, rawH, rawMin)
+                    parsedTime = TimeHm(resolved.hour, resolved.minute)
+                    timeDayOffset = resolved.dayOffset
                     text = text.removeRange(cnMatch.range).trim()
                 }
             }
         }
 
-        val finalDate = parsedDate ?: if (parsedTime != null) today else null
+        val baseDate = parsedDate ?: if (parsedTime != null) today else null
+        val finalDate = if (baseDate != null && timeDayOffset != 0) baseDate.plusDays(timeDayOffset) else baseDate
+        val effectiveDateLabel = if (finalDate != null && timeDayOffset != 0) {
+            when (finalDate) {
+                today -> "今天"
+                today.plusDays(1) -> "明天"
+                today.plusDays(2) -> "后天"
+                today.plusDays(3) -> "大后天"
+                else -> if (finalDate.year != today.year) finalDate.toIsoString() else finalDate.toMmDd()
+            }
+        } else {
+            dateLabel
+        }
         val dueAt = when {
             finalDate != null && parsedTime != null -> finalDate.toMillisAt(parsedTime.hour, parsedTime.minute)
             finalDate != null -> finalDate.toStartOfDayMillis()
@@ -500,7 +518,7 @@ object DisciplinePlusEngine {
         }
         val isAllDay = finalDate != null && parsedTime == null
         if (finalDate != null) {
-            val dChip = dateLabel ?: if (finalDate.year != today.year) finalDate.toIsoString() else finalDate.toMmDd()
+            val dChip = effectiveDateLabel ?: if (finalDate.year != today.year) finalDate.toIsoString() else finalDate.toMmDd()
             val tChip = parsedTime?.let { " ${it.toHmString()}" } ?: ""
             chips.add(0, "$dChip$tChip")
         }

@@ -144,7 +144,7 @@ fun PrerequisitePickerSheet(
             val candidateChildren = rawChildren.filter { sub ->
                 val encId = FocusGoalFilter.encodeSubtaskFocusId(sub.id)
                 val childSelected = encId in selectedPrereqIds
-                val childEligible = (parent.status == TaskStatus.TODO && !sub.isDone) || childSelected
+                val childEligible = ((parent.status == TaskStatus.TODO || parent.status == TaskStatus.DONE) && !sub.isDone) || childSelected
                 childEligible && canPick(encId)
             }
             val selectedChildCount = candidateChildren.count {

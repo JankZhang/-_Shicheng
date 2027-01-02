@@ -308,7 +308,7 @@ fun SubtaskEditorScreen(
                                 Icon(Icons.Default.MoreVert, contentDescription = "更多操作")
                             }
                             DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
-                                val canStartSubtaskFocus = !isDone && (parentTask == null || parentTask?.status == TaskStatus.TODO)
+                                val canStartSubtaskFocus = !isDone && (parentTask == null || parentTask?.status == TaskStatus.TODO || parentTask?.status == TaskStatus.DONE)
                                 if (canStartSubtaskFocus) {
                                     DropdownMenuItem(
                                         text = { Text("开始专注") },
@@ -685,7 +685,7 @@ fun SubtaskEditorScreen(
                     label = { Text(prereqChipLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     modifier = Modifier.testTag("subtask_attr_prerequisite_btn")
                 )
-                val parentIsActiveTodo = parentTask == null || (!parentTask!!.isNote && parentTask!!.status == TaskStatus.TODO)
+                val parentIsActiveTodo = parentTask == null || (!parentTask!!.isNote && (parentTask!!.status == TaskStatus.TODO || parentTask!!.status == TaskStatus.DONE))
                 if (!isDone && parentIsActiveTodo) {
                     FilterChip(
                         selected = false,

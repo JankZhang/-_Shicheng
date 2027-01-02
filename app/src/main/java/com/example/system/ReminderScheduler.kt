@@ -294,7 +294,11 @@ class ReminderScheduler(
         val candidates = mutableListOf<Candidate>()
 
         // 1. Tasks & Subtasks
-        val tasks = db.taskDao().getAllTasksOnce().filter { it.status == TaskStatus.TODO && !it.isNote }
+        val allNonNoteTasks = db.taskDao().getAllTasksOnce().filter { !it.isNote }
+        val tasks = allNonNoteTasks.filter { it.status == TaskStatus.TODO }
+        val subtaskActiveParents = allNonNoteTasks.filter {
+            it.status == TaskStatus.TODO || it.status == TaskStatus.DONE
+        }
         val remindersByTask = db.taskDao().getAllRemindersOnce().groupBy { it.taskId }
         val subtasksByTask = db.taskDao().getAllSubtasksOnce().groupBy { it.taskId }
 
@@ -316,6 +320,8 @@ class ReminderScheduler(
                     )
                 }
             }
+        }
+        subtaskActiveParents.forEach { task ->
             subtasksByTask[task.id].orEmpty().filter { !it.isDone }.forEach { sub ->
                 val subRems = TaskReminderEngine.decodeRemindersCsv(
                     csv = sub.remindersCsv,
@@ -696,7 +702,7 @@ class ReminderScheduler(
         // - Re-register still-future active snooze/retry alarms in AlarmManager on reboot / time-change / self-check
         if (oldRetryAlarms.isNotEmpty()) {
             val activeTasksById = tasks.associateBy { it.id }
-            val activeSubtasksById = tasks.flatMap { t ->
+            val activeSubtasksById = subtaskActiveParents.flatMap { t ->
                 subtasksByTask[t.id].orEmpty().filter { !it.isDone }
             }.associateBy { it.id }
             val activeEventsById = events.associateBy { it.id }
@@ -1104,7 +1110,8 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
                         if (subtaskId > 0L) {
                             val sub = app.container.repository.getSubtaskById(subtaskId)
                             val parent = sub?.let { app.container.db.taskDao().getTaskById(it.taskId) }
-                            val parentActive = parent != null && !parent.isNote && parent.status == TaskStatus.TODO
+                            val parentActive = parent != null && !parent.isNote &&
+                                (parent.status == TaskStatus.TODO || parent.status == TaskStatus.DONE)
                             if (sub != null && !sub.isDone && parentActive) {
                                 val lockMsg = app.container.repository.getBlockingPrerequisitesMessage(
                                     FocusGoalFilter.encodeSubtaskFocusId(subtaskId)
@@ -1302,7 +1309,9 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
                     if (sub != null) {
                         launchEntityId = sub.id
                     }
-                    sub != null && !sub.isDone && db.taskDao().getTaskById(sub.taskId)?.let { !it.isNote && it.status == TaskStatus.TODO } == true
+                    sub != null && !sub.isDone && db.taskDao().getTaskById(sub.taskId)?.let {
+                        !it.isNote && (it.status == TaskStatus.TODO || it.status == TaskStatus.DONE)
+                    } == true
                 }
                 "event" -> db.calendarDao().getEventById(sourceId)?.let { !it.isTrashed } == true
                 "habit" -> db.habitDao().getHabitById(sourceId)?.let { !it.isArchived && !it.isTrashed } == true

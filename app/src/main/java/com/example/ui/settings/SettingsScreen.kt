@@ -206,6 +206,7 @@ fun SettingsScreen(
                     .onSuccess { r ->
                         val msg = buildString {
                             append("已同步 ${r.importedOrUpdated} 条系统日程")
+                            if (r.removedFromRemote > 0) append("，移入回收站 ${r.removedFromRemote} 条已删日程")
                             if (r.writtenBack > 0) append("，回写 ${r.writtenBack} 条")
                             if (!r.writeBackError.isNullOrBlank()) append("（回写跳过：${r.writeBackError}）")
                         }

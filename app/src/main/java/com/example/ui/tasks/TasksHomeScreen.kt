@@ -444,6 +444,12 @@ fun TasksHomeScreen(
     val mitHighlightTaskIdsToday = remember(mitItemsToday) {
         mitItemsToday.map { it.taskId }.distinct()
     }
+    val activeMitTaskIdsToday = remember(mitItemsToday) {
+        mitItemsToday.filter { !it.isDone }.map { it.taskId }.distinct()
+    }
+    val activeMitSubtaskIdsToday = remember(mitItemsToday) {
+        mitItemsToday.filter { !it.isDone }.mapNotNull { it.subtaskId }.toSet()
+    }
     val deletedDoneMitSnaps = remember(mitDoneSnapshotsToday, mitItemsToday) {
         mitDoneSnapshotsToday.filter { snap -> mitItemsToday.none { it.mitId == snap.taskId } }
     }
@@ -663,7 +669,7 @@ fun TasksHomeScreen(
         com.example.core.MotivationAdvancedEngine.parseTaskEstimatedPomodoros(prefs.taskEstimatedPomodorosJson)
     }
     val dayPlanRealism = remember(
-        needDayLoad, tasks, mitHighlightTaskIdsToday, estimatedPomosMap,
+        needDayLoad, tasks, activeMitTaskIdsToday, estimatedPomosMap,
         prefs.focusPomodoroMinutes, todayDayLoad, today
     ) {
         if (!needDayLoad) {
@@ -671,7 +677,7 @@ fun TasksHomeScreen(
         } else {
             com.example.core.MomentumProEngine.computeDayPlanRealism(
                 tasks = tasks,
-                mitIdsToday = mitHighlightTaskIdsToday,
+                mitIdsToday = activeMitTaskIdsToday,
                 estimatedPomos = estimatedPomosMap,
                 pomodoroMinutes = prefs.focusPomodoroMinutes,
                 dayLoad = todayDayLoad,
@@ -816,7 +822,7 @@ fun TasksHomeScreen(
                         val subId = FocusGoalFilter.decodeSubtaskId(depId)
                         val sub = subId?.let { sById[it] }
                         val parent = sub?.let { tById[it.taskId] }
-                        sub != null && !sub.isDone && parent != null && !parent.isNote && parent.status == TaskStatus.TODO
+                        sub != null && !sub.isDone && parent != null && !parent.isNote && (parent.status == TaskStatus.TODO || parent.status == TaskStatus.DONE)
                     }
                     if (depActive) {
                         prereqs.forEach { pid -> counts[pid] = (counts[pid] ?: 0) + 1 }
@@ -1519,10 +1525,10 @@ fun TasksHomeScreen(
                             if (ids.isNotEmpty()) {
                                 val tomorrow = today.plusDays(1)
                                 scope.launch {
-                                    val moved = vm.repo.batchPostponeTasksToTomorrow(ids, tomorrow)
-                                    if (moved > 0) {
-                                        vm.prefs.incrementTaskPostponeCounts(ids)
-                                        vm.showMessage("🍃 已将 $moved 条非核心待办移至明天，今天轻装聚焦！")
+                                    val movedIds = vm.repo.batchPostponeTasksToTomorrowIds(ids, tomorrow)
+                                    if (movedIds.isNotEmpty()) {
+                                        vm.prefs.incrementTaskPostponeCounts(movedIds)
+                                        vm.showMessage("🍃 已将 ${movedIds.size} 条非核心待办移至明天，今天轻装聚焦！")
                                     }
                                 }
                             }
@@ -2887,12 +2893,14 @@ fun TasksHomeScreen(
                                 .clickable {
                                     taskActionSheetTarget = null
                                     scope.launch {
-                                        vm.repo.batchPostponeTasksToTomorrow(
+                                        val movedIds = vm.repo.batchPostponeTasksToTomorrowIds(
                                             ids = setOf(target.id),
                                             tomorrow = today.plusDays(1)
                                         )
-                                        vm.prefs.incrementTaskPostponeCounts(listOf(target.id))
-                                        vm.showMessage("已将「${target.title.ifBlank { "任务" }}」顺延到明天")
+                                        if (movedIds.isNotEmpty()) {
+                                            vm.prefs.incrementTaskPostponeCounts(movedIds)
+                                            vm.showMessage("已将「${target.title.ifBlank { "任务" }}」顺延到明天")
+                                        }
                                     }
                                 }
                                 .testTag("task_sheet_push_tomorrow")
@@ -3830,17 +3838,21 @@ fun TasksHomeScreen(
             onMoveAllToToday = {
                 showOverdueReliefSheet = false
                 scope.launch {
-                    val n = vm.repo.batchRescheduleTasksPreservingTime(overdueIds, today, defaultAllDayHour = 18)
-                    vm.prefs.incrementTaskPostponeCounts(overdueIds)
-                    vm.showMessage("已将 $n 项逾期任务轻装顺延至今天")
+                    val movedIds = vm.repo.batchRescheduleTasksPreservingTimeIds(overdueIds, today, defaultAllDayHour = 18)
+                    if (movedIds.isNotEmpty()) {
+                        vm.prefs.incrementTaskPostponeCounts(movedIds)
+                    }
+                    vm.showMessage("已将 ${movedIds.size} 项逾期任务轻装顺延至今天")
                 }
             },
             onMoveAllToTomorrow = {
                 showOverdueReliefSheet = false
                 scope.launch {
-                    val n = vm.repo.batchPostponeTasksToTomorrow(overdueIds, today.plusDays(1))
-                    vm.prefs.incrementTaskPostponeCounts(overdueIds)
-                    vm.showMessage("已将 $n 项逾期任务顺延至明天")
+                    val movedIds = vm.repo.batchPostponeTasksToTomorrowIds(overdueIds, today.plusDays(1))
+                    if (movedIds.isNotEmpty()) {
+                        vm.prefs.incrementTaskPostponeCounts(movedIds)
+                    }
+                    vm.showMessage("已将 ${movedIds.size} 项逾期任务顺延至明天")
                 }
             },
             onClearDueToInbox = {
@@ -3919,9 +3931,11 @@ fun TasksHomeScreen(
                 val ids = windDownSummary.unfinishedTodayTasks.map { it.id }.toSet()
                 if (ids.isNotEmpty()) {
                     scope.launch {
-                        val n = vm.repo.batchPostponeTasksToTomorrow(ids, today.plusDays(1))
-                        vm.prefs.incrementTaskPostponeCounts(ids)
-                        vm.showMessage("已将 $n 项未完成任务顺延到明天，安心休息吧")
+                        val movedIds = vm.repo.batchPostponeTasksToTomorrowIds(ids, today.plusDays(1))
+                        if (movedIds.isNotEmpty()) {
+                            vm.prefs.incrementTaskPostponeCounts(movedIds)
+                        }
+                        vm.showMessage("已将 ${movedIds.size} 项未完成任务顺延到明天，安心休息吧")
                     }
                 }
             },
@@ -4340,7 +4354,7 @@ fun TasksHomeScreen(
         NowPickerSheet(
             tasks = tasks,
             subtasksByTask = subtasksByTask,
-            mitIdsToday = mitHighlightTaskIdsToday,
+            mitIdsToday = activeMitTaskIdsToday,
             estimatedPomos = estimatedPomosMap,
             postponeCounts = postponeCountMap,
             pomodoroMinutes = prefs.focusPomodoroMinutes,
@@ -4374,6 +4388,7 @@ fun TasksHomeScreen(
             },
             onOpenProcrastinationDetox = { task -> procrastinationDetoxTarget = task },
             lockedNodeIds = nowPickerLockedNodeIds,
+            mitSubtaskIdsToday = activeMitSubtaskIdsToday,
             onDismiss = { showNowPickerSheet = false }
         )
     }
@@ -4426,8 +4441,8 @@ fun TasksHomeScreen(
                         vm.toggleSubtaskCompletion(sub)
                     }
                 )
-                val parentIsActiveTodo = tasksById[sub.taskId]?.let { !it.isNote && it.status == TaskStatus.TODO } == true
-                if (!sub.isDone && parentIsActiveTodo) {
+                val parentIsActiveForSubtask = tasksById[sub.taskId]?.let { !it.isNote && (it.status == TaskStatus.TODO || it.status == TaskStatus.DONE) } == true
+                if (!sub.isDone && parentIsActiveForSubtask) {
                     ListItem(
                         headlineContent = { Text("开始专注计时") },
                         leadingContent = { Icon(Icons.Default.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },

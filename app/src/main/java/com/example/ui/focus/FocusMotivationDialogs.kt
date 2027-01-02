@@ -322,6 +322,7 @@ fun FocusCompletionTaskCheckOffBar(
     modifier: Modifier = Modifier
 ) {
     val isDone = task.status == TaskStatus.DONE
+    val allDone = isDone && nextUndoneSubtask == null
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = Color.White.copy(alpha = 0.13f),
@@ -340,13 +341,17 @@ fun FocusCompletionTaskCheckOffBar(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(
-                    imageVector = if (isDone) Icons.Default.CheckCircle else Icons.Default.Flag,
+                    imageVector = if (allDone) Icons.Default.CheckCircle else Icons.Default.Flag,
                     contentDescription = null,
-                    tint = if (isDone) BrandTeal else HeroGoldWarm,
+                    tint = if (allDone) BrandTeal else HeroGoldWarm,
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
-                    text = if (isDone) "关联任务「${task.title}」已完成 🎉" else "趁热更新「${task.title}」进度：",
+                    text = when {
+                        allDone -> "关联任务「${task.title}」已完成 🎉"
+                        isDone -> "父任务已完成，可继续勾选子任务："
+                        else -> "趁热更新「${task.title}」进度："
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     color = Color.White.copy(alpha = 0.92f),
                     fontWeight = FontWeight.SemiBold,
@@ -354,28 +359,30 @@ fun FocusCompletionTaskCheckOffBar(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            if (!isDone) {
+            if (!allDone) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = BrandTeal.copy(alpha = 0.28f),
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable(onClick = onCompleteTask)
-                            .testTag("focus_checkoff_complete_task")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    if (!isDone) {
+                        Surface(
+                            shape = CircleShape,
+                            color = BrandTeal.copy(alpha = 0.28f),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable(onClick = onCompleteTask)
+                                .testTag("focus_checkoff_complete_task")
                         ) {
-                            Icon(Icons.Default.Done, contentDescription = null, tint = Color(0xFF93E5D8), modifier = Modifier.size(14.dp))
-                            Text("标记已完成", style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.SemiBold)
+                            Row(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Default.Done, contentDescription = null, tint = Color(0xFF93E5D8), modifier = Modifier.size(14.dp))
+                                Text("标记已完成", style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
 
@@ -405,25 +412,27 @@ fun FocusCompletionTaskCheckOffBar(
                         }
                     }
 
-                    Surface(
-                        shape = CircleShape,
-                        color = Color.White.copy(alpha = 0.16f),
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable(onClick = onBumpProgress25)
-                            .testTag("focus_checkoff_bump_progress")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    if (!isDone) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.White.copy(alpha = 0.16f),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable(onClick = onBumpProgress25)
+                                .testTag("focus_checkoff_bump_progress")
                         ) {
-                            Icon(Icons.Default.TrendingUp, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
-                            Text(
-                                text = "进度 +25%（现 ${task.progress}%）",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Default.TrendingUp, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                Text(
+                                    text = "进度 +25%（现 ${task.progress}%）",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White
+                                )
+                            }
                         }
                     }
                 }

@@ -545,9 +545,13 @@ class ShichengRepository(
                 syncWeeklyBig3LinkedTaskIfApplicable(savedId, isDone = false, today = today)
             }
         }
+        val parentDisablesSubtasks = toSave.isNote || (toSave.status != TaskStatus.TODO && toSave.status != TaskStatus.DONE)
         if (toSave.isNote || toSave.status != TaskStatus.TODO) {
             onSourceInvalidated("task", savedId)
-            if (existingTask != null && (!existingTask.isNote && toSave.isNote || existingTask.status == TaskStatus.TODO && toSave.status != TaskStatus.TODO)) {
+            val prevDisabledSubtasks = existingTask != null && (
+                existingTask.isNote || (existingTask.status != TaskStatus.TODO && existingTask.status != TaskStatus.DONE)
+            )
+            if (existingTask != null && parentDisablesSubtasks && !prevDisabledSubtasks) {
                 taskDao.getSubtasksOnce(savedId).forEach { onSourceInvalidated("subtask", it.id) }
             }
         } else if (existingTask != null && (existingTask.dueAt != toSave.dueAt || existingTask.isAllDay != toSave.isAllDay || remindersChanged)) {
@@ -931,7 +935,7 @@ class ShichengRepository(
                 val sub = taskDao.getSubtaskById(-id) ?: continue
                 val parent = taskDao.getTaskById(sub.taskId) ?: continue
                 if (parent.isNote || parent.status == TaskStatus.TRASHED || parent.status == TaskStatus.ARCHIVED || parent.status == TaskStatus.PURGED_HIDDEN) continue
-                if (sub.isDone || parent.status == TaskStatus.DONE || id in donePairs) {
+                if (sub.isDone || id in donePairs) {
                     donePairs[id] = sub.title.ifBlank { "(无标题子任务)" }
                 } else {
                     anyUndoneLive = true
@@ -1175,7 +1179,7 @@ class ShichengRepository(
             val mitSyncItems = buildList {
                 if (task.completedAt != null) add(task.id to task.title)
                 subs.forEach { sub ->
-                    if (sub.isDone || task.completedAt != null) {
+                    if (sub.isDone) {
                         add(MitTargetId.forSubtask(sub.id) to sub.title)
                     }
                 }
@@ -1309,7 +1313,7 @@ class ShichengRepository(
             val mitSyncItems = buildList {
                 if (task.completedAt != null) add(task.id to task.title)
                 subs.forEach { sub ->
-                    if (sub.isDone || task.completedAt != null) {
+                    if (sub.isDone) {
                         add(MitTargetId.forSubtask(sub.id) to sub.title)
                     }
                 }
@@ -1591,18 +1595,18 @@ class ShichengRepository(
         return rescheduledIds.size
     }
 
-    suspend fun batchRescheduleTasksPreservingTime(
+    suspend fun batchRescheduleTasksPreservingTimeIds(
         ids: Collection<Long>,
         targetDate: DateYmd,
         defaultAllDayHour: Int = 9
-    ): Int {
-        if (ids.isEmpty()) return 0
+    ): List<Long> {
+        if (ids.isEmpty()) return emptyList()
         val now = System.currentTimeMillis()
         val safeHour = defaultAllDayHour.coerceIn(0, 23)
         val rescheduledIds = mutableListOf<Long>()
         db.withTransaction {
             val taskMap = ids.distinct().chunked(500).flatMap { taskDao.getTasksByIds(it) }.associateBy { it.id }
-            ids.forEach { id ->
+            ids.distinct().forEach { id ->
                 val t = taskMap[id] ?: return@forEach
                 if (!t.isNote && t.status == TaskStatus.TODO) {
                     val targetMs = if (t.dueAt != null && !t.isAllDay) {
@@ -1635,11 +1639,20 @@ class ShichengRepository(
             rescheduledIds.forEach { onSourceRescheduled("task", it) }
             onDataMutated()
         }
-        return rescheduledIds.size
+        return rescheduledIds
     }
 
+    suspend fun batchRescheduleTasksPreservingTime(
+        ids: Collection<Long>,
+        targetDate: DateYmd,
+        defaultAllDayHour: Int = 9
+    ): Int = batchRescheduleTasksPreservingTimeIds(ids, targetDate, defaultAllDayHour).size
+
+    suspend fun batchPostponeTasksToTomorrowIds(ids: Collection<Long>, tomorrow: DateYmd): List<Long> =
+        batchRescheduleTasksPreservingTimeIds(ids = ids, targetDate = tomorrow, defaultAllDayHour = 9)
+
     suspend fun batchPostponeTasksToTomorrow(ids: Collection<Long>, tomorrow: DateYmd): Int =
-        batchRescheduleTasksPreservingTime(ids = ids, targetDate = tomorrow, defaultAllDayHour = 9)
+        batchPostponeTasksToTomorrowIds(ids = ids, tomorrow = tomorrow).size
 
     suspend fun batchCreateTasks(
         tasks: List<TaskEntity>,
@@ -1833,7 +1846,7 @@ class ShichengRepository(
                             doneTasksToSync.add(t.id to t.title)
                         }
                         subtasksByTaskId[id]?.forEach { sub ->
-                            if (sub.isDone || t.completedAt != null) {
+                            if (sub.isDone) {
                                 doneTasksToSync.add(MitTargetId.forSubtask(sub.id) to sub.title)
                             }
                         }
@@ -1957,7 +1970,7 @@ class ShichengRepository(
                     if (pref.dailyMitDateIso == todayIso) {
                         taskSubs.forEach { sub ->
                             val subMitId = MitTargetId.forSubtask(sub.id)
-                            if ((sub.isDone || task.completedAt != null) && subMitId in pref.dailyMitTaskIds) {
+                            if (sub.isDone && subMitId in pref.dailyMitTaskIds) {
                                 mitCandidates.add(subMitId to sub.title)
                             }
                         }
@@ -2386,10 +2399,17 @@ class ShichengRepository(
     }
 
     suspend fun deleteSubtask(id: Long) {
-        val parentTaskId = taskDao.getTaskIdForSubtask(id) ?: return
+        val sub = taskDao.getSubtaskById(id) ?: return
+        val parentTaskId = sub.taskId
         if (!isParentTaskEditableForSubtask(parentTaskId)) return
         val now = System.currentTimeMillis()
         val todayIso = DateTimeUtil.today().toIsoString()
+        if (sub.isDone) {
+            recordMitCompletionsIfApplicable(
+                listOf(MitTargetId.forSubtask(id) to sub.title),
+                todayIso
+            )
+        }
         db.withTransaction {
             taskDao.deleteSubtaskById(id)
             taskDao.touchTaskUpdatedAt(parentTaskId, now)
@@ -2398,11 +2418,13 @@ class ShichengRepository(
             taskIds = emptyList(),
             subtaskNodeIds = listOf(FocusGoalFilter.encodeSubtaskFocusId(id))
         )
-        prefs.removeTaskFromDailyMitAndDomino(
-            dateIso = todayIso,
-            taskId = 0L,
-            subtaskIds = listOf(id)
-        )
+        if (!sub.isDone) {
+            prefs.removeTaskFromDailyMitAndDomino(
+                dateIso = todayIso,
+                taskId = 0L,
+                subtaskIds = listOf(id)
+            )
+        }
         recomputeDailyMitClearedState(todayIso)
         onSourceInvalidated("subtask", id)
         onDataMutated()
@@ -2667,37 +2689,45 @@ class ShichengRepository(
             orgDao.updateTag(tag.copy(name = clean))
             val allTasks = taskDao.getAllTasksOnce() + taskDao.getHiddenPurgedTasksOnce()
             allTasks.forEach { task ->
-                if (!task.tagsCsv.contains(tag.name)) return@forEach
+                if (!task.tagsCsv.contains(tag.name, ignoreCase = matchIgnoreCase)) return@forEach
                 val tags = parseTagNames(task.tagsCsv)
-                if (tag.name in tags) {
-                    val replaced = tags.map { if (it == tag.name) clean else it }.distinct()
+                if (tags.any { it.equals(tag.name, ignoreCase = matchIgnoreCase) }) {
+                    val replaced = tags.map {
+                        if (it.equals(tag.name, ignoreCase = matchIgnoreCase) || (matchIgnoreCase && it.equals(clean, ignoreCase = true))) clean else it
+                    }.distinct()
                     taskDao.updateTask(task.copy(tagsCsv = replaced.joinToString(","), updatedAt = now))
                 }
             }
             val allCompletedRecords = taskDao.getAllCompletedTaskRecordsOnce()
             allCompletedRecords.forEach { rec ->
-                if (!rec.tagsCsv.contains(tag.name)) return@forEach
+                if (!rec.tagsCsv.contains(tag.name, ignoreCase = matchIgnoreCase)) return@forEach
                 val tags = parseTagNames(rec.tagsCsv)
-                if (tag.name in tags) {
-                    val replaced = tags.map { if (it == tag.name) clean else it }.distinct()
+                if (tags.any { it.equals(tag.name, ignoreCase = matchIgnoreCase) }) {
+                    val replaced = tags.map {
+                        if (it.equals(tag.name, ignoreCase = matchIgnoreCase) || (matchIgnoreCase && it.equals(clean, ignoreCase = true))) clean else it
+                    }.distinct()
                     taskDao.upsertCompletedTaskRecord(rec.copy(tagsCsv = replaced.joinToString(",")))
                 }
             }
             val allSubtasks = taskDao.getAllSubtasksOnce()
             allSubtasks.forEach { sub ->
-                if (!sub.tagsCsv.contains(tag.name)) return@forEach
+                if (!sub.tagsCsv.contains(tag.name, ignoreCase = matchIgnoreCase)) return@forEach
                 val tags = parseTagNames(sub.tagsCsv)
-                if (tag.name in tags) {
-                    val replaced = tags.map { if (it == tag.name) clean else it }.distinct()
+                if (tags.any { it.equals(tag.name, ignoreCase = matchIgnoreCase) }) {
+                    val replaced = tags.map {
+                        if (it.equals(tag.name, ignoreCase = matchIgnoreCase) || (matchIgnoreCase && it.equals(clean, ignoreCase = true))) clean else it
+                    }.distinct()
                     taskDao.updateSubtask(sub.copy(tagsCsv = replaced.joinToString(","), updatedAt = now))
                 }
             }
             val allTemplates = orgDao.getTemplatesOnce()
             allTemplates.forEach { tpl ->
-                if (!tpl.tagsCsv.contains(tag.name)) return@forEach
+                if (!tpl.tagsCsv.contains(tag.name, ignoreCase = matchIgnoreCase)) return@forEach
                 val tags = parseTagNames(tpl.tagsCsv)
-                if (tag.name in tags) {
-                    val replaced = tags.map { if (it == tag.name) clean else it }.distinct()
+                if (tags.any { it.equals(tag.name, ignoreCase = matchIgnoreCase) }) {
+                    val replaced = tags.map {
+                        if (it.equals(tag.name, ignoreCase = matchIgnoreCase) || (matchIgnoreCase && it.equals(clean, ignoreCase = true))) clean else it
+                    }.distinct()
                     orgDao.updateTemplate(tpl.copy(tagsCsv = replaced.joinToString(",")))
                 }
             }
@@ -2723,37 +2753,37 @@ class ShichengRepository(
             orgDao.deleteTagById(tag.id)
             val allTasks = taskDao.getAllTasksOnce() + taskDao.getHiddenPurgedTasksOnce()
             allTasks.forEach { task ->
-                if (!task.tagsCsv.contains(tag.name)) return@forEach
+                if (!task.tagsCsv.contains(tag.name, ignoreCase = matchIgnoreCase)) return@forEach
                 val tags = parseTagNames(task.tagsCsv)
-                if (tag.name in tags) {
-                    val remaining = tags.filterNot { it == tag.name }
+                if (tags.any { it.equals(tag.name, ignoreCase = matchIgnoreCase) }) {
+                    val remaining = tags.filterNot { it.equals(tag.name, ignoreCase = matchIgnoreCase) }
                     taskDao.updateTask(task.copy(tagsCsv = remaining.joinToString(","), updatedAt = now))
                 }
             }
             val allCompletedRecords = taskDao.getAllCompletedTaskRecordsOnce()
             allCompletedRecords.forEach { rec ->
-                if (!rec.tagsCsv.contains(tag.name)) return@forEach
+                if (!rec.tagsCsv.contains(tag.name, ignoreCase = matchIgnoreCase)) return@forEach
                 val tags = parseTagNames(rec.tagsCsv)
-                if (tag.name in tags) {
-                    val remaining = tags.filterNot { it == tag.name }
+                if (tags.any { it.equals(tag.name, ignoreCase = matchIgnoreCase) }) {
+                    val remaining = tags.filterNot { it.equals(tag.name, ignoreCase = matchIgnoreCase) }
                     taskDao.upsertCompletedTaskRecord(rec.copy(tagsCsv = remaining.joinToString(",")))
                 }
             }
             val allSubtasks = taskDao.getAllSubtasksOnce()
             allSubtasks.forEach { sub ->
-                if (!sub.tagsCsv.contains(tag.name)) return@forEach
+                if (!sub.tagsCsv.contains(tag.name, ignoreCase = matchIgnoreCase)) return@forEach
                 val tags = parseTagNames(sub.tagsCsv)
-                if (tag.name in tags) {
-                    val remaining = tags.filterNot { it == tag.name }
+                if (tags.any { it.equals(tag.name, ignoreCase = matchIgnoreCase) }) {
+                    val remaining = tags.filterNot { it.equals(tag.name, ignoreCase = matchIgnoreCase) }
                     taskDao.updateSubtask(sub.copy(tagsCsv = remaining.joinToString(","), updatedAt = now))
                 }
             }
             val allTemplates = orgDao.getTemplatesOnce()
             allTemplates.forEach { tpl ->
-                if (!tpl.tagsCsv.contains(tag.name)) return@forEach
+                if (!tpl.tagsCsv.contains(tag.name, ignoreCase = matchIgnoreCase)) return@forEach
                 val tags = parseTagNames(tpl.tagsCsv)
-                if (tag.name in tags) {
-                    val remaining = tags.filterNot { it == tag.name }
+                if (tags.any { it.equals(tag.name, ignoreCase = matchIgnoreCase) }) {
+                    val remaining = tags.filterNot { it.equals(tag.name, ignoreCase = matchIgnoreCase) }
                     orgDao.updateTemplate(tpl.copy(tagsCsv = remaining.joinToString(",")))
                 }
             }

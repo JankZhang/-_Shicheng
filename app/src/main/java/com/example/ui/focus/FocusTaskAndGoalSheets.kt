@@ -335,7 +335,12 @@ fun FocusBindTaskPickerSheet(
     val activeTasks = remember(tasks, selectableSubtasksByTask, query) {
         val q = query.trim()
         tasks
-            .filter { !it.isNote && it.status == TaskStatus.TODO }
+            .filter {
+                !it.isNote && (
+                    it.status == TaskStatus.TODO ||
+                        (it.status == TaskStatus.DONE && selectableSubtasksByTask[it.id].orEmpty().isNotEmpty())
+                )
+            }
             .filter { t ->
                 if (q.isEmpty()) true
                 else {
@@ -344,7 +349,11 @@ fun FocusBindTaskPickerSheet(
                         selectableSubtasksByTask[t.id].orEmpty().any { it.title.contains(q, ignoreCase = true) }
                 }
             }
-            .sortedWith(compareByDescending<TaskEntity> { it.isPinned }.thenBy { it.dueAt ?: Long.MAX_VALUE })
+            .sortedWith(
+                compareBy<TaskEntity> { it.status != TaskStatus.TODO }
+                    .thenByDescending { it.isPinned }
+                    .thenBy { it.dueAt ?: Long.MAX_VALUE }
+            )
     }
     val boundSubtaskId = remember(currentBoundTaskId) {
         FocusGoalFilter.decodeSubtaskId(currentBoundTaskId)
@@ -443,8 +452,9 @@ fun FocusBindTaskPickerSheet(
                         val visibleSubs = if (matchedSubHit) {
                             allTaskSubs.filter { it.title.contains(q, ignoreCase = true) }
                         } else allTaskSubs
-                        val isExpanded = expandedParentIds[task.id] ?: matchedSubHit
-                        val selected = boundSubtaskId == null && task.id == currentBoundTaskId
+                        val parentSelectable = task.status == TaskStatus.TODO
+                        val isExpanded = expandedParentIds[task.id] ?: (matchedSubHit || !parentSelectable)
+                        val selected = parentSelectable && boundSubtaskId == null && task.id == currentBoundTaskId
                         val excluded = FocusGoalFilter.isTaskExcludedFromDailyGoal(
                             taskId = task.id,
                             title = task.title,
@@ -461,8 +471,12 @@ fun FocusBindTaskPickerSheet(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(14.dp))
                                     .clickable {
-                                        onSelectTask(task.id, task.title)
-                                        onDismiss()
+                                        if (parentSelectable) {
+                                            onSelectTask(task.id, task.title)
+                                            onDismiss()
+                                        } else {
+                                            expandedParentIds[task.id] = !isExpanded
+                                        }
                                     }
                                     .testTag("focus_bind_task_${task.id}")
                             ) {
@@ -474,9 +488,17 @@ fun FocusBindTaskPickerSheet(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Icon(
-                                        imageVector = if (selected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                                        imageVector = when {
+                                            selected -> Icons.Default.CheckCircle
+                                            !parentSelectable -> Icons.Default.CheckCircle
+                                            else -> Icons.Default.RadioButtonUnchecked
+                                        },
                                         contentDescription = null,
-                                        tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tint = when {
+                                            selected -> MaterialTheme.colorScheme.primary
+                                            !parentSelectable -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
                                         modifier = Modifier.size(20.dp)
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
@@ -484,10 +506,20 @@ fun FocusBindTaskPickerSheet(
                                             text = task.title.ifBlank { "(无标题)" },
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (parentSelectable) MaterialTheme.colorScheme.onSurface
+                                            else MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        if (task.tagsCsv.isNotBlank()) {
+                                        if (!parentSelectable) {
+                                            Text(
+                                                text = "已完成父任务 · 可选择下方子任务",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        } else if (task.tagsCsv.isNotBlank()) {
                                             Text(
                                                 text = task.tagsCsv.split(",").filter { it.isNotBlank() }.joinToString(" ") { "#$it" },
                                                 style = MaterialTheme.typography.labelSmall,
@@ -693,7 +725,7 @@ fun FocusGoalExclusionSheet(
                     explicitExcluded = explicit,
                     inheritedParentExcluded = parentExcluded,
                     matchedKeyword = matchedKw,
-                    isDone = sub.isDone || parent.status != TaskStatus.TODO,
+                    isDone = sub.isDone,
                     updatedAt = sub.updatedAt
                 )
             )

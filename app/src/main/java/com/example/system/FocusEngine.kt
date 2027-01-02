@@ -487,7 +487,7 @@ class FocusEngine(
                 val sub = repository.getSubtaskById(subId) ?: return@withContext null
                 if (sub.isDone) return@withContext null
                 val parent = repository.getTaskById(sub.taskId) ?: return@withContext null
-                if (parent.isNote || parent.status != com.example.data.local.TaskStatus.TODO) return@withContext null
+                if (parent.isNote || (parent.status != com.example.data.local.TaskStatus.TODO && parent.status != com.example.data.local.TaskStatus.DONE)) return@withContext null
                 "${parent.title} · ${sub.title}"
             } else {
                 val task = repository.getTaskById(tid) ?: return@withContext null
@@ -533,7 +533,7 @@ class FocusEngine(
             val sub = repository.getSubtaskById(subId) ?: return false
             if (sub.isDone) return false
             val parent = repository.getTaskById(sub.taskId) ?: return false
-            if (parent.isNote || parent.status != com.example.data.local.TaskStatus.TODO) return false
+            if (parent.isNote || (parent.status != com.example.data.local.TaskStatus.TODO && parent.status != com.example.data.local.TaskStatus.DONE)) return false
         } else {
             val task = repository.getTaskById(tid) ?: return false
             if (task.isNote || task.status != com.example.data.local.TaskStatus.TODO) return false
@@ -1233,18 +1233,31 @@ class FocusEngine(
             )
         )
 
-        return if (overtimeSecs >= 5) {
+        val flowFinishGen = sessionGeneration.get()
+        return if (overtimeSecs >= 5 || totalSecs >= 600) {
             scope.launch {
-                mergeFlowtimeOvertime(
-                    savedSession = savedSession,
-                    baseDeferred = baseDeferred,
-                    fallbackSessionId = fallbackSessionId,
-                    overtimeSecs = overtimeSecs,
-                    now = now,
-                    overtimeStartedWall = overtimeStartedWall,
-                    boundTaskId = cur.boundTaskId,
-                    boundTaskTitle = cur.boundTaskTitle
-                )
+                val mergedTotalSecs = if (overtimeSecs >= 5) {
+                    mergeFlowtimeOvertime(
+                        savedSession = savedSession,
+                        baseDeferred = baseDeferred,
+                        fallbackSessionId = fallbackSessionId,
+                        overtimeSecs = overtimeSecs,
+                        now = now,
+                        overtimeStartedWall = overtimeStartedWall,
+                        boundTaskId = cur.boundTaskId,
+                        boundTaskTitle = cur.boundTaskTitle
+                    ).coerceAtLeast(totalSecs)
+                } else {
+                    totalSecs
+                }
+                val redeemed = redeemRecoveryPoolIfQualified(mergedTotalSecs)
+                if (redeemed > 0 && sessionGeneration.get() == flowFinishGen) {
+                    val curState = _state.value
+                    val baseMsg = curState.lastStakeOutcomeMessage
+                    val redeemTag = "🌱 已自动赎回待赎回池的 $redeemed 颗拾光豆"
+                    val mergedMsg = if (baseMsg.isNullOrBlank()) redeemTag else "$baseMsg · $redeemTag"
+                    _state.value = curState.copy(lastStakeOutcomeMessage = mergedMsg)
+                }
             }
         } else {
             null
@@ -1260,17 +1273,19 @@ class FocusEngine(
         overtimeStartedWall: Long,
         boundTaskId: Long?,
         boundTaskTitle: String?
-    ) {
+    ): Int {
         val target = savedSession?.takeIf { it.id > 0L }
             ?: runCatching { baseDeferred?.await() }.getOrNull()?.takeIf { it.id > 0L }
             ?: fallbackSessionId.takeIf { it > 0L }?.let { repository.getFocusSessionById(it) }
-        if (target != null && target.id > 0L) {
+        return if (target != null && target.id > 0L) {
+            val combinedSecs = target.effectiveSeconds + overtimeSecs
             repository.updateFocusSession(
                 target.copy(
                     finishedAt = now,
-                    effectiveSeconds = target.effectiveSeconds + overtimeSecs
+                    effectiveSeconds = combinedSecs
                 )
             )
+            combinedSecs
         } else {
             repository.recordFocusSession(
                 FocusSessionEntity(
@@ -1283,6 +1298,7 @@ class FocusEngine(
                     completed = true
                 )
             )
+            overtimeSecs
         }
     }
 
@@ -1551,8 +1567,8 @@ class FocusEngine(
 
         if (cur.phase == FocusPhase.FLOW_OVERTIME) {
             val totalSecs = (cur.flowBaseSeconds + activeSecs).coerceAtLeast(activeSecs)
-            if (activeSecs >= 5) {
-                scope.launch {
+            scope.launch {
+                val mergedTotalSecs = if (activeSecs >= 5) {
                     mergeFlowtimeOvertime(
                         savedSession = savedFlowSession,
                         baseDeferred = savedFlowDeferred,
@@ -1562,11 +1578,12 @@ class FocusEngine(
                         overtimeStartedWall = startedWall,
                         boundTaskId = cur.boundTaskId,
                         boundTaskTitle = cur.boundTaskTitle
-                    )
-                    syncIdleDurationIfUnchanged(switchGen)
+                    ).coerceAtLeast(totalSecs)
+                } else {
+                    totalSecs
                 }
-            } else {
-                scope.launch { syncIdleDurationIfUnchanged(switchGen) }
+                redeemRecoveryPoolIfQualified(mergedTotalSecs)
+                syncIdleDurationIfUnchanged(switchGen)
             }
             return FocusSwitchArchiveResult(
                 elapsedSeconds = totalSecs,
@@ -1606,6 +1623,7 @@ class FocusEngine(
                         completed = true
                     )
                 )
+                redeemRecoveryPoolIfQualified(activeSecs)
             } else if (shouldRecordInterrupted) {
                 repository.recordFocusSession(
                     FocusSessionEntity(
@@ -2237,6 +2255,13 @@ class FocusEngine(
         }
     }
 
+    private suspend fun redeemRecoveryPoolIfQualified(effectiveSecs: Int): Int {
+        if (effectiveSecs < 600) return 0
+        val existingPool = prefs.getSnapshot().stakeRecoveryPoolBeans
+        if (existingPool <= 0) return 0
+        return prefs.redeemStakeRecoveryPool()
+    }
+
     private suspend fun settleStakeOnCompletion(
         activeStake: Int,
         effectiveSecs: Int,
@@ -2442,6 +2467,7 @@ class FocusEngine(
         onWidgetTick()
 
         return scope.launch {
+            var redeemedBeans = 0
             if (recordAsCompleted && activeSecs >= 5) {
                 val modeInt = when (cur.phase) {
                     FocusPhase.STOPWATCH -> 1
@@ -2459,6 +2485,7 @@ class FocusEngine(
                         completed = true
                     )
                 )
+                redeemedBeans = redeemRecoveryPoolIfQualified(activeSecs)
             } else if (
                 !recordAsCompleted &&
                 cur.pendingCompletion == null &&
@@ -2483,10 +2510,16 @@ class FocusEngine(
             }
             val p = prefs.getSnapshot()
             if (sessionGeneration.get() == resetGen && _state.value.phase == FocusPhase.IDLE) {
+                val redeemMsg = if (redeemedBeans > 0) {
+                    "🌱 已自动赎回待赎回池的 $redeemedBeans 颗拾光豆"
+                } else {
+                    _state.value.lastStakeOutcomeMessage
+                }
                 _state.value = _state.value.copy(
                     displaySeconds = p.focusPomodoroMinutes * 60,
                     totalPhaseSeconds = p.focusPomodoroMinutes * 60,
-                    breakKeepBlocking = p.breakKeepBlockingEnabled
+                    breakKeepBlocking = p.breakKeepBlockingEnabled,
+                    lastStakeOutcomeMessage = redeemMsg
                 )
                 onWidgetTick()
             }

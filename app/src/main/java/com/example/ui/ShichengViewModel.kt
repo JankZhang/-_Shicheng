@@ -513,7 +513,7 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
                     val isBindingValid = if (subId != null) {
                         val sub = subtasks.value.firstOrNull { it.id == subId }
                         val parent = sub?.let { s -> tasks.value.firstOrNull { it.id == s.taskId } }
-                        sub != null && !sub.isDone && parent != null && !parent.isNote && parent.status == TaskStatus.TODO
+                        sub != null && !sub.isDone && parent != null && !parent.isNote && (parent.status == TaskStatus.TODO || parent.status == TaskStatus.DONE)
                     } else {
                         val t = tasks.value.firstOrNull { it.id == rawTid }
                         t != null && !t.isNote && t.status == TaskStatus.TODO
@@ -570,13 +570,17 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
     fun confirmPendingFocusSwitch(): Boolean {
         val pending = _pendingFocusSwitchConfirm.value ?: return false
         _pendingFocusSwitchConfirm.value = null
+        val recoveryPoolBefore = appPrefs.value.stakeRecoveryPoolBeans
         val archived = focusEngine.archiveCurrentSessionBeforeSwitch()
         val mins = archived.elapsedSeconds / 60
         val secs = archived.elapsedSeconds % 60
         val durLabel = if (mins > 0) "${mins}分${if (secs > 0) "${secs}秒" else ""}" else "${secs}秒"
         when {
             archived.recordedAsCompleted && archived.elapsedSeconds >= 5 -> {
-                showMessage("已保存上一轮 $durLabel 专注记录")
+                val redeemSuffix = if (recoveryPoolBefore > 0 && archived.elapsedSeconds >= 600) {
+                    " · 🌱 已自动赎回待赎回池的 $recoveryPoolBefore 颗拾光豆"
+                } else ""
+                showMessage("已保存上一轮 $durLabel 专注记录$redeemSuffix")
             }
             archived.forfeitedStakeBeans > 0 -> {
                 showMessage("已中断上一轮专注，押注的 ${archived.forfeitedStakeBeans} 颗拾光豆已暂存至待赎回池")

@@ -142,29 +142,40 @@ fun FocusSprintQueueSheet(
             }
         }
     }
-    val orderedCandidates = remember(candidateTasks, mitParentTaskIds) {
+    val rawSelectableSubtasksByTask = remember(subtasksByTask) {
+        subtasksByTask.mapValues { (_, subs) ->
+            subs.filter { !it.isDone }.sortedBy { it.sortOrder }
+        }
+    }
+    val orderedCandidates = remember(candidateTasks, mitParentTaskIds, rawSelectableSubtasksByTask) {
         candidateTasks
-            .filter { !it.isNote && it.status == TaskStatus.TODO }
+            .filter {
+                !it.isNote && (
+                    it.status == TaskStatus.TODO ||
+                        (it.status == TaskStatus.DONE && rawSelectableSubtasksByTask[it.id].orEmpty().isNotEmpty())
+                )
+            }
             .sortedWith(
                 compareByDescending<TaskEntity> { it.id in mitParentTaskIds }
+                    .thenBy { it.status != TaskStatus.TODO }
                     .thenByDescending { it.effectivePriority() }
                     .thenBy { it.dueAt ?: Long.MAX_VALUE }
             )
             .take(20)
     }
-    val selectableSubtasksByTask = remember(orderedCandidates, subtasksByTask) {
+    val selectableSubtasksByTask = remember(orderedCandidates, rawSelectableSubtasksByTask) {
         orderedCandidates.associate { task ->
-            task.id to subtasksByTask[task.id].orEmpty().filter { !it.isDone }.sortedBy { it.sortOrder }
+            task.id to rawSelectableSubtasksByTask[task.id].orEmpty()
         }
     }
     val totalSelectableCount = remember(orderedCandidates, selectableSubtasksByTask) {
-        orderedCandidates.size + selectableSubtasksByTask.values.sumOf { it.size }
+        orderedCandidates.count { it.status == TaskStatus.TODO } + selectableSubtasksByTask.values.sumOf { it.size }
     }
     val selectedOrder = remember(orderedCandidates, selectableSubtasksByTask, mitIds, lockedNodeIds) {
         mutableStateListOf<SprintSelectableEntry>().apply {
             val defaults = buildList {
                 orderedCandidates.forEach { task ->
-                    if (task.id in mitIds && task.id !in lockedNodeIds) {
+                    if (task.status == TaskStatus.TODO && task.id in mitIds && task.id !in lockedNodeIds) {
                         add(SprintSelectableEntry(task.id, task.id, task.title.ifBlank { "专注任务" }))
                     }
                     selectableSubtasksByTask[task.id].orEmpty().forEach { sub ->
@@ -188,7 +199,7 @@ fun FocusSprintQueueSheet(
         mutableStateMapOf<Long, Boolean>().apply {
             orderedCandidates.forEach { task ->
                 val subs = selectableSubtasksByTask[task.id].orEmpty()
-                if (subs.any { MitTargetId.forSubtask(it.id) in mitIds }) {
+                if (task.status == TaskStatus.DONE || subs.any { MitTargetId.forSubtask(it.id) in mitIds }) {
                     put(task.id, true)
                 }
             }
@@ -251,9 +262,10 @@ fun FocusSprintQueueSheet(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     items(orderedCandidates, key = { it.id }) { task ->
-                        val idx = selectedOrder.indexOfFirst { it.mitId == task.id }
+                        val parentSelectable = task.status == TaskStatus.TODO
+                        val idx = if (parentSelectable) selectedOrder.indexOfFirst { it.mitId == task.id } else -1
                         val picked = idx >= 0
-                        val isTaskLocked = task.id in lockedNodeIds
+                        val isTaskLocked = parentSelectable && task.id in lockedNodeIds
                         val taskSubs = selectableSubtasksByTask[task.id].orEmpty()
                         val selectedSubCount = taskSubs.count { sub ->
                             val sid = MitTargetId.forSubtask(sub.id)
@@ -269,7 +281,9 @@ fun FocusSprintQueueSheet(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
                                     .clickable {
-                                        if (picked) {
+                                        if (!parentSelectable) {
+                                            expandedParentIds[task.id] = !isExpanded
+                                        } else if (picked) {
                                             selectedOrder.removeAt(idx)
                                         } else if (selectedOrder.size < 5) {
                                             selectedOrder.add(
@@ -303,6 +317,13 @@ fun FocusSprintQueueSheet(
                                                     fontWeight = FontWeight.Bold,
                                                     color = MaterialTheme.colorScheme.onPrimary
                                                 )
+                                            } else if (!parentSelectable) {
+                                                Icon(
+                                                    imageVector = Icons.Default.CheckCircle,
+                                                    contentDescription = "已完成父任务",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                                    modifier = Modifier.size(16.dp)
+                                                )
                                             } else if (isTaskLocked) {
                                                 Icon(
                                                     imageVector = Icons.Default.Lock,
@@ -318,20 +339,27 @@ fun FocusSprintQueueSheet(
                                             text = task.title.ifBlank { "(无标题)" },
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
-                                            color = if (isTaskLocked && !picked) {
-                                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurface
+                                            color = when {
+                                                !parentSelectable -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                isTaskLocked && !picked -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+                                                else -> MaterialTheme.colorScheme.onSurface
                                             },
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        if (task.id in mitIds || isTaskLocked) {
+                                        if (!parentSelectable || task.id in mitIds || isTaskLocked) {
                                             Row(
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                if (task.id in mitIds) {
+                                                if (!parentSelectable) {
+                                                    Text(
+                                                        text = "已完成父任务",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                                if (parentSelectable && task.id in mitIds) {
                                                     Text(
                                                         text = "今日焦点",
                                                         style = MaterialTheme.typography.labelSmall,
