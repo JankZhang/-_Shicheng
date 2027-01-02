@@ -252,12 +252,15 @@ fun EventEditorScreen(
                                     isSaving = true
                                     scope.launch {
                                         try {
-                                            val (ok, msg) = vm.repo.deleteRecurringEventScope(eventId, splitInstanceDate, 0)
-                                            if (ok) {
+                                            val delRes = vm.repo.deleteRecurringEventScope(eventId, splitInstanceDate, 0)
+                                            if (delRes.ok) {
                                                 vm.repo.getEventById(eventId)?.let { vm.systemCalendarSync.writeBackIfEnabled(it) }
+                                                vm.showMessage(delRes.message ?: "已删除此日程实例")
+                                                onBack()
+                                            } else {
+                                                isSaving = false
+                                                vm.showMessage(delRes.message ?: "删除失败")
                                             }
-                                            vm.showMessage(msg ?: "已删除此日程实例")
-                                            onBack()
                                         } catch (t: Throwable) {
                                             isSaving = false
                                             vm.showMessage("删除失败：${t.message ?: "请重试"}")
@@ -301,13 +304,13 @@ fun EventEditorScreen(
                                         val busyNote = title.trim().ifBlank { notes.trim() }
                                         var scopeWarn: String? = null
                                         if (eventId != null && splitInstanceDate != null) {
-                                            val (ok, msg) = vm.repo.deleteRecurringEventScope(eventId, splitInstanceDate, 0)
-                                            if (!ok) {
-                                                vm.showMessage(msg ?: "无法移除原重复日程实例，未创建占用时段")
+                                            val delRes = vm.repo.deleteRecurringEventScope(eventId, splitInstanceDate, 0)
+                                            if (!delRes.ok) {
+                                                vm.showMessage(delRes.message ?: "无法移除原重复日程实例，未创建占用时段")
                                                 return@launch
                                             }
                                             vm.repo.getEventById(eventId)?.let { vm.systemCalendarSync.writeBackIfEnabled(it) }
-                                            scopeWarn = msg
+                                            scopeWarn = delRes.message
                                         }
                                         vm.repo.addBusyBlock(
                                             BusyBlockEntity(
@@ -459,6 +462,7 @@ fun EventEditorScreen(
                 selectedItem = entryType,
                 labelOf = { it.label },
                 onSelect = { picked ->
+                    if (isTrashed) return@TonalSegmentedTabs
                     entryType = picked
                     if (picked == EventEditorEntryType.BUSY && isAllDay) {
                         isAllDay = false
@@ -473,7 +477,8 @@ fun EventEditorScreen(
             if (entryType == EventEditorEntryType.BUSY) {
                 OutlinedTextField(
                     value = title,
-                    onValueChange = { title = it },
+                    onValueChange = { if (!isTrashed) title = it },
+                    readOnly = isTrashed,
                     label = { Text("占用说明（选填，如：会议 / 通勤 / 午休）") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("event_busy_note_input")
@@ -484,7 +489,7 @@ fun EventEditorScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { showStartWheel = true }
+                                .clickable(enabled = !isTrashed) { showStartWheel = true }
                                 .padding(vertical = 4.dp)
                                 .testTag("event_busy_start_row"),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -496,7 +501,7 @@ fun EventEditorScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { showEndWheel = true }
+                                .clickable(enabled = !isTrashed) { showEndWheel = true }
                                 .padding(vertical = 4.dp)
                                 .testTag("event_busy_end_row"),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -510,7 +515,8 @@ fun EventEditorScreen(
             } else {
                 OutlinedTextField(
                     value = title,
-                    onValueChange = { title = it },
+                    onValueChange = { if (!isTrashed) title = it },
+                    readOnly = isTrashed,
                     label = { Text("日程标题") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("event_title_input")
@@ -524,6 +530,7 @@ fun EventEditorScreen(
                 ) {
                     if (!isSplittingInstance) {
                         FilterChip(
+                            enabled = !isTrashed,
                             selected = !recurrenceRule.isNullOrBlank(),
                             onClick = { showRecurrence = true },
                             border = null,
@@ -534,6 +541,7 @@ fun EventEditorScreen(
                         )
                     }
                     FilterChip(
+                        enabled = !isTrashed,
                         selected = totalReminderCount > 0,
                         onClick = { showReminderSheet = true },
                         border = null,
@@ -549,6 +557,7 @@ fun EventEditorScreen(
                         modifier = Modifier.testTag("event_attr_reminder_btn")
                     )
                     FilterChip(
+                        enabled = !isTrashed,
                         selected = location.isNotBlank(),
                         onClick = { showLocationSheet = true },
                         border = null,
@@ -559,6 +568,7 @@ fun EventEditorScreen(
                     )
                     val pickedColor = colorArgb?.let { Color(it) }
                     FilterChip(
+                        enabled = !isTrashed,
                         selected = pickedColor != null,
                         onClick = { showColorSheet = true },
                         border = null,
@@ -598,8 +608,10 @@ fun EventEditorScreen(
                         ) {
                             Text("全天日程", style = MaterialTheme.typography.labelLarge)
                             Switch(
+                                enabled = !isTrashed,
                                 checked = isAllDay,
                                 onCheckedChange = { checked ->
+                                    if (isTrashed) return@Switch
                                     isAllDay = checked
                                     val curStartDate = DateTimeUtil.fromMillis(startTime)
                                     if (checked) {
@@ -617,7 +629,7 @@ fun EventEditorScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { showStartWheel = true }
+                                .clickable(enabled = !isTrashed) { showStartWheel = true }
                                 .padding(vertical = 4.dp)
                                 .testTag("event_start_row"),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -629,7 +641,7 @@ fun EventEditorScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { showEndWheel = true }
+                                .clickable(enabled = !isTrashed) { showEndWheel = true }
                                 .padding(vertical = 4.dp)
                                 .testTag("event_end_row"),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -643,7 +655,8 @@ fun EventEditorScreen(
 
                 OutlinedTextField(
                     value = notes,
-                    onValueChange = { notes = it },
+                    onValueChange = { if (!isTrashed) notes = it },
+                    readOnly = isTrashed,
                     label = { Text("备注") },
                     minLines = 3,
                     modifier = Modifier.fillMaxWidth().testTag("event_notes_input")

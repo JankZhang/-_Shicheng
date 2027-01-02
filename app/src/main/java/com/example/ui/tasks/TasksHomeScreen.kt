@@ -356,6 +356,7 @@ fun TasksHomeScreen(
     val isSmartFilterActive = isSmartViewActive
     val isArchiveView = isSmartViewActive && smartFilter == TaskSmartFilter.ARCHIVED
     val isTrashView = isSmartViewActive && smartFilter == TaskSmartFilter.TRASH
+    val isDoneView = isSmartViewActive && smartFilter == TaskSmartFilter.DONE
     val isTodaySmartView = isSmartViewActive && smartFilter == TaskSmartFilter.TODAY
     val canMultiSelectTasks = when {
         isTrashView -> trashScope == UnifiedTrashScope.ALL || trashScope == UnifiedTrashScope.TASKS
@@ -3342,13 +3343,13 @@ fun TasksHomeScreen(
                             }
                             .testTag("batch_sheet_delete_forever")
                     )
-                } else {
+                } else if (isArchiveView) {
                     ListItem(
-                        headlineContent = { Text("标记为已完成", fontWeight = FontWeight.Medium) },
-                        supportingContent = { Text("一键勾选完成当前选中的所有任务") },
+                        headlineContent = { Text("取消归档（恢复为待办）", fontWeight = FontWeight.Medium) },
+                        supportingContent = { Text("将所选归档任务恢复回原清单待办") },
                         leadingContent = {
                             Icon(
-                                imageVector = Icons.Default.DoneAll,
+                                imageVector = Icons.Default.Unarchive,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary
                             )
@@ -3358,43 +3359,112 @@ fun TasksHomeScreen(
                             .clickable {
                                 val target = selectedIds
                                 showBatchActionsSheet = false
+                                multiSelectMode = false
+                                selectedIds = emptySet()
                                 scope.launch {
-                                    val (completedCount, blockedCount) = vm.repo.batchCompleteTasks(target)
-                                    val msg = when {
-                                        blockedCount > 0 && completedCount > 0 ->
-                                            "已完成 $completedCount 项任务，另有 $blockedCount 项受前置任务锁定未完成"
-                                        blockedCount > 0 ->
-                                            "🔒 所选 $blockedCount 项任务均受前置任务锁定，请先完成前置任务"
-                                        completedCount > 0 ->
-                                            "已完成 $completedCount 项任务"
-                                        else ->
-                                            "所选任务已为完成状态"
-                                    }
-                                    vm.showMessage(msg)
-                                    multiSelectMode = false
-                                    selectedIds = emptySet()
+                                    val restored = vm.repo.batchRestoreArchivedTasks(target)
+                                    vm.showMessage(if (restored > 0) "已取消归档 $restored 项任务" else "所选项目无需取消归档")
                                 }
                             }
-                            .testTag("batch_sheet_complete")
+                            .testTag("batch_sheet_unarchive")
                     )
                     ListItem(
-                        headlineContent = { Text("修改截止日期", fontWeight = FontWeight.Medium) },
-                        supportingContent = { Text("统一调整为今天、明天、下周一或清除日期") },
+                        headlineContent = { Text("移动到清单", fontWeight = FontWeight.Medium) },
+                        supportingContent = { Text("将所选任务统一移动至收集箱或指定清单") },
                         leadingContent = {
                             Icon(
-                                imageVector = Icons.Default.CalendarMonth,
+                                imageVector = Icons.Default.DriveFileMove,
                                 contentDescription = null,
-                                tint = BrandTeal
+                                tint = MaterialTheme.colorScheme.secondary
                             )
                         },
                         modifier = Modifier
                             .clip(RoundedCornerShape(14.dp))
                             .clickable {
                                 showBatchActionsSheet = false
-                                showBatchDateDialog = true
+                                showBatchMoveDialog = true
                             }
-                            .testTag("batch_reschedule_btn")
+                            .testTag("batch_move_btn")
                     )
+                    ListItem(
+                        headlineContent = {
+                            Text(
+                                "移入回收站",
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        },
+                        supportingContent = { Text("暂时移出归档列表，可在回收站随时恢复") },
+                        leadingContent = {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        },
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                showBatchActionsSheet = false
+                                showBatchDeleteConfirm = true
+                            }
+                            .testTag("batch_delete_btn")
+                    )
+                } else {
+                    if (!isDoneView) {
+                        ListItem(
+                            headlineContent = { Text("标记为已完成", fontWeight = FontWeight.Medium) },
+                            supportingContent = { Text("一键勾选完成当前选中的所有待办任务") },
+                            leadingContent = {
+                                Icon(
+                                    imageVector = Icons.Default.DoneAll,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            },
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    val target = selectedIds
+                                    showBatchActionsSheet = false
+                                    scope.launch {
+                                        val (completedCount, blockedCount) = vm.repo.batchCompleteTasks(target)
+                                        val msg = when {
+                                            blockedCount > 0 && completedCount > 0 ->
+                                                "已完成 $completedCount 项任务，另有 $blockedCount 项受前置任务锁定未完成"
+                                            blockedCount > 0 ->
+                                                "🔒 所选 $blockedCount 项任务均受前置任务锁定，请先完成前置任务"
+                                            completedCount > 0 ->
+                                                "已完成 $completedCount 项任务"
+                                            else ->
+                                                "所选项目无可完成的待办任务"
+                                        }
+                                        vm.showMessage(msg)
+                                        multiSelectMode = false
+                                        selectedIds = emptySet()
+                                    }
+                                }
+                                .testTag("batch_sheet_complete")
+                        )
+                        ListItem(
+                            headlineContent = { Text("修改截止日期", fontWeight = FontWeight.Medium) },
+                            supportingContent = { Text("统一调整为今天、明天、下周一或清除日期") },
+                            leadingContent = {
+                                Icon(
+                                    imageVector = Icons.Default.CalendarMonth,
+                                    contentDescription = null,
+                                    tint = BrandTeal
+                                )
+                            },
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    showBatchActionsSheet = false
+                                    showBatchDateDialog = true
+                                }
+                                .testTag("batch_reschedule_btn")
+                        )
+                    }
                     ListItem(
                         headlineContent = { Text("设置四象限", fontWeight = FontWeight.Medium) },
                         supportingContent = { Text("批量归类为重要紧急、重要、紧急或普通") },
@@ -3567,8 +3637,16 @@ fun TasksHomeScreen(
                                 multiSelectMode = false
                                 selectedIds = emptySet()
                                 scope.launch {
-                                    vm.repo.batchRescheduleTasks(target, dueMs, allDay)
-                                    vm.showMessage(if (dueMs == null) "已清除 ${target.size} 项任务的日期" else "已将 ${target.size} 项任务改期为$label")
+                                    val updated = vm.repo.batchRescheduleTasks(target, dueMs, allDay)
+                                    val skipped = target.size - updated
+                                    val msg = when {
+                                        updated == 0 -> "所选项目无可改期的待办任务"
+                                        skipped > 0 && dueMs == null -> "已清除 $updated 项待办任务日期（跳过 $skipped 项非待办/笔记）"
+                                        skipped > 0 -> "已将 $updated 项待办任务改期为$label（跳过 $skipped 项非待办/笔记）"
+                                        dueMs == null -> "已清除 $updated 项任务的日期"
+                                        else -> "已将 $updated 项任务改期为$label"
+                                    }
+                                    vm.showMessage(msg)
                                 }
                             },
                             modifier = Modifier.fillMaxWidth().testTag("batch_date_opt_$idx")
@@ -3604,8 +3682,14 @@ fun TasksHomeScreen(
                                 multiSelectMode = false
                                 selectedIds = emptySet()
                                 scope.launch {
-                                    vm.repo.batchUpdateTasksQuadrant(target, q)
-                                    vm.showMessage("已将 ${target.size} 项任务设为「$label」")
+                                    val updated = vm.repo.batchUpdateTasksQuadrant(target, q)
+                                    val skipped = target.size - updated
+                                    val msg = when {
+                                        updated == 0 -> "所选项目均为笔记，无需设置四象限"
+                                        skipped > 0 -> "已将 $updated 项任务设为「$label」（跳过 $skipped 项笔记）"
+                                        else -> "已将 $updated 项任务设为「$label」"
+                                    }
+                                    vm.showMessage(msg)
                                 }
                             },
                             modifier = Modifier.fillMaxWidth().testTag("batch_quad_opt_$q")
@@ -4077,8 +4161,26 @@ fun TasksHomeScreen(
             },
             onDeferToTomorrow = {
                 scope.launch {
-                    vm.repo.batchPostponeTasksToTomorrow(setOf(target.id), today.plusDays(1))
-                    vm.showMessage("🪫 已温柔顺延至明天，今晚好好休息充电")
+                    val plan = TaskScheduleEngine.computeSwipePostponePlan(
+                        currentDueAt = target.dueAt,
+                        currentIsAllDay = target.isAllDay,
+                        today = today
+                    )
+                    val updated = vm.repo.batchRescheduleTasksPreservingTime(
+                        ids = setOf(target.id),
+                        targetDate = plan.targetDate,
+                        defaultAllDayHour = 9
+                    )
+                    if (updated > 0) {
+                        val toast = if (plan.isTomorrow) {
+                            "🪫 已温柔顺延至明天，今晚好好休息充电"
+                        } else {
+                            "🪫 已温柔顺延至 ${plan.targetDate.month}/${plan.targetDate.day}"
+                        }
+                        vm.showMessage(toast)
+                    } else {
+                        vm.showMessage("当前任务状态不可顺延")
+                    }
                 }
             },
             onReleaseToSomeday = {

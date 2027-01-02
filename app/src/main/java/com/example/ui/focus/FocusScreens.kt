@@ -1458,7 +1458,15 @@ fun FocusScreen(
                                     .height(30.dp)
                                     .testTag("focus_goal_exclusion_button")
                             ) {
-                                val ruleCount = prefs.focusGoalExcludedKeywords.size + prefs.focusGoalExcludedTaskIds.size
+                                val extraExcludedSubtaskCount = remember(allSubtasks, prefs.focusGoalExcludedTaskIds) {
+                                    allSubtasks.count { sub ->
+                                        sub.excludeFromFocusGoal &&
+                                            com.example.core.FocusGoalFilter.encodeSubtaskFocusId(sub.id) !in prefs.focusGoalExcludedTaskIds
+                                    }
+                                }
+                                val ruleCount = prefs.focusGoalExcludedKeywords.size +
+                                    prefs.focusGoalExcludedTaskIds.size +
+                                    extraExcludedSubtaskCount
                                 Text(
                                     text = if (ruleCount > 0) "排除($ruleCount)" else "排除规则",
                                     style = MaterialTheme.typography.labelMedium

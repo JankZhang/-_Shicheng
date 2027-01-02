@@ -121,7 +121,7 @@ fun SubtaskEditorScreen(
     var initialFingerprint by remember(subtaskId) { mutableStateOf<String?>(null) }
     val currentFingerprint = remember(
         title, content, isDone, dueAt, isAllDay,
-        priority, progress, quadrant, recurrenceRule, selectedTags, draftReminders, excludeFromFocusGoalDraft
+        priority, progress, quadrant, recurrenceRule, selectedTags, draftReminders
     ) {
         listOf(
             title.trim(),
@@ -134,8 +134,7 @@ fun SubtaskEditorScreen(
             quadrant.toString(),
             recurrenceRule.orEmpty(),
             selectedTags.sorted().joinToString(","),
-            draftReminders.joinToString("|") { "${it.offsetMinutes}:${it.absoluteTimeHm.orEmpty()}" },
-            excludeFromFocusGoalDraft.toString()
+            draftReminders.joinToString("|") { "${it.offsetMinutes}:${it.absoluteTimeHm.orEmpty()}" }
         ).joinToString("::")
     }
     LaunchedEffect(loaded) {
@@ -225,10 +224,8 @@ fun SubtaskEditorScreen(
         isSaving = true
         scope.launch {
             try {
-                vm.prefs.setTaskPrerequisites(focusEncodedId, prerequisiteIds, subtasksByIdMap)
-                vm.prefs.toggleTaskExcludedFromFocusGoal(focusEncodedId, explicitExcluded)
-                val advanceMsg = vm.repo.updateSubtask(
-                    current.copy(
+                val result = vm.repo.updateSubtaskDetailed(
+                    subtask = current.copy(
                         title = finalTitle,
                         content = content,
                         isDone = isDone,
@@ -242,9 +239,16 @@ fun SubtaskEditorScreen(
                         remindersCsv = encodedReminders,
                         tagsCsv = selectedTags.joinToString(","),
                         excludeFromFocusGoal = explicitExcluded
-                    )
+                    ),
+                    draftDirectPrerequisites = prerequisiteIds
                 )
-                vm.showMessage(advanceMsg ?: "子任务已保存")
+                if (!result.updated) {
+                    vm.showMessage(result.message ?: "无法保存子任务")
+                    return@launch
+                }
+                vm.prefs.setTaskPrerequisites(focusEncodedId, prerequisiteIds, subtasksByIdMap)
+                vm.prefs.toggleTaskExcludedFromFocusGoal(focusEncodedId, explicitExcluded)
+                vm.showMessage(result.message ?: "子任务已保存")
                 onBack()
             } finally {
                 isSaving = false
@@ -513,7 +517,8 @@ fun SubtaskEditorScreen(
 
             OutlinedTextField(
                 value = title,
-                onValueChange = { title = it },
+                onValueChange = { if (!isParentReadOnly) title = it },
+                readOnly = isParentReadOnly,
                 label = { Text("子任务标题") },
                 placeholder = { Text("输入子任务标题") },
                 singleLine = false,
@@ -559,12 +564,13 @@ fun SubtaskEditorScreen(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 FilterChip(
+                    enabled = !isParentReadOnly,
                     selected = dueAt != null,
                     onClick = { showWheelPicker = true },
                     border = null,
                     colors = shichengTonalFilterChipColors(),
                     leadingIcon = { Icon(Icons.Default.Event, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    trailingIcon = if (dueAt != null) {
+                    trailingIcon = if (dueAt != null && !isParentReadOnly) {
                         {
                             Icon(
                                 Icons.Default.Close,
@@ -583,6 +589,7 @@ fun SubtaskEditorScreen(
                     modifier = Modifier.testTag("subtask_due_button")
                 )
                 FilterChip(
+                    enabled = !isParentReadOnly,
                     selected = !recurrenceRule.isNullOrBlank(),
                     onClick = { showRecurrenceDialog = true },
                     border = null,
@@ -592,6 +599,7 @@ fun SubtaskEditorScreen(
                     modifier = Modifier.testTag("subtask_attr_recurrence_btn")
                 )
                 FilterChip(
+                    enabled = !isParentReadOnly,
                     selected = draftReminders.isNotEmpty(),
                     onClick = { showReminderDialog = true },
                     border = null,
@@ -607,6 +615,7 @@ fun SubtaskEditorScreen(
                     modifier = Modifier.testTag("subtask_attr_reminder_btn")
                 )
                 FilterChip(
+                    enabled = !isParentReadOnly,
                     selected = quadrant != TaskQuadrant.UNASSIGNED,
                     onClick = { showQuadrantPickerSheet = true },
                     border = null,
@@ -635,6 +644,7 @@ fun SubtaskEditorScreen(
                     modifier = Modifier.testTag("subtask_attr_quadrant_btn")
                 )
                 FilterChip(
+                    enabled = !isParentReadOnly,
                     selected = selectedTags.isNotEmpty(),
                     onClick = { showTagPickerSheet = true },
                     border = null,
@@ -644,6 +654,7 @@ fun SubtaskEditorScreen(
                     modifier = Modifier.testTag("subtask_attr_tags_btn")
                 )
                 FilterChip(
+                    enabled = !isParentReadOnly,
                     selected = progress > 0,
                     onClick = { showProgressSheet = true },
                     border = null,
@@ -659,6 +670,7 @@ fun SubtaskEditorScreen(
                     else -> "前置锁 (${draftBlockingPrereqs.size}项)"
                 }
                 FilterChip(
+                    enabled = !isParentReadOnly,
                     selected = prerequisiteIds.isNotEmpty(),
                     onClick = { showPrerequisiteSheet = true },
                     border = null,
@@ -699,7 +711,8 @@ fun SubtaskEditorScreen(
                         } else {
                             val nextVal = !explicitExcluded
                             excludeFromFocusGoalDraft = nextVal
-                            vm.showMessage(if (nextVal) "已标记不计入今日专注目标（保存后生效）" else "已标记恢复计入今日专注目标（保存后生效）")
+                            vm.toggleFocusGoalExclusion(focusEncodedId, nextVal)
+                            vm.showMessage(if (nextVal) "已设为不计入今日专注目标" else "已恢复计入今日专注目标")
                         }
                     },
                     border = null,
@@ -801,7 +814,8 @@ fun SubtaskEditorScreen(
 
             OutlinedTextField(
                 value = content,
-                onValueChange = { content = it },
+                onValueChange = { if (!isParentReadOnly) content = it },
+                readOnly = isParentReadOnly,
                 label = { Text("备注 / 说明") },
                 minLines = 2,
                 maxLines = 8,
@@ -1116,9 +1130,14 @@ fun SubtaskEditorScreen(
             label = "标签名称",
             onDismiss = { showAddTagDialog = false },
             onConfirm = { name ->
+                val clean = ShichengRepository.normalizeSmartListTag(name)
+                if (clean.isEmpty()) {
+                    vm.showMessage("标签名不能为空")
+                    return@SimpleInputDialog
+                }
                 showAddTagDialog = false
-                selectedTags = selectedTags + name
-                scope.launch { vm.repo.createTag(name) }
+                selectedTags = selectedTags + clean
+                scope.launch { vm.repo.createTag(clean) }
             }
         )
     }

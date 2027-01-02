@@ -2559,6 +2559,7 @@ fun HabitEditorScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Surface(
+                    enabled = !isTrashed,
                     onClick = { showAppearanceSheet = true },
                     shape = RoundedCornerShape(16.dp),
                     color = editorAccent.copy(alpha = if (atmosphere.isDark) 0.24f else 0.14f),
@@ -2573,7 +2574,8 @@ fun HabitEditorScreen(
                 }
                 OutlinedTextField(
                     value = name,
-                    onValueChange = { name = it },
+                    onValueChange = { if (!isTrashed) name = it },
+                    readOnly = isTrashed,
                     label = { Text("习惯名称") },
                     placeholder = { Text("如：每天喝水 8 杯") },
                     singleLine = true,
@@ -2590,6 +2592,7 @@ fun HabitEditorScreen(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 FilterChip(
+                    enabled = !isTrashed,
                     selected = true,
                     onClick = { showAppearanceSheet = true },
                     border = null,
@@ -2610,6 +2613,7 @@ fun HabitEditorScreen(
                     modifier = Modifier.testTag("habit_attr_appearance_btn")
                 )
                 FilterChip(
+                    enabled = !isTrashed,
                     selected = repeatDays.size in 1..6,
                     onClick = { showRepeatDaysSheet = true },
                     border = null,
@@ -2619,6 +2623,7 @@ fun HabitEditorScreen(
                     modifier = Modifier.testTag("habit_attr_repeat_btn")
                 )
                 FilterChip(
+                    enabled = !isTrashed,
                     selected = reminderTimes.isNotEmpty(),
                     onClick = { showReminderSheet = true },
                     border = null,
@@ -2634,6 +2639,7 @@ fun HabitEditorScreen(
                     modifier = Modifier.testTag("habit_attr_reminder_btn")
                 )
                 FilterChip(
+                    enabled = !isTrashed,
                     selected = isNumeric,
                     onClick = { showNumericSheet = true },
                     border = null,
@@ -2643,6 +2649,7 @@ fun HabitEditorScreen(
                     modifier = Modifier.testTag("habit_attr_numeric_btn")
                 )
                 FilterChip(
+                    enabled = !isTrashed,
                     selected = goalDays != null,
                     onClick = { showGoalDaysSheet = true },
                     border = null,
@@ -2652,6 +2659,7 @@ fun HabitEditorScreen(
                     modifier = Modifier.testTag("habit_attr_goal_btn")
                 )
                 FilterChip(
+                    enabled = !isTrashed,
                     selected = routineSlot != com.example.core.HabitRoutineSlot.ANY,
                     onClick = { showRoutineSlotSheet = true },
                     border = null,
@@ -2668,6 +2676,7 @@ fun HabitEditorScreen(
                 )
                 if (groups.isNotEmpty()) {
                     FilterChip(
+                        enabled = !isTrashed,
                         selected = currentGroupName != null,
                         onClick = { showGroupSheet = true },
                         border = null,
@@ -2678,6 +2687,7 @@ fun HabitEditorScreen(
                     )
                 }
                 FilterChip(
+                    enabled = !isTrashed,
                     selected = hasAnchor,
                     onClick = { showAnchorSheet = true },
                     border = null,

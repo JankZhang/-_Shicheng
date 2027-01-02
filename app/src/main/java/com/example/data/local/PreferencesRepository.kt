@@ -1025,6 +1025,12 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun clearDailyMitAllClearedIfMatching(dateIso: String) = ds.edit { p ->
+        if (p[Keys.DAILY_MIT_CLEARED_DATE_ISO] == dateIso) {
+            p[Keys.DAILY_MIT_CLEARED_DATE_ISO] = ""
+        }
+    }
+
     suspend fun removeTaskFromDailyMitAndDomino(
         dateIso: String,
         taskId: Long,
@@ -1742,6 +1748,33 @@ class PreferencesRepository(private val context: Context) {
             obj.put(taskId.toString(), clean)
         }
         p[Keys.TASK_WOOP_PLANS_JSON] = obj.toString()
+    }
+
+    suspend fun copyTaskMetadata(sourceTaskId: Long, targetTaskId: Long) = ds.edit { p ->
+        if (sourceTaskId <= 0L || targetTaskId <= 0L || sourceTaskId == targetTaskId) return@edit
+        val srcKey = sourceTaskId.toString()
+        val dstKey = targetTaskId.toString()
+
+        val estObj = runCatching { org.json.JSONObject(p[Keys.TASK_ESTIMATED_POMODOROS_JSON] ?: "{}") }
+            .getOrElse { org.json.JSONObject() }
+        val estVal = estObj.optInt(srcKey, 0)
+        if (estVal > 0) {
+            estObj.put(dstKey, estVal.coerceIn(1, 20))
+            p[Keys.TASK_ESTIMATED_POMODOROS_JSON] = estObj.toString()
+        }
+
+        val woopObj = runCatching { org.json.JSONObject(p[Keys.TASK_WOOP_PLANS_JSON] ?: "{}") }
+            .getOrElse { org.json.JSONObject() }
+        val woopVal = woopObj.optString(srcKey, "").trim()
+        if (woopVal.isNotEmpty()) {
+            woopObj.put(dstKey, woopVal.take(120))
+            p[Keys.TASK_WOOP_PLANS_JSON] = woopObj.toString()
+        }
+
+        val excludedSet = p[Keys.FOCUS_GOAL_EXCLUDED_TASK_IDS] ?: emptySet()
+        if (srcKey in excludedSet) {
+            p[Keys.FOCUS_GOAL_EXCLUDED_TASK_IDS] = excludedSet + dstKey
+        }
     }
 
     suspend fun setTaskPrerequisites(

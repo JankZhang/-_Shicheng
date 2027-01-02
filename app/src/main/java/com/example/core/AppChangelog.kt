@@ -21,6 +21,34 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.8.8",
+            versionCode = 242,
+            releaseTime = "2027-01-02 02:20",
+            headline = "第四十三轮全链路逻辑优化：六大编辑页只读态收口、子任务安全保存与即时专注排除、标签规范化、拖延顺延校准、任务复制元数据补齐、MIT 恢复回滚及重复日程撤销",
+            items = listOf(
+                ChangelogItem("修复", "任务、子任务、习惯、课程、倒数日及日程六大编辑页在回收站/只读状态下统一锁定输入与属性控件（保留主任务/子任务专注统计排除开关），消除只读项误操作与静默无效编辑"),
+                ChangelogItem("修复", "子任务编辑页（SubtaskEditorScreen）改为先通过 updateSubtaskDetailed 在内存校验草稿前置依赖并写库，校验拦截时停留在当前页且不污染 DataStore；专注目标排除开关同步改为即时持久化并与父任务编辑页口径对齐"),
+                ChangelogItem("修复", "任务编辑页与子任务编辑页内联新建标签弹窗统一经 normalizeSmartListTag 规范化（去除首尾空白及前导 # 号）并拦截空标签，避免产生无效或重复 # 前缀的标签项"),
+                ChangelogItem("修复", "任务编辑页与任务主页的「拖延解毒」弹窗一键顺延统一改由 TaskScheduleEngine.computeSwipePostponePlan 与 batchRescheduleTasksPreservingTime 执行，保留原定时段、保护未来排期不被拉回，并仅在实际更新生效后更新界面与动态日期提示"),
+                ChangelogItem("修复", "复制任务（duplicateTask）同步复制预估番茄数、WOOP 计划及专注目标排除标记等任务元数据，避免副本丢失专注与执行配置"),
+                ChangelogItem("修复", "从回收站恢复单个或批量任务后同步重算今日三要事（MIT）全部清空状态；若今日仍有未完成要事则清除旧的全清标记，恢复完整重算与里程碑反馈"),
+                ChangelogItem("修复", "重复日程删除（deleteRecurringEventScope）整条移入回收站时返回可撤销快照，日历页提供 5 秒撤销提示与单条日程一致；同时补齐「删除本次及之后且前面无剩余实例」分支对关联任务时间盒的清理，并防止日程编辑页删除失败时误退栈")
+            )
+        ),
+        AppReleaseNote(
+            versionName = "2.8.7",
+            versionCode = 241,
+            releaseTime = "2027-01-01 06:25",
+            headline = "第四十二轮全链路逻辑优化：习惯打卡撤销防覆盖、批量创建清单防孤儿、子任务专注目标排除与热力图联动对齐、批量操作按视图精准适配及归档任务只读交互收口",
+            items = listOf(
+                ChangelogItem("修复", "撤销习惯打卡（restoreUndo HabitCheckInChange）改为基于数据库最新习惯记录仅回滚 completedCycles 与 cycleStartDateIso，保留撤销窗口期间对习惯名称、置顶、归档、回收或排序的修改，且对已归档/移入回收站的习惯不再误触发提醒重排"),
+                ChangelogItem("修复", "批量创建任务（batchCreateTasks）补齐清单与分组存在性校验：目标自定义清单不存在时自动回落至收集箱并清空无效分组，分组不属于目标清单时同步清空，与单条 saveTask 保持一致彻底杜绝孤儿任务"),
+                ChangelogItem("修复", "新增独立的子任务专注目标排除开关写入接口（setSubtaskFocusGoalExcluded），解除已归档/回收站/笔记父任务对切换历史专注统计排除状态的阻断；同步补齐专注月历热力图（buildMonthlyHeatmap）的 hasExclusions 判定及专注页规则角标计数对子任务排除项的统计"),
+                ChangelogItem("优化", "任务列表批量操作面板按当前视图精准适配：归档视图新增「批量取消归档（恢复为待办）」并隐藏无效的批量完成/改期/四象限项，已完成视图隐藏无实际效果的批量完成与改期；批量改期与设置四象限弹窗改为按实际生效条数提示并标明跳过的笔记/非待办项"),
+                ChangelogItem("优化", "归档任务详情页（TaskEditorScreen）新增顶部归档提示横幅与快捷「取消归档」入口，同步收口子任务新增、第一步拆解模板、拖拽排序、勾选反馈、长按编辑/复制/删除及「排入日程（时间盒）」入口，消除只读状态下的静默无效点击")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.8.6",
             versionCode = 240,
             releaseTime = "2027-01-01 05:43",

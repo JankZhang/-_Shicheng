@@ -1267,10 +1267,7 @@ class ShichengViewModel(application: Application) : AndroidViewModel(application
             prefs.toggleTaskExcludedFromFocusGoal(encodedOrTaskId, excluded)
             val subId = FocusGoalFilter.decodeSubtaskId(encodedOrTaskId)
             if (subId != null) {
-                val sub = repo.getSubtaskById(subId)
-                if (sub != null && sub.excludeFromFocusGoal != excluded) {
-                    repo.updateSubtask(sub.copy(excludeFromFocusGoal = excluded))
-                }
+                repo.setSubtaskFocusGoalExcluded(subId, excluded)
             }
         }
     }

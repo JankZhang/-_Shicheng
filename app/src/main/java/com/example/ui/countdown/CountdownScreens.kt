@@ -1251,6 +1251,7 @@ fun CountdownEditorScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Surface(
+                    enabled = !isTrashed,
                     onClick = { showAppearanceSheet = true },
                     shape = RoundedCornerShape(16.dp),
                     color = Color(colorArgb).copy(alpha = 0.16f),
@@ -1262,7 +1263,8 @@ fun CountdownEditorScreen(
                 }
                 OutlinedTextField(
                     value = name,
-                    onValueChange = { name = it },
+                    onValueChange = { if (!isTrashed) name = it },
+                    readOnly = isTrashed,
                     label = { Text("名称") },
                     placeholder = { Text("如：妈妈生日 / 结婚纪念日 / 考研初试") },
                     singleLine = true,
@@ -1273,7 +1275,7 @@ fun CountdownEditorScreen(
             CountdownStyledCard(
                 item = previewEntity,
                 info = previewInfo,
-                onClick = { showAppearanceSheet = true },
+                onClick = { if (!isTrashed) showAppearanceSheet = true },
                 modifier = Modifier.testTag("countdown_live_preview_card")
             )
 
@@ -1288,6 +1290,7 @@ fun CountdownEditorScreen(
                     icon = Icons.Default.CalendarMonth,
                     label = dateChipLabel,
                     active = true,
+                    enabled = !isTrashed,
                     onClick = { showDateSheet = true },
                     testTag = "countdown_quick_date"
                 )
@@ -1295,6 +1298,7 @@ fun CountdownEditorScreen(
                     icon = Icons.Default.Repeat,
                     label = if (repeatYearly) "每年重复" else "单次",
                     active = repeatYearly,
+                    enabled = !isTrashed,
                     onClick = { repeatYearly = !repeatYearly },
                     testTag = "countdown_quick_repeat"
                 )
@@ -1302,6 +1306,7 @@ fun CountdownEditorScreen(
                     icon = Icons.Default.NotificationsActive,
                     label = reminderChipLabel,
                     active = reminderDays.isNotEmpty(),
+                    enabled = !isTrashed,
                     onClick = { showReminderSheet = true },
                     testTag = "countdown_quick_reminder"
                 )
@@ -1309,6 +1314,7 @@ fun CountdownEditorScreen(
                     icon = Icons.Default.Cake,
                     label = milestoneChipLabel,
                     active = milestoneMode != CountdownMilestoneMode.NONE,
+                    enabled = !isTrashed,
                     onClick = { showMilestoneSheet = true },
                     testTag = "countdown_quick_milestone"
                 )
@@ -1317,6 +1323,7 @@ fun CountdownEditorScreen(
                     label = styleChipLabel,
                     active = true,
                     accentColor = Color(colorArgb),
+                    enabled = !isTrashed,
                     onClick = { showAppearanceSheet = true },
                     testTag = "countdown_quick_appearance"
                 )
@@ -1324,7 +1331,8 @@ fun CountdownEditorScreen(
 
             OutlinedTextField(
                 value = note,
-                onValueChange = { note = it },
+                onValueChange = { if (!isTrashed) note = it },
+                readOnly = isTrashed,
                 label = { Text("备注（可选）") },
                 placeholder = { Text("记录礼物想法、备考计划或祝福语…") },
                 minLines = 3,
@@ -1671,13 +1679,15 @@ private fun CountdownQuickActionPill(
     active: Boolean,
     onClick: () -> Unit,
     testTag: String,
-    accentColor: Color? = null
+    accentColor: Color? = null,
+    enabled: Boolean = true
 ) {
     val activeTint = accentColor ?: MaterialTheme.colorScheme.primary
     Surface(
+        enabled = enabled,
         onClick = onClick,
         shape = RoundedCornerShape(14.dp),
-        color = if (active) activeTint.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = if (active) activeTint.copy(alpha = if (enabled) 0.14f else 0.08f) else MaterialTheme.colorScheme.surfaceContainerHigh,
         modifier = Modifier
             .heightIn(min = 38.dp)
             .testTag(testTag)

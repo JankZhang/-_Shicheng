@@ -1148,18 +1148,23 @@ fun CalendarScreen(
                 recurringDeleteTarget = null
                 scope.launch {
                     val instanceDate = DateTimeUtil.fromMillis(occ.fullStartMillis)
-                    val (ok, msg) = vm.repo.deleteRecurringEventScope(occ.event.id, instanceDate, scopeInt)
-                    val updatedEv = if (ok) vm.repo.getEventById(occ.event.id) else null
-                    if (ok && (scopeInt == 0 || scopeInt == 1) && updatedEv != null && !updatedEv.isTrashed) {
+                    val res = vm.repo.deleteRecurringEventScope(occ.event.id, instanceDate, scopeInt)
+                    val updatedEv = if (res.ok) vm.repo.getEventById(occ.event.id) else null
+                    if (res.ok && (scopeInt == 0 || scopeInt == 1) && updatedEv != null && !updatedEv.isTrashed) {
                         vm.systemCalendarSync.writeBackIfEnabled(updatedEv)
                     }
-                    val defaultMsg = when {
-                        !ok -> "删除失败"
-                        updatedEv?.isTrashed == true || scopeInt == 2 -> "已移入日程回收站"
-                        scopeInt == 0 -> "已删除此日程实例"
-                        else -> "已删除此实例及以后"
+                    if (res.ok && res.trashedSnapshot != null) {
+                        vm.showUndo(res.trashedSnapshot)
+                    } else {
+                        val defaultMsg = when {
+                            !res.ok -> "删除失败"
+                            updatedEv == null -> "已移除时间块"
+                            updatedEv.isTrashed || scopeInt == 2 -> "已移入日程回收站"
+                            scopeInt == 0 -> "已删除此日程实例"
+                            else -> "已删除此实例及以后"
+                        }
+                        vm.showMessage(res.message ?: defaultMsg)
                     }
-                    vm.showMessage(msg ?: defaultMsg)
                 }
             }
         )

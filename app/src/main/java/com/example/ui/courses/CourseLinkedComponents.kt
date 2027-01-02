@@ -546,6 +546,7 @@ internal fun LinkedSiblingSessionsCard(
     onToggleSyncShared: (Boolean) -> Unit,
     onSelectSibling: ((CourseEntity) -> Unit)? = null,
     onUnlink: (() -> Unit)? = null,
+    readOnly: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     if (siblings.isEmpty()) return
@@ -584,7 +585,7 @@ internal fun LinkedSiblingSessionsCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (onUnlink != null) {
+                if (onUnlink != null && !readOnly) {
                     TextButton(
                         onClick = onUnlink,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
@@ -669,8 +670,9 @@ internal fun LinkedSiblingSessionsCard(
                 }
                 Spacer(Modifier.width(8.dp))
                 Switch(
+                    enabled = !readOnly,
                     checked = syncSharedFields,
-                    onCheckedChange = onToggleSyncShared,
+                    onCheckedChange = { if (!readOnly) onToggleSyncShared(it) },
                     modifier = Modifier.testTag("course_sync_siblings_switch")
                 )
             }

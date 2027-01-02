@@ -120,7 +120,9 @@ object FocusHistoryEngine {
         val gridStart = DateTimeUtil.startOfWeek(firstOfMonth, weekStartDay)
         val leadingDays = DateTimeUtil.daysBetween(gridStart, firstOfMonth).coerceIn(0, 6)
         val totalSlots = ((leadingDays + daysInMonth + 6) / 7) * 7
-        val hasExclusions = excludedTaskIds.isNotEmpty() || excludedKeywords.isNotEmpty()
+        val hasExclusions = excludedTaskIds.isNotEmpty() ||
+            excludedKeywords.isNotEmpty() ||
+            subtasksById.values.any { it.excludeFromFocusGoal }
 
         val cells = List(totalSlots) { idx ->
             val d = gridStart.plusDays(idx)

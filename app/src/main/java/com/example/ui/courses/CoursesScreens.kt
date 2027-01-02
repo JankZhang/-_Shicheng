@@ -1835,6 +1835,7 @@ fun CourseEditorScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Surface(
+                            enabled = !isTrashed,
                             onClick = { showColorSheet = true },
                             shape = CircleShape,
                             color = courseAccent.copy(alpha = 0.16f),
@@ -1853,7 +1854,8 @@ fun CourseEditorScreen(
                         }
                         OutlinedTextField(
                             value = name,
-                            onValueChange = { name = it },
+                            onValueChange = { if (!isTrashed) name = it },
+                            readOnly = isTrashed,
                             label = { Text("课程名称（可与关联课程不同名）") },
                             singleLine = true,
                             modifier = Modifier
@@ -1864,14 +1866,16 @@ fun CourseEditorScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = teacher,
-                            onValueChange = { teacher = it },
+                            onValueChange = { if (!isTrashed) teacher = it },
+                            readOnly = isTrashed,
                             label = { Text("教师") },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
                         OutlinedTextField(
                             value = location,
-                            onValueChange = { location = it },
+                            onValueChange = { if (!isTrashed) location = it },
+                            readOnly = isTrashed,
                             label = { Text("教室/地点") },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
@@ -1890,6 +1894,7 @@ fun CourseEditorScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             TextButton(
+                                enabled = !isTrashed,
                                 onClick = { showColorSheet = true },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                                 modifier = Modifier.testTag("course_more_colors_btn")
@@ -1908,9 +1913,11 @@ fun CourseEditorScreen(
                             colors = quickSwatches,
                             selectedColor = colorArgb,
                             onSelect = { c ->
-                                c?.let {
-                                    colorArgb = it
-                                    userPickedColor = true
+                                if (!isTrashed) {
+                                    c?.let {
+                                        colorArgb = it
+                                        userPickedColor = true
+                                    }
                                 }
                             }
                         )
@@ -1937,6 +1944,7 @@ fun CourseEditorScreen(
                             val isSelected = !explicitlyUnlinked && linkedGroupKey == g.groupKey
                             val otherCount = g.sessions.count { it.id != (activeCourseId ?: -1L) }
                             FilterChip(
+                                enabled = !isTrashed,
                                 selected = isSelected,
                                 onClick = {
                                     if (isSelected) {
@@ -1997,6 +2005,7 @@ fun CourseEditorScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 FilterChip(
+                    enabled = !isTrashed,
                     selected = true,
                     onClick = { showScheduleSheet = true },
                     leadingIcon = {
@@ -2008,6 +2017,7 @@ fun CourseEditorScreen(
                     modifier = Modifier.testTag("course_pill_schedule")
                 )
                 FilterChip(
+                    enabled = !isTrashed,
                     selected = selectedWeeks.isNotEmpty(),
                     onClick = { showWeeksSheet = true },
                     leadingIcon = {
@@ -2019,6 +2029,7 @@ fun CourseEditorScreen(
                     modifier = Modifier.testTag("course_pill_weeks")
                 )
                 FilterChip(
+                    enabled = !isTrashed,
                     selected = reminderMinutes >= 0,
                     onClick = { showReminderSheet = true },
                     leadingIcon = {
@@ -2034,6 +2045,7 @@ fun CourseEditorScreen(
                     modifier = Modifier.testTag("course_pill_reminder")
                 )
                 FilterChip(
+                    enabled = !isTrashed,
                     selected = false,
                     onClick = { showColorSheet = true },
                     leadingIcon = {
@@ -2057,7 +2069,7 @@ fun CourseEditorScreen(
                     courseName = name.trim().ifEmpty { originalName.orEmpty() },
                     siblings = linkedSiblings,
                     syncSharedFields = syncSharedFields,
-                    onToggleSyncShared = { syncSharedFields = it },
+                    onToggleSyncShared = { if (!isTrashed) syncSharedFields = it },
                     onSelectSibling = if (activeCourseId != null) { sib ->
                         if (hasUnsavedChanges) {
                             pendingSwitchSiblingId = sib.id
@@ -2066,10 +2078,11 @@ fun CourseEditorScreen(
                             activeTemplateId = null
                         }
                     } else null,
-                    onUnlink = {
+                    onUnlink = if (isTrashed) null else ({
                         linkedGroupKey = null
                         explicitlyUnlinked = true
-                    }
+                    }),
+                    readOnly = isTrashed
                 )
             }
 
