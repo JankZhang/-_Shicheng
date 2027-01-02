@@ -396,6 +396,9 @@ object WidgetRenderer {
             mgr.updateAppWidget(appWidgetId, rv)
         }
         mgr.notifyAppWidgetViewDataChanged(ids, R.id.widget_list_view)
+        if (pref.calendarShowCourses) {
+            WidgetMidnightScheduler.scheduleNextCourseBoundaryRefresh(context)
+        }
     }
 
     internal suspend fun updateQuickAdd(
@@ -1172,6 +1175,21 @@ class WidgetActionReceiver : BroadcastReceiver() {
             app.container.widgetUpdateBus.refreshFocusWidgetOnly()
             context.startActivity(DeepLinkRouter.createLaunchIntent(context, DeepLinkRouter.ROUTE_FOCUS))
             return
+        }
+        if (intent.action == ACTION_FOCUS_STOP) {
+            val st = app.container.focusEngine.state.value
+            val isStakedCountdown = st.phase == FocusPhase.COUNTDOWN && st.activeStakeBeans > 0
+            val isGuardedFocus = st.phase == FocusPhase.FOCUSING || isStakedCountdown
+            if (isGuardedFocus) {
+                val elapsedSecs = (st.totalPhaseSeconds - st.displaySeconds)
+                    .coerceAtLeast(0)
+                    .coerceAtLeast(app.container.focusEngine.currentElapsedActiveSeconds())
+                if (elapsedSecs >= 60 || st.activeStakeBeans > 0) {
+                    app.container.widgetUpdateBus.refreshFocusWidgetOnly()
+                    context.startActivity(DeepLinkRouter.createLaunchIntent(context, DeepLinkRouter.ROUTE_FOCUS))
+                    return
+                }
+            }
         }
 
         val id = intent.getLongExtra(EXTRA_ID, -1L)

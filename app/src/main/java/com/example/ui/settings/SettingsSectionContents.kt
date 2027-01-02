@@ -247,6 +247,7 @@ private fun AppearanceSectionContent(vm: ShichengViewModel, prefs: AppPreference
 
 @Composable
 private fun CalendarDisplaySectionContent(vm: ShichengViewModel, prefs: AppPreferences) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var showRoutineSheet by remember { mutableStateOf(false) }
     val routineConfig = remember(prefs.dailyRoutineJson) {
@@ -269,6 +270,7 @@ private fun CalendarDisplaySectionContent(vm: ShichengViewModel, prefs: AppPrefe
     SettingsSwitchRow("日历中叠加显示课程表", "在月/周/日/日程视图中同步展示排课安排", prefs.calendarShowCourses) {
         scope.launch {
             vm.prefs.setCalendarShowCourses(it)
+            com.example.widgets.WidgetMidnightScheduler.scheduleNextCourseBoundaryRefreshAsync(context)
             vm.refreshWidgetsNow()
         }
     }

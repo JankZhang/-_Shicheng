@@ -21,6 +21,20 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.9.2",
+            versionCode = 246,
+            releaseTime = "2027-01-02 05:58",
+            headline = "第四十七轮全链路逻辑优化：专注小组件运行满 1 分钟停止拦截保护、子任务专注目标排除全生命周期保真、子任务顺延算法统一、放回待定草稿提醒清理、晨间暂不提示静音及议程小组件课程边界刷新",
+            items = listOf(
+                ChangelogItem("修复", "强化专注桌面小组件停止按钮保护：在 WidgetActionReceiver.onReceive 同步阶段实时核验已专注时长与押注状态，受保护专注运行满 60 秒或存在押注时点击「放弃/结束」改为拉起应用内专注页触发冷静挽留与「提前完成并记录」，杜绝长时间专注被静默丢弃"),
+                ChangelogItem("修复", "补齐子任务专注目标排除标记的全生命周期保真：物理删除子任务、单条/批量永久删除父任务及过期清理前先将含历史专注且生效的排除子任务固化至 focusGoalExcludedTaskIds；父任务转笔记时同步保留子任务继承排除；复制任务与子任务时镜像同步排除标记至偏好存储"),
+                ChangelogItem("优化", "任务编辑页子任务左滑、任务编辑页子任务长按菜单及任务主页子任务长按菜单 3 处顺延操作统一接入 TaskScheduleEngine.computeSwipePostponePlan，未来排期子任务按 +1 天顺延并动态展示目标日期，不再被反向拉回明天"),
+                ChangelogItem("修复", "任务编辑页「拖延解毒 → 放回待定」同步清理本地草稿 draftReminders 中依赖截止日的提醒项，避免界面残留旧提醒或在后续点击保存时将失效提醒重新写回数据库"),
+                ChangelogItem("修复", "晨间启动定时推送（RitualReminderWorker）新增 morningStartDismissedDateIso 当日校验，点击「今日暂不提示」后不再于设定时刻重复推送通知"),
+                ChangelogItem("优化", "今日议程小组件（updateTodayAgenda）在开启「日历中叠加显示课程表」时同步调度课程上下课边界刷新，设置页切换课程叠加开关亦即时重算边界闹钟，仅放置议程小组件也能准点切换上课状态")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.9.1",
             versionCode = 245,
             releaseTime = "2027-01-02 05:35",

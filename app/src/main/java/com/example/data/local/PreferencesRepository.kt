@@ -1757,7 +1757,11 @@ class PreferencesRepository(private val context: Context) {
         p[Keys.TASK_WOOP_PLANS_JSON] = obj.toString()
     }
 
-    suspend fun copyTaskMetadata(sourceTaskId: Long, targetTaskId: Long) = ds.edit { p ->
+    suspend fun copyTaskMetadata(
+        sourceTaskId: Long,
+        targetTaskId: Long,
+        excludedSubtaskNodeIds: Collection<Long> = emptyList()
+    ) = ds.edit { p ->
         if (sourceTaskId <= 0L || targetTaskId <= 0L || sourceTaskId == targetTaskId) return@edit
         val srcKey = sourceTaskId.toString()
         val dstKey = targetTaskId.toString()
@@ -1779,8 +1783,16 @@ class PreferencesRepository(private val context: Context) {
         }
 
         val excludedSet = p[Keys.FOCUS_GOAL_EXCLUDED_TASK_IDS] ?: emptySet()
-        if (srcKey in excludedSet) {
-            p[Keys.FOCUS_GOAL_EXCLUDED_TASK_IDS] = excludedSet + dstKey
+        val additions = buildList {
+            if (srcKey in excludedSet) add(dstKey)
+            excludedSubtaskNodeIds.forEach { nodeId ->
+                if (com.example.core.TaskDependencyEngine.isValidNodeId(nodeId)) {
+                    add(nodeId.toString())
+                }
+            }
+        }
+        if (additions.isNotEmpty()) {
+            p[Keys.FOCUS_GOAL_EXCLUDED_TASK_IDS] = excludedSet + additions
         }
     }
 
@@ -1869,7 +1881,8 @@ class PreferencesRepository(private val context: Context) {
     suspend fun pruneDeletedTaskPreferences(
         taskIds: Collection<Long>,
         subtaskNodeIds: Collection<Long> = emptyList(),
-        preserveFocusGoalExcludedNodeIds: Set<Long> = emptySet()
+        preserveFocusGoalExcludedNodeIds: Set<Long> = emptySet(),
+        addFocusGoalExcludedNodeIds: Set<Long> = emptySet()
     ) = ds.edit { p ->
         val taskIdSet = taskIds.filter { it > 0L }.toSet()
         val allNodeIds = buildSet {
@@ -1945,19 +1958,22 @@ class PreferencesRepository(private val context: Context) {
             }
         }
 
-        // 5. Focus goal excluded task/subtask IDs (preserve IDs still referenced by historical focus sessions)
-        val excludedSet = p[Keys.FOCUS_GOAL_EXCLUDED_TASK_IDS]
-        if (!excludedSet.isNullOrEmpty()) {
-            val prunableExcludedStrs = allNodeIds
-                .asSequence()
-                .filter { it !in preserveFocusGoalExcludedNodeIds }
-                .mapTo(HashSet(allNodeIds.size)) { it.toString() }
-            if (prunableExcludedStrs.isNotEmpty()) {
-                val keptExcluded = excludedSet.filterNotTo(LinkedHashSet()) { it in prunableExcludedStrs }
-                if (keptExcluded.size != excludedSet.size) {
-                    p[Keys.FOCUS_GOAL_EXCLUDED_TASK_IDS] = keptExcluded
-                }
+        // 5. Focus goal excluded task/subtask IDs (preserve IDs still referenced by historical focus sessions,
+        //    and materialize inherited/DB-only subtask exclusions before the subtask row is removed)
+        val currentExcluded = p[Keys.FOCUS_GOAL_EXCLUDED_TASK_IDS] ?: emptySet()
+        val prunableExcludedStrs = allNodeIds
+            .asSequence()
+            .filter { it !in preserveFocusGoalExcludedNodeIds && it !in addFocusGoalExcludedNodeIds }
+            .mapTo(HashSet(allNodeIds.size)) { it.toString() }
+        val nextExcluded = LinkedHashSet<String>(currentExcluded.size + addFocusGoalExcludedNodeIds.size)
+        currentExcluded.forEach { if (it !in prunableExcludedStrs) nextExcluded.add(it) }
+        addFocusGoalExcludedNodeIds.forEach { nodeId ->
+            if (com.example.core.TaskDependencyEngine.isValidNodeId(nodeId)) {
+                nextExcluded.add(nodeId.toString())
             }
+        }
+        if (nextExcluded != currentExcluded) {
+            p[Keys.FOCUS_GOAL_EXCLUDED_TASK_IDS] = nextExcluded
         }
     }
 

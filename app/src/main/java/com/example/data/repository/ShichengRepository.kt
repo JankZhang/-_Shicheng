@@ -523,7 +523,17 @@ class ShichengRepository(
             syncWeeklyBig3LinkedTaskIfApplicable(savedId, isDone = false, today = today)
             prefs.setTaskEstimatedPomodoros(savedId, 0)
             prefs.setTaskWoopPlan(savedId, "")
-            val hasFocusHistory = savedId in utilDao.getDistinctFocusSessionTaskIdsOnce()
+            val distinctFocusIds = utilDao.getDistinctFocusSessionTaskIdsOnce()
+            val excludedIds = prefs.getSnapshot().focusGoalExcludedTaskIds
+            if (savedId in excludedIds) {
+                subIds.forEach { subId ->
+                    val encodedSubId = FocusGoalFilter.encodeSubtaskFocusId(subId)
+                    if (encodedSubId in distinctFocusIds) {
+                        prefs.toggleTaskExcludedFromFocusGoal(encodedSubId, true)
+                    }
+                }
+            }
+            val hasFocusHistory = savedId in distinctFocusIds
             if (!hasFocusHistory) {
                 prefs.toggleTaskExcludedFromFocusGoal(savedId, false)
             }
@@ -616,7 +626,8 @@ class ShichengRepository(
 
     private suspend fun pruneDeletedTaskPreferencesPreservingFocusHistory(
         taskIds: Collection<Long>,
-        subtaskNodeIds: Collection<Long> = emptyList()
+        subtaskNodeIds: Collection<Long> = emptyList(),
+        excludedSubtaskNodeIdsBeforeDelete: Set<Long> = emptySet()
     ) {
         val candidateIds = buildSet {
             taskIds.forEach { if (it > 0L) add(it) }
@@ -627,10 +638,15 @@ class ShichengRepository(
             .asSequence()
             .filter { it in candidateIds }
             .toSet()
+        val materializeExcludedSubNodes = excludedSubtaskNodeIdsBeforeDelete
+            .asSequence()
+            .filter { it in referencedFocusNodeIds }
+            .toSet()
         prefs.pruneDeletedTaskPreferences(
             taskIds = taskIds,
             subtaskNodeIds = subtaskNodeIds,
-            preserveFocusGoalExcludedNodeIds = referencedFocusNodeIds
+            preserveFocusGoalExcludedNodeIds = referencedFocusNodeIds,
+            addFocusGoalExcludedNodeIds = materializeExcludedSubNodes
         )
     }
 
@@ -1093,6 +1109,8 @@ class ShichengRepository(
         val subtasks = taskDao.getSubtasksOnce(taskId)
         val reminders = taskDao.getRemindersForTaskOnce(taskId)
         val now = System.currentTimeMillis()
+        val origExcludedIds = prefs.getSnapshot().focusGoalExcludedTaskIds
+        val duplicatedExcludedSubNodeIds = mutableListOf<Long>()
         val newId = db.withTransaction {
             val inserted = taskDao.insertTask(
                 original.copy(
@@ -1108,16 +1126,21 @@ class ShichengRepository(
                 )
             )
             subtasks.forEach { s ->
-                taskDao.insertSubtask(
+                val subExcluded = s.excludeFromFocusGoal || FocusGoalFilter.encodeSubtaskFocusId(s.id) in origExcludedIds
+                val newSubId = taskDao.insertSubtask(
                     s.copy(
                         id = 0,
                         taskId = inserted,
                         isDone = false,
                         progress = 0,
+                        excludeFromFocusGoal = subExcluded,
                         createdAt = now,
                         updatedAt = now
                     )
                 )
+                if (subExcluded) {
+                    duplicatedExcludedSubNodeIds.add(FocusGoalFilter.encodeSubtaskFocusId(newSubId))
+                }
             }
             reminders.forEach { r ->
                 taskDao.insertReminder(r.copy(id = 0, taskId = inserted))
@@ -1125,7 +1148,11 @@ class ShichengRepository(
             inserted
         }
         if (!original.isNote) {
-            prefs.copyTaskMetadata(sourceTaskId = taskId, targetTaskId = newId)
+            prefs.copyTaskMetadata(
+                sourceTaskId = taskId,
+                targetTaskId = newId,
+                excludedSubtaskNodeIds = duplicatedExcludedSubNodeIds
+            )
         }
         val needsAlarms = !original.isNote && (
             reminders.isNotEmpty() ||
@@ -1296,7 +1323,8 @@ class ShichengRepository(
         val task = taskDao.getTaskById(taskId) ?: return
         val subs = taskDao.getSubtasksOnce(taskId)
         val subIds = subs.map { it.id }
-        val delayDays = if (forceImmediate) 0 else prefs.getSnapshot().trashPurgeDelayDays
+        val prefSnap = prefs.getSnapshot()
+        val delayDays = if (forceImmediate) 0 else prefSnap.trashPurgeDelayDays
         val now = System.currentTimeMillis()
         if (!task.isNote) {
             if (task.completedAt != null) {
@@ -1364,9 +1392,18 @@ class ShichengRepository(
                 }
             }
             atts.forEach { runCatching { File(it.filePath).delete() } }
+            val excludedIds = prefSnap.focusGoalExcludedTaskIds
+            val excludedSubNodeIds = subs.asSequence()
+                .filter { sub ->
+                    val encoded = FocusGoalFilter.encodeSubtaskFocusId(sub.id)
+                    sub.excludeFromFocusGoal || taskId in excludedIds || encoded in excludedIds
+                }
+                .map { FocusGoalFilter.encodeSubtaskFocusId(it.id) }
+                .toSet()
             pruneDeletedTaskPreferencesPreservingFocusHistory(
                 taskIds = listOf(taskId),
-                subtaskNodeIds = subIds.map { FocusGoalFilter.encodeSubtaskFocusId(it) }
+                subtaskNodeIds = subIds.map { FocusGoalFilter.encodeSubtaskFocusId(it) },
+                excludedSubtaskNodeIdsBeforeDelete = excludedSubNodeIds
             )
         }
         if (!task.isNote) {
@@ -1924,6 +1961,7 @@ class ShichengRepository(
         val todayIso = DateTimeUtil.today().toIsoString()
         val filesToDelete = mutableListOf<String>()
         val nodeIdsToPrune = mutableListOf<Long>()
+        val excludedSubNodeIdsToMaterialize = HashSet<Long>()
         val taskIdsProcessed = mutableListOf<Long>()
         val subtaskIdsToInvalidate = mutableListOf<Long>()
         val mitCandidates = mutableListOf<Pair<Long, String>>()
@@ -2004,7 +2042,14 @@ class ShichengRepository(
                     taskDao.deleteAttachmentsByTaskId(taskId)
                     taskDao.deleteTaskById(taskId)
                     nodeIdsToPrune.add(taskId)
-                    subIds.forEach { nodeIdsToPrune.add(FocusGoalFilter.encodeSubtaskFocusId(it)) }
+                    val parentExcluded = taskId in pref.focusGoalExcludedTaskIds
+                    taskSubs.forEach { sub ->
+                        val encoded = FocusGoalFilter.encodeSubtaskFocusId(sub.id)
+                        nodeIdsToPrune.add(encoded)
+                        if (sub.excludeFromFocusGoal || parentExcluded || encoded in pref.focusGoalExcludedTaskIds) {
+                            excludedSubNodeIdsToMaterialize.add(encoded)
+                        }
+                    }
                     timeboxesByTaskId[taskId]?.forEach { ev ->
                         timeboxIdsToDelete.add(ev.id)
                         timeboxIdsToInvalidate.add(ev.id)
@@ -2025,7 +2070,11 @@ class ShichengRepository(
         if (nodeIdsToPrune.isNotEmpty()) {
             val deletedTaskIds = nodeIdsToPrune.filter { it > 0L }
             val deletedSubNodeIds = nodeIdsToPrune.filter { it < 0L }
-            pruneDeletedTaskPreferencesPreservingFocusHistory(deletedTaskIds, deletedSubNodeIds)
+            pruneDeletedTaskPreferencesPreservingFocusHistory(
+                taskIds = deletedTaskIds,
+                subtaskNodeIds = deletedSubNodeIds,
+                excludedSubtaskNodeIdsBeforeDelete = excludedSubNodeIdsToMaterialize
+            )
         }
         recomputeDailyMitClearedState(todayIso)
         taskIdsProcessed.forEach { onSourceInvalidated("task", it) }
@@ -2378,6 +2427,8 @@ class ShichengRepository(
         if (!isParentTaskEditableForSubtask(src.taskId)) return null
         val now = System.currentTimeMillis()
         val existing = taskDao.getSubtasksOnce(src.taskId)
+        val srcExcluded = src.excludeFromFocusGoal ||
+            FocusGoalFilter.encodeSubtaskFocusId(src.id) in prefs.getSnapshot().focusGoalExcludedTaskIds
         val newId = db.withTransaction {
             val inserted = taskDao.insertSubtask(
                 src.copy(
@@ -2385,6 +2436,7 @@ class ShichengRepository(
                     title = "${src.title}（副本）",
                     isDone = false,
                     progress = 0,
+                    excludeFromFocusGoal = srcExcluded,
                     sortOrder = existing.size,
                     createdAt = now,
                     updatedAt = now
@@ -2392,6 +2444,9 @@ class ShichengRepository(
             )
             taskDao.touchTaskUpdatedAt(src.taskId, now)
             inserted
+        }
+        if (srcExcluded) {
+            prefs.toggleTaskExcludedFromFocusGoal(FocusGoalFilter.encodeSubtaskFocusId(newId), true)
         }
         val needsAlarms = !src.reminderTimeHm.isNullOrBlank() || src.remindersCsv.isNotBlank()
         if (needsAlarms) onDataMutated() else onDataMutatedNoAlarms()
@@ -2404,6 +2459,9 @@ class ShichengRepository(
         if (!isParentTaskEditableForSubtask(parentTaskId)) return
         val now = System.currentTimeMillis()
         val todayIso = DateTimeUtil.today().toIsoString()
+        val encodedSubId = FocusGoalFilter.encodeSubtaskFocusId(id)
+        val excludedIds = prefs.getSnapshot().focusGoalExcludedTaskIds
+        val wasExcluded = sub.excludeFromFocusGoal || parentTaskId in excludedIds || encodedSubId in excludedIds
         if (sub.isDone) {
             recordMitCompletionsIfApplicable(
                 listOf(MitTargetId.forSubtask(id) to sub.title),
@@ -2416,7 +2474,8 @@ class ShichengRepository(
         }
         pruneDeletedTaskPreferencesPreservingFocusHistory(
             taskIds = emptyList(),
-            subtaskNodeIds = listOf(FocusGoalFilter.encodeSubtaskFocusId(id))
+            subtaskNodeIds = listOf(encodedSubId),
+            excludedSubtaskNodeIdsBeforeDelete = if (wasExcluded) setOf(encodedSubId) else emptySet()
         )
         if (!sub.isDone) {
             prefs.removeTaskFromDailyMitAndDomino(
@@ -4367,13 +4426,15 @@ class ShichengRepository(
 
     // --- Delayed Purge Expiration & Recovery ---
     suspend fun purgeExpiredHiddenItems(overrideDelayDays: Int? = null): Int {
-        val delayDays = (overrideDelayDays ?: prefs.getSnapshot().trashPurgeDelayDays).coerceIn(0, 90)
+        val prefSnap = prefs.getSnapshot()
+        val delayDays = (overrideDelayDays ?: prefSnap.trashPurgeDelayDays).coerceIn(0, 90)
         val now = System.currentTimeMillis()
         val cutoff = if (delayDays <= 0) Long.MAX_VALUE else now - delayDays * 86_400_000L
         var removed = 0
 
         val hiddenTasks = taskDao.getHiddenPurgedTasksOnce().filter { (it.purgedAt ?: 0L) <= cutoff }
         val removedPrereqNodeIds = mutableListOf<Long>()
+        val excludedSubNodeIdsToMaterialize = HashSet<Long>()
         val attachmentPathsToDelete = mutableListOf<String>()
         val deletedLinkedTimeboxIds = mutableSetOf<Long>()
         if (hiddenTasks.isNotEmpty()) {
@@ -4394,9 +4455,16 @@ class ShichengRepository(
                             )
                         )
                     }
-                    val subIds = subtasksByTaskId[t.id]?.map { it.id }.orEmpty()
+                    val taskSubs = subtasksByTaskId[t.id].orEmpty()
+                    val parentExcluded = t.id in prefSnap.focusGoalExcludedTaskIds
                     removedPrereqNodeIds.add(t.id)
-                    subIds.forEach { removedPrereqNodeIds.add(FocusGoalFilter.encodeSubtaskFocusId(it)) }
+                    taskSubs.forEach { sub ->
+                        val encoded = FocusGoalFilter.encodeSubtaskFocusId(sub.id)
+                        removedPrereqNodeIds.add(encoded)
+                        if (sub.excludeFromFocusGoal || parentExcluded || encoded in prefSnap.focusGoalExcludedTaskIds) {
+                            excludedSubNodeIdsToMaterialize.add(encoded)
+                        }
+                    }
                     attachmentsByTaskId[t.id]?.forEach { attachmentPathsToDelete.add(it.filePath) }
                     taskDao.deleteSubtasksByTaskId(t.id)
                     taskDao.deleteRemindersByTaskId(t.id)
@@ -4417,7 +4485,11 @@ class ShichengRepository(
         if (removedPrereqNodeIds.isNotEmpty()) {
             val purgedTaskIds = removedPrereqNodeIds.filter { it > 0L }
             val purgedSubNodeIds = removedPrereqNodeIds.filter { it < 0L }
-            pruneDeletedTaskPreferencesPreservingFocusHistory(purgedTaskIds, purgedSubNodeIds)
+            pruneDeletedTaskPreferencesPreservingFocusHistory(
+                taskIds = purgedTaskIds,
+                subtaskNodeIds = purgedSubNodeIds,
+                excludedSubtaskNodeIdsBeforeDelete = excludedSubNodeIdsToMaterialize
+            )
         }
 
         val hiddenEvents = calDao.getHiddenPurgedEventsOnce()

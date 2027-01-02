@@ -4468,22 +4468,34 @@ fun TasksHomeScreen(
                             )
                         }
                     )
+                    val postponePlan = com.example.core.TaskScheduleEngine.computeSwipePostponePlan(
+                        currentDueAt = sub.dueAt,
+                        currentIsAllDay = sub.isAllDay,
+                        today = today
+                    )
                     ListItem(
-                        headlineContent = { Text("推迟至明天") },
+                        headlineContent = {
+                            Text(
+                                if (postponePlan.isTomorrow) "推迟至明天"
+                                else "顺延至 ${postponePlan.targetDate.month}/${postponePlan.targetDate.day}"
+                            )
+                        },
                         leadingContent = { Icon(Icons.Default.Schedule, contentDescription = null) },
                         modifier = Modifier.clickable {
                             subtaskActionTarget = null
-                            val tomorrow = today.plusDays(1)
-                            val targetIsAllDay = if (sub.dueAt == null) true else sub.isAllDay
-                            val targetMs = if (sub.dueAt != null && !sub.isAllDay) {
-                                val hm = DateTimeUtil.timeFromMillis(sub.dueAt)
-                                tomorrow.toMillisAt(hm.hour, hm.minute)
-                            } else {
-                                tomorrow.toMillisAt(9, 0)
-                            }
                             scope.launch {
-                                vm.repo.updateSubtask(sub.copy(dueAt = targetMs, isAllDay = targetIsAllDay))
-                                vm.showMessage("已推迟至明天：${sub.title}")
+                                vm.repo.updateSubtask(
+                                    sub.copy(
+                                        dueAt = postponePlan.targetDueAtMillis,
+                                        isAllDay = postponePlan.targetIsAllDay
+                                    )
+                                )
+                                val toast = if (postponePlan.isTomorrow) {
+                                    "已推迟至明天：${sub.title}"
+                                } else {
+                                    "已顺延至 ${postponePlan.targetDate.month}/${postponePlan.targetDate.day}：${sub.title}"
+                                }
+                                vm.showMessage(toast)
                             }
                         }
                     )

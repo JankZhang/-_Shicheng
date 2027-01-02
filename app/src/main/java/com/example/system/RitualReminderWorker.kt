@@ -280,7 +280,11 @@ class RitualReminderWorker(
 
         when (kind) {
             RitualReminderScheduler.KIND_MORNING -> {
-                if (prefs.morningReminderEnabled && prefs.morningEnergyDateIso != todayIso) {
+                if (
+                    prefs.morningReminderEnabled &&
+                    prefs.morningEnergyDateIso != todayIso &&
+                    prefs.morningStartDismissedDateIso != todayIso
+                ) {
                     postNotification(
                         notifId = RitualReminderScheduler.notificationIdFor(kind),
                         title = "🌅 早上好，30 秒定调今天",
