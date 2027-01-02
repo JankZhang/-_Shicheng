@@ -1103,21 +1103,33 @@ fun TodayMitPickerSheet(
     }
     val lockedCount = lockedDoneItems.size + lockedDeletedSnapshots.size
     val maxEditable = (3 - lockedCount).coerceAtLeast(0)
-    val editableCandidates = remember(candidateTasks, lockedIds) {
-        candidateTasks.filterNot { it.isNote || it.id in lockedIds || it.status == TaskStatus.DONE }
+    val selectableSubtasksByTask = remember(candidateTasks, subtasksByTask, lockedIds) {
+        candidateTasks
+            .filterNot { it.isNote }
+            .associate { task ->
+                val subs = subtasksByTask[task.id].orEmpty()
+                    .filter { !it.isDone && MitTargetId.forSubtask(it.id) !in lockedIds }
+                    .sortedBy { it.sortOrder }
+                task.id to subs
+            }
     }
-    val selectableSubtasksByTask = remember(editableCandidates, subtasksByTask, lockedIds) {
-        editableCandidates.associate { task ->
-            val subs = subtasksByTask[task.id].orEmpty()
-                .filter { !it.isDone && MitTargetId.forSubtask(it.id) !in lockedIds }
-                .sortedBy { it.sortOrder }
-            task.id to subs
+    val pickableParentIds = remember(candidateTasks, lockedIds) {
+        candidateTasks
+            .filter { !it.isNote && it.status == TaskStatus.TODO && it.id !in lockedIds }
+            .map { it.id }
+            .toSet()
+    }
+    val editableCandidates = remember(candidateTasks, pickableParentIds, selectableSubtasksByTask) {
+        candidateTasks.filter { task ->
+            task.id in pickableParentIds || selectableSubtasksByTask[task.id].orEmpty().isNotEmpty()
         }
     }
-    val validEditableCandidateIds = remember(editableCandidates, selectableSubtasksByTask) {
+    val validEditableCandidateIds = remember(editableCandidates, pickableParentIds, selectableSubtasksByTask) {
         buildSet {
             editableCandidates.forEach { task ->
-                add(task.id)
+                if (task.id in pickableParentIds) {
+                    add(task.id)
+                }
                 selectableSubtasksByTask[task.id].orEmpty().forEach { sub ->
                     add(MitTargetId.forSubtask(sub.id))
                 }
@@ -1133,11 +1145,13 @@ fun TodayMitPickerSheet(
     var selectedEditableIds by remember(initialSelectedIds, lockedIds, maxEditable) {
         mutableStateOf(validInitialEditableIds)
     }
-    val expandedParentIds = remember(validInitialEditableIds, selectableSubtasksByTask) {
+    val expandedParentIds = remember(validInitialEditableIds, selectableSubtasksByTask, pickableParentIds) {
         mutableStateMapOf<Long, Boolean>().apply {
             val selectedSet = validInitialEditableIds.toSet()
             selectableSubtasksByTask.forEach { (taskId, subs) ->
-                if (subs.any { MitTargetId.forSubtask(it.id) in selectedSet }) {
+                if (subs.any { MitTargetId.forSubtask(it.id) in selectedSet } ||
+                    (taskId !in pickableParentIds && subs.isNotEmpty())
+                ) {
                     put(taskId, true)
                 }
             }
@@ -1320,8 +1334,9 @@ fun TodayMitPickerSheet(
 
                     if (maxEditable > 0) {
                         items(editableCandidates, key = { it.id }) { task ->
-                            val picked = task.id in selectedEditableIds
-                            val disabled = !picked && selectedEditableIds.size >= maxEditable
+                            val canPickParent = task.id in pickableParentIds
+                            val picked = canPickParent && task.id in selectedEditableIds
+                            val disabled = canPickParent && !picked && selectedEditableIds.size >= maxEditable
                             val taskSubs = selectableSubtasksByTask[task.id].orEmpty()
                             val selectedSubCount = taskSubs.count { MitTargetId.forSubtask(it.id) in selectedEditableIds }
                             val isExpanded = expandedParentIds[task.id] == true
@@ -1335,10 +1350,16 @@ fun TodayMitPickerSheet(
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(14.dp))
                                         .clickable(enabled = !disabled) {
-                                            selectedEditableIds = if (picked) {
-                                                selectedEditableIds - task.id
+                                            if (!canPickParent) {
+                                                if (taskSubs.isNotEmpty()) {
+                                                    expandedParentIds[task.id] = !isExpanded
+                                                }
                                             } else {
-                                                (selectedEditableIds + task.id).take(maxEditable)
+                                                selectedEditableIds = if (picked) {
+                                                    selectedEditableIds - task.id
+                                                } else {
+                                                    (selectedEditableIds + task.id).take(maxEditable)
+                                                }
                                             }
                                         }
                                         .testTag("mit_picker_task_${task.id}")
@@ -1351,24 +1372,41 @@ fun TodayMitPickerSheet(
                                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
                                         Icon(
-                                            imageVector = if (picked) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                                            imageVector = when {
+                                                !canPickParent -> Icons.Default.Lock
+                                                picked -> Icons.Default.CheckCircle
+                                                else -> Icons.Default.RadioButtonUnchecked
+                                            },
                                             contentDescription = null,
-                                            tint = if (picked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                            tint = when {
+                                                !canPickParent -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                                picked -> MaterialTheme.colorScheme.primary
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
                                         )
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 text = task.title.ifBlank { "(无标题)" },
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (canPickParent) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
-                                            task.dueAt?.let { due ->
+                                            if (!canPickParent) {
                                                 Text(
-                                                    text = DateTimeUtil.formatTaskDue(due, task.isAllDay),
+                                                    text = if (task.status == TaskStatus.DONE) "父任务已完成 · 展开选择未完成子任务" else "父任务已锁定 · 展开选择未完成子任务",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
+                                            } else {
+                                                task.dueAt?.let { due ->
+                                                    Text(
+                                                        text = DateTimeUtil.formatTaskDue(due, task.isAllDay),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
                                             }
                                         }
                                         if (taskSubs.isNotEmpty()) {

@@ -970,9 +970,6 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setDailyMit(dateIso: String, taskIds: List<Long>) = ds.edit { p ->
         p[Keys.DAILY_MIT_DATE_ISO] = dateIso
         p[Keys.DAILY_MIT_TASK_IDS_CSV] = taskIds.distinct().take(3).joinToString(",")
-        if (p[Keys.DAILY_MIT_CLEARED_DATE_ISO] == dateIso) {
-            p[Keys.DAILY_MIT_CLEARED_DATE_ISO] = ""
-        }
     }
 
     suspend fun recordDailyMitDoneSnapshots(
@@ -1013,14 +1010,24 @@ class PreferencesRepository(private val context: Context) {
         val existingArr = runCatching { org.json.JSONArray(p[Keys.DAILY_MIT_DONE_SNAPSHOTS_JSON] ?: "[]") }
             .getOrElse { org.json.JSONArray() }
         val nextArr = org.json.JSONArray()
+        var removedFromSnapshots = false
         for (i in 0 until existingArr.length()) {
             val o = existingArr.optJSONObject(i) ?: continue
-            if (o.optString("dateIso") == dateIso && o.optLong("taskId", 0L) != taskId) {
-                nextArr.put(o)
+            if (o.optString("dateIso") == dateIso) {
+                if (o.optLong("taskId", 0L) == taskId) {
+                    removedFromSnapshots = true
+                } else {
+                    nextArr.put(o)
+                }
             }
         }
         p[Keys.DAILY_MIT_DONE_SNAPSHOTS_JSON] = nextArr.toString()
-        if (p[Keys.DAILY_MIT_CLEARED_DATE_ISO] == dateIso) {
+        val isTodayMit = p[Keys.DAILY_MIT_DATE_ISO] == dateIso &&
+            (p[Keys.DAILY_MIT_TASK_IDS_CSV] ?: "")
+                .split(",")
+                .mapNotNull { it.trim().toLongOrNull() }
+                .any { it == taskId }
+        if ((removedFromSnapshots || isTodayMit) && p[Keys.DAILY_MIT_CLEARED_DATE_ISO] == dateIso) {
             p[Keys.DAILY_MIT_CLEARED_DATE_ISO] = ""
         }
     }

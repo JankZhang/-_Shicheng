@@ -134,7 +134,7 @@ object CompletedTaskLedger {
                     subtaskId = sub.id,
                     title = sub.title.ifBlank { "(无标题子任务)" },
                     parentTitle = parent.title.ifBlank { "(无标题)" },
-                    isDone = sub.isDone || parent.status == TaskStatus.DONE || rawId in doneSnapshotIds,
+                    isDone = sub.isDone || rawId in doneSnapshotIds,
                     priority = if (subEffectivePriority != TaskPriority.NONE) subEffectivePriority else parent.effectivePriority(),
                     dueAt = sub.dueAt ?: parent.dueAt,
                     isAllDay = if (sub.dueAt != null) sub.isAllDay else parent.isAllDay

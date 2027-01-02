@@ -198,7 +198,6 @@ fun StatsScreen(
 
     val today by vm.currentDate.collectAsStateWithLifecycle()
     val currentYear = today.year
-    var selectedYear by rememberSaveable { mutableIntStateOf(currentYear) }
     var granularityName by rememberSaveable {
         mutableStateOf(
             when {
@@ -302,8 +301,6 @@ fun StatsScreen(
     val taskEstimatedPomos = remember(prefs.taskEstimatedPomodorosJson) {
         MotivationAdvancedEngine.parseTaskEstimatedPomodoros(prefs.taskEstimatedPomodorosJson)
     }
-    var journalYear by rememberSaveable { mutableIntStateOf(today.year) }
-    var journalMonth by rememberSaveable { mutableIntStateOf(today.month) }
     val timeCapsules = remember(prefs.timeCapsulesJson) {
         com.example.core.MomentumProEngine.parseTimeCapsules(prefs.timeCapsulesJson)
     }
@@ -325,18 +322,10 @@ fun StatsScreen(
         )
     }
 
-    LaunchedEffect(granularity, activeRange.startDate) {
-        when (granularity) {
-            StatsPeriodGranularity.MONTH -> {
-                journalYear = activeRange.startDate.year
-                journalMonth = activeRange.startDate.month
-            }
-            StatsPeriodGranularity.YEAR -> {
-                selectedYear = activeRange.startDate.year
-            }
-            else -> Unit
-        }
-    }
+    val selectedYear = if (granularity == StatsPeriodGranularity.YEAR) activeRange.startDate.year else currentYear
+    val journalYear = if (granularity == StatsPeriodGranularity.MONTH) activeRange.startDate.year else today.year
+    val journalMonth = if (granularity == StatsPeriodGranularity.MONTH) activeRange.startDate.month else today.month
+    val weeklyReviewAnchorDate = if (granularity == StatsPeriodGranularity.WEEK) activeRange.startDate else today
 
     // Decoupled stats keys: range-independent aggregates stay cached across day/week/month/year navigation
     val baseStatsKey = remember(
@@ -474,7 +463,7 @@ fun StatsScreen(
         initialValue = null,
         key1 = needWeeklyReview,
         key2 = baseStatsKey,
-        key3 = prefs.focusAbortReasonsJson
+        key3 = weeklyReviewAnchorDate to prefs.focusAbortReasonsJson
     ) {
         if (!needWeeklyReview) return@produceState
         value = withContext(Dispatchers.Default) {
@@ -486,7 +475,7 @@ fun StatsScreen(
                 shieldDatesCsv = prefs.streakShieldDatesCsv,
                 abortReasonsJson = prefs.focusAbortReasonsJson,
                 weekStartDay = prefs.weekStartDay,
-                today = today,
+                today = weeklyReviewAnchorDate,
                 habits = habits,
                 completedRecords = completedTaskRecords
             )
@@ -756,7 +745,11 @@ fun StatsScreen(
                         updateGranularity(next)
                     }
                 },
-                onPrevPeriod = { periodOffset-- },
+                onPrevPeriod = {
+                    if (granularity != StatsPeriodGranularity.YEAR || selectedYear > 2000) {
+                        periodOffset--
+                    }
+                },
                 onNextPeriod = { if (periodOffset < 0) periodOffset++ },
                 onJumpCurrent = { periodOffset = 0 }
             )
@@ -908,14 +901,14 @@ fun StatsScreen(
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         IconButton(
                                             enabled = selectedYear > 2000,
-                                            onClick = { selectedYear-- }
+                                            onClick = { if (selectedYear > 2000) periodOffset-- }
                                         ) {
                                             Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "上一年")
                                         }
                                         Text("${selectedYear}年", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                         IconButton(
-                                            enabled = selectedYear < currentYear,
-                                            onClick = { selectedYear++ }
+                                            enabled = periodOffset < 0,
+                                            onClick = { if (periodOffset < 0) periodOffset++ }
                                         ) {
                                             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "下一年")
                                         }
@@ -975,10 +968,10 @@ fun StatsScreen(
                         StatsPeriodGranularity.DAY -> {
                             CollapsibleStatsCard(
                                 id = StatsSectionId.LIGHT_SCROLL,
-                                title = "本周拾光画卷 · 专注微光",
+                                title = if (activeRange.isCurrentPeriod) "本周拾光画卷 · 专注微光" else "${activeRange.label}拾光画卷 · 专注微光",
                                 icon = Icons.Default.AutoAwesome,
                                 accent = BrandAmber,
-                                summaryBadge = "本周画卷",
+                                summaryBadge = if (activeRange.isCurrentPeriod) "本周画卷" else "${activeRange.label}画卷",
                                 isExpanded = expandedSections[StatsSectionId.LIGHT_SCROLL] != false,
                                 onToggle = {
                                     expandedSections[StatsSectionId.LIGHT_SCROLL] =
@@ -987,7 +980,7 @@ fun StatsScreen(
                             ) {
                                 FocusLightScrollCard(
                                     sessions = focusSessions,
-                                    today = today,
+                                    today = activeRange.endDate,
                                     defaultMonthScope = false
                                 )
                             }
@@ -1020,7 +1013,7 @@ fun StatsScreen(
                                 icon = Icons.Default.MarkEmailRead,
                                 accent = BrandIndigo,
                                 summaryBadge = wrBundle?.let { (gp, wl) ->
-                                    gp.bestBucket?.let { "⭐ ${it.label}最强" } ?: "本周 ${wl.activeDisciplineDays}/7天"
+                                    gp.bestBucket?.let { "⭐ ${it.label}最强" } ?: "${activeRange.label} ${wl.activeDisciplineDays}/7天"
                                 } ?: "生成中…",
                                 isExpanded = expandedSections[StatsSectionId.WEEKLY_REVIEW] == true,
                                 onToggle = {
@@ -1048,10 +1041,10 @@ fun StatsScreen(
 
                             CollapsibleStatsCard(
                                 id = StatsSectionId.LIGHT_SCROLL,
-                                title = "本周拾光画卷 · 专注微光",
+                                title = "${activeRange.label}拾光画卷 · 专注微光",
                                 icon = Icons.Default.AutoAwesome,
                                 accent = BrandAmber,
-                                summaryBadge = "本周画卷",
+                                summaryBadge = "${activeRange.label}画卷",
                                 isExpanded = expandedSections[StatsSectionId.LIGHT_SCROLL] == true,
                                 onToggle = {
                                     expandedSections[StatsSectionId.LIGHT_SCROLL] =
@@ -1060,8 +1053,10 @@ fun StatsScreen(
                             ) {
                                 FocusLightScrollCard(
                                     sessions = focusSessions,
-                                    today = today,
-                                    defaultMonthScope = false
+                                    today = activeRange.startDate,
+                                    defaultMonthScope = false,
+                                    customWeekRange = activeRange.startDate to activeRange.endDate,
+                                    customWeekLabel = activeRange.label
                                 )
                             }
                         }
@@ -1087,27 +1082,15 @@ fun StatsScreen(
                                         !(expandedSections[StatsSectionId.MONTHLY_JOURNAL_AND_CAPSULES] == true)
                                 }
                             ) {
-                                val canGoNextMonth = journalYear < today.year || (journalYear == today.year && journalMonth < today.month)
+                                val canGoNextMonth = periodOffset < 0
                                 if (mj != null) {
                                     MonthlyJournalCard(
                                         summary = mj,
                                         canGoNextMonth = canGoNextMonth,
-                                        onPrevMonth = {
-                                            if (journalMonth == 1) {
-                                                journalYear -= 1
-                                                journalMonth = 12
-                                            } else {
-                                                journalMonth -= 1
-                                            }
-                                        },
+                                        onPrevMonth = { periodOffset -= 1 },
                                         onNextMonth = {
-                                            if (canGoNextMonth) {
-                                                if (journalMonth == 12) {
-                                                    journalYear += 1
-                                                    journalMonth = 1
-                                                } else {
-                                                    journalMonth += 1
-                                                }
+                                            if (periodOffset < 0) {
+                                                periodOffset += 1
                                             }
                                         },
                                         onShareJournal = {
@@ -1244,10 +1227,10 @@ fun StatsScreen(
 
                             CollapsibleStatsCard(
                                 id = StatsSectionId.LIGHT_SCROLL,
-                                title = "本月拾光画卷 · 专注微光",
+                                title = "${activeRange.label}拾光画卷 · 专注微光",
                                 icon = Icons.Default.AutoAwesome,
                                 accent = BrandAmber,
-                                summaryBadge = "本月画卷",
+                                summaryBadge = "${activeRange.label}画卷",
                                 isExpanded = expandedSections[StatsSectionId.LIGHT_SCROLL] == true,
                                 onToggle = {
                                     expandedSections[StatsSectionId.LIGHT_SCROLL] =
@@ -1256,7 +1239,7 @@ fun StatsScreen(
                             ) {
                                 FocusLightScrollCard(
                                     sessions = focusSessions,
-                                    today = today,
+                                    today = activeRange.startDate,
                                     defaultMonthScope = true
                                 )
                             }

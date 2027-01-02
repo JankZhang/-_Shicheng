@@ -223,21 +223,43 @@ fun MorningStartSheet(
     }
     val lockedCount = lockedDoneItems.size + lockedDeletedSnapshots.size
     val maxEditable = (3 - lockedCount).coerceAtLeast(0)
-    val undoneCandidates = remember(candidateTasks, lockedIds) {
-        candidateTasks.filter { !it.isNote && it.status == TaskStatus.TODO && it.id !in lockedIds }.take(16)
+    val initialEditableSet = remember(initialMitIds, lockedIds) {
+        initialMitIds.filter { it !in lockedIds }.toSet()
     }
-    val selectableSubtasksByTask = remember(undoneCandidates, subtasksByTask, lockedIds) {
-        undoneCandidates.associate { task ->
-            val subs = subtasksByTask[task.id].orEmpty()
-                .filter { !it.isDone && MitTargetId.forSubtask(it.id) !in lockedIds }
-                .sortedBy { it.sortOrder }
-            task.id to subs
+    val selectableSubtasksByTask = remember(candidateTasks, subtasksByTask, lockedIds) {
+        candidateTasks
+            .filterNot { it.isNote }
+            .associate { task ->
+                val subs = subtasksByTask[task.id].orEmpty()
+                    .filter { !it.isDone && MitTargetId.forSubtask(it.id) !in lockedIds }
+                    .sortedBy { it.sortOrder }
+                task.id to subs
+            }
+    }
+    val pickableParentIds = remember(candidateTasks, lockedIds) {
+        candidateTasks
+            .filter { !it.isNote && it.status == TaskStatus.TODO && it.id !in lockedIds }
+            .map { it.id }
+            .toSet()
+    }
+    val undoneCandidates = remember(candidateTasks, pickableParentIds, selectableSubtasksByTask, initialEditableSet) {
+        val eligible = candidateTasks.filter { task ->
+            task.id in pickableParentIds || selectableSubtasksByTask[task.id].orEmpty().isNotEmpty()
         }
+        val mustKeep = eligible.filter { task ->
+            task.id in initialEditableSet ||
+                selectableSubtasksByTask[task.id].orEmpty().any { MitTargetId.forSubtask(it.id) in initialEditableSet }
+        }
+        val mustKeepIds = mustKeep.map { it.id }.toSet()
+        val remainingLimit = (16 - mustKeep.size).coerceAtLeast(0)
+        mustKeep + eligible.filter { it.id !in mustKeepIds }.take(remainingLimit)
     }
-    val validEditableCandidateIds = remember(undoneCandidates, selectableSubtasksByTask) {
+    val validEditableCandidateIds = remember(undoneCandidates, pickableParentIds, selectableSubtasksByTask) {
         buildSet {
             undoneCandidates.forEach { task ->
-                add(task.id)
+                if (task.id in pickableParentIds) {
+                    add(task.id)
+                }
                 selectableSubtasksByTask[task.id].orEmpty().forEach { sub ->
                     add(MitTargetId.forSubtask(sub.id))
                 }
@@ -254,11 +276,13 @@ fun MorningStartSheet(
             )
         }
     }
-    val expandedParentIds = remember(initialMitIds, selectableSubtasksByTask) {
+    val expandedParentIds = remember(initialMitIds, selectableSubtasksByTask, pickableParentIds) {
         mutableStateMapOf<Long, Boolean>().apply {
             val initSet = initialMitIds.toSet()
             selectableSubtasksByTask.forEach { (taskId, subs) ->
-                if (subs.any { MitTargetId.forSubtask(it.id) in initSet }) {
+                if (subs.any { MitTargetId.forSubtask(it.id) in initSet } ||
+                    (taskId !in pickableParentIds && subs.isNotEmpty())
+                ) {
                     put(taskId, true)
                 }
             }
@@ -563,7 +587,8 @@ fun MorningStartSheet(
                             }
                         }
                         items(undoneCandidates, key = { it.id }) { task ->
-                            val picked = task.id in selectedEditableIds
+                            val canPickParent = task.id in pickableParentIds
+                            val picked = canPickParent && task.id in selectedEditableIds
                             val taskSubs = selectableSubtasksByTask[task.id].orEmpty()
                             val selectedSubCount = taskSubs.count { MitTargetId.forSubtask(it.id) in selectedEditableIds }
                             val isExpanded = expandedParentIds[task.id] == true
@@ -576,7 +601,11 @@ fun MorningStartSheet(
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
                                         .clickable {
-                                            if (picked) {
+                                            if (!canPickParent) {
+                                                if (taskSubs.isNotEmpty()) {
+                                                    expandedParentIds[task.id] = !isExpanded
+                                                }
+                                            } else if (picked) {
                                                 selectedEditableIds.remove(task.id)
                                             } else if (selectedEditableIds.size < maxEditable) {
                                                 selectedEditableIds.add(task.id)
@@ -592,15 +621,24 @@ fun MorningStartSheet(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Icon(
-                                            imageVector = if (picked) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                                            imageVector = when {
+                                                !canPickParent -> Icons.Default.Lock
+                                                picked -> Icons.Default.CheckCircle
+                                                else -> Icons.Default.RadioButtonUnchecked
+                                            },
                                             contentDescription = null,
-                                            tint = if (picked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            tint = when {
+                                                !canPickParent -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                                picked -> MaterialTheme.colorScheme.primary
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
                                             modifier = Modifier.size(18.dp)
                                         )
                                         Text(
                                             text = task.title.ifBlank { "(无标题)" },
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (canPickParent) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f)

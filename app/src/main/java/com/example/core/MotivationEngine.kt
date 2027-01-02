@@ -416,10 +416,12 @@ object MotivationEngine {
     fun buildLightScrollNodes(
         sessions: List<FocusSessionEntity>,
         isMonthScope: Boolean,
-        today: DateYmd = DateTimeUtil.today()
+        today: DateYmd = DateTimeUtil.today(),
+        rangeStartOverride: DateYmd? = null,
+        rangeEndOverride: DateYmd? = null
     ): List<LightScrollNode> {
-        val rangeStart = if (isMonthScope) DateYmd(today.year, today.month, 1) else today.plusDays(-6)
-        val rangeEnd = if (isMonthScope) {
+        val rangeStart = rangeStartOverride ?: if (isMonthScope) DateYmd(today.year, today.month, 1) else today.plusDays(-6)
+        val rangeEnd = rangeEndOverride ?: if (isMonthScope) {
             val daysInMonth = DateTimeUtil.daysInMonth(today.year, today.month)
             DateYmd(today.year, today.month, daysInMonth)
         } else {

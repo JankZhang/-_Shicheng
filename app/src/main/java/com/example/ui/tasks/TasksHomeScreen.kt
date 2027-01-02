@@ -3745,10 +3745,14 @@ fun TasksHomeScreen(
                 recurringDeleteTarget = null
                 val instDate = target.dueAt?.let { DateTimeUtil.fromMillis(it) } ?: DateTimeUtil.today()
                 scope.launch {
-                    val (ok, msg) = vm.repo.deleteRecurringTaskScope(target.id, instDate, scopeInt)
-                    if (!ok && msg != null) vm.showMessage(msg)
-                    else if (msg != null) vm.showMessage(msg)
-                    else vm.showMessage("已删除重复任务")
+                    val res = vm.repo.deleteRecurringTaskScope(target.id, instDate, scopeInt)
+                    if (res.trashedSnapshot != null) {
+                        vm.showUndo(res.trashedSnapshot)
+                    } else if (res.message != null) {
+                        vm.showMessage(res.message)
+                    } else if (res.ok) {
+                        vm.showMessage("已删除重复任务")
+                    }
                 }
             }
         )
@@ -3773,14 +3777,16 @@ fun TasksHomeScreen(
     }
 
     if (showMitPickerSheet) {
-        val candidates = remember(tasks, mitHighlightTaskIdsToday) {
+        val candidates = remember(tasks, subtasksByTask, mitHighlightTaskIdsToday) {
             tasks
-                .filter {
-                    !it.isNote &&
-                        (it.status == TaskStatus.TODO || it.id in mitHighlightTaskIdsToday) &&
-                        it.status != TaskStatus.ARCHIVED &&
-                        it.status != TaskStatus.TRASHED &&
-                        it.status != TaskStatus.PURGED_HIDDEN
+                .filter { task ->
+                    !task.isNote &&
+                        task.status != TaskStatus.ARCHIVED &&
+                        task.status != TaskStatus.TRASHED &&
+                        task.status != TaskStatus.PURGED_HIDDEN &&
+                        (task.status == TaskStatus.TODO ||
+                            task.id in mitHighlightTaskIdsToday ||
+                            subtasksByTask[task.id].orEmpty().any { !it.isDone })
                 }
                 .sortedWith(
                     compareByDescending<TaskEntity> { it.id in mitHighlightTaskIdsToday }
@@ -3810,7 +3816,7 @@ fun TasksHomeScreen(
             onConfirmSelection = { ids ->
                 showMitPickerSheet = false
                 scope.launch {
-                    vm.prefs.setDailyMit(todayIso, ids)
+                    vm.repo.updateDailyMit(todayIso, ids)
                     vm.showMessage(if (ids.isEmpty()) "已清空今日焦点" else "已锁定 ${ids.size} 件今日焦点大事")
                 }
             }
@@ -3939,9 +3945,17 @@ fun TasksHomeScreen(
     }
 
     if (showMorningStartSheet) {
-        val morningCandidates = remember(tasks, mitHighlightTaskIdsToday, today) {
+        val morningCandidates = remember(tasks, subtasksByTask, mitHighlightTaskIdsToday, today) {
             val endMs = today.toEndOfDayMillis()
-            tasks.filter { !it.isNote && it.status == TaskStatus.TODO }
+            tasks.filter { task ->
+                !task.isNote &&
+                    task.status != TaskStatus.ARCHIVED &&
+                    task.status != TaskStatus.TRASHED &&
+                    task.status != TaskStatus.PURGED_HIDDEN &&
+                    (task.status == TaskStatus.TODO ||
+                        task.id in mitHighlightTaskIdsToday ||
+                        subtasksByTask[task.id].orEmpty().any { !it.isDone })
+            }
                 .sortedWith(
                     compareByDescending<TaskEntity> { it.id in mitHighlightTaskIdsToday }
                         .thenByDescending { it.dueAt != null && it.dueAt <= endMs }
@@ -3962,7 +3976,7 @@ fun TasksHomeScreen(
                 showMorningStartSheet = false
                 scope.launch {
                     vm.prefs.setMorningEnergy(todayIso, energy.code)
-                    vm.prefs.setDailyMit(todayIso, pickedMitIds)
+                    vm.repo.updateDailyMit(todayIso, pickedMitIds)
                     if (applyPomo != null) {
                         vm.prefs.updateFocusConfig(pomodoro = applyPomo)
                     }

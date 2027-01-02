@@ -2013,9 +2013,13 @@ fun TaskEditorScreen(
                 showRecurringDelete = false
                 val inst = dueAt?.let { DateTimeUtil.fromMillis(it) } ?: DateTimeUtil.today()
                 scope.launch {
-                    val (ok, msg) = vm.repo.deleteRecurringTaskScope(taskId, inst, scopeInt)
-                    if (msg != null) vm.showMessage(msg)
-                    if (ok) onBack()
+                    val res = vm.repo.deleteRecurringTaskScope(taskId, inst, scopeInt)
+                    if (res.trashedSnapshot != null) {
+                        vm.showUndo(res.trashedSnapshot)
+                    } else if (res.message != null) {
+                        vm.showMessage(res.message)
+                    }
+                    if (res.ok) onBack()
                 }
             }
         )

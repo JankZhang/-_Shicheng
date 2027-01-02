@@ -3418,7 +3418,7 @@ fun HabitDetailScreen(
                             } else {
                                 HabitHaptics.triggerStepTick(context, view, enabled = prefs.habitHapticsEnabled)
                             }
-                            scope.launch { vm.repo.checkInHabit(h.id, today, allowResetWhenDone = true) }
+                            vm.checkInHabitWithUndo(h.id, today, allowResetWhenDone = true)
                         },
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.weight(1f).pressScale().testTag("habit_detail_checkin_button")
@@ -3531,7 +3531,7 @@ fun HabitDetailScreen(
                                                 } else {
                                                     HabitHaptics.triggerStepTick(context, view, enabled = prefs.habitHapticsEnabled)
                                                 }
-                                                scope.launch { vm.repo.checkInHabit(h.id, d, forceFull = true, allowResetWhenDone = true) }
+                                                vm.checkInHabitWithUndo(h.id, d, forceFull = true, allowResetWhenDone = true)
                                             }
                                         },
                                     contentAlignment = Alignment.Center

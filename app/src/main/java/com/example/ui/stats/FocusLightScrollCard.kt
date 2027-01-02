@@ -55,17 +55,56 @@ fun FocusLightScrollCard(
     sessions: List<FocusSessionEntity>,
     today: DateYmd = DateTimeUtil.today(),
     defaultMonthScope: Boolean = false,
+    customWeekRange: Pair<DateYmd, DateYmd>? = null,
+    customWeekLabel: String? = null,
     modifier: Modifier = Modifier
 ) {
-    var isMonthScope by rememberSaveable { mutableStateOf(defaultMonthScope) }
-    val nodes = remember(sessions, isMonthScope, today) {
-        MotivationEngine.buildLightScrollNodes(sessions, isMonthScope, today)
+    var isMonthScope by rememberSaveable(defaultMonthScope) { mutableStateOf(defaultMonthScope) }
+    val nodes = remember(sessions, isMonthScope, today, customWeekRange) {
+        if (!isMonthScope && customWeekRange != null) {
+            MotivationEngine.buildLightScrollNodes(
+                sessions = sessions,
+                isMonthScope = false,
+                today = today,
+                rangeStartOverride = customWeekRange.first,
+                rangeEndOverride = customWeekRange.second
+            )
+        } else {
+            MotivationEngine.buildLightScrollNodes(sessions, isMonthScope, today)
+        }
     }
     val completedNodes = remember(nodes) { nodes.filter { it.completed } }
     val interruptedCount = remember(nodes) { nodes.count { !it.completed } }
     val totalMinutes = remember(completedNodes) { completedNodes.sumOf { it.durationMinutes } }
-    val rangeSpanDays = remember(isMonthScope, today) {
-        if (isMonthScope) DateTimeUtil.daysInMonth(today.year, today.month).coerceAtLeast(28) else 7
+    val rangeSpanDays = remember(isMonthScope, today, customWeekRange) {
+        when {
+            isMonthScope -> DateTimeUtil.daysInMonth(today.year, today.month).coerceAtLeast(28)
+            customWeekRange != null -> (DateTimeUtil.daysBetween(customWeekRange.first, customWeekRange.second) + 1).coerceAtLeast(1)
+            else -> 7
+        }
+    }
+    val realToday = remember { DateTimeUtil.today() }
+    val subtitleText = remember(isMonthScope, today, realToday, customWeekRange, customWeekLabel) {
+        when {
+            isMonthScope -> if (today.year != realToday.year) {
+                "${today.year}年${today.month}月专注微光轨迹"
+            } else {
+                "${today.month}月专注微光轨迹"
+            }
+            customWeekRange != null -> "${customWeekLabel ?: "本周"}专注微光轨迹（${customWeekRange.first.toMmDd()} – ${customWeekRange.second.toMmDd()}）"
+            today != realToday -> "截至 ${today.toMmDd()} 近 7 天专注微光轨迹"
+            else -> "近 7 天专注微光轨迹"
+        }
+    }
+    val weekPillLabel = remember(customWeekRange, customWeekLabel) {
+        when {
+            customWeekRange == null -> "本周"
+            !customWeekLabel.isNullOrBlank() && customWeekLabel.length <= 4 -> customWeekLabel
+            else -> "所选周"
+        }
+    }
+    val monthPillLabel = remember(today, realToday) {
+        if (today.year == realToday.year && today.month == realToday.month) "本月" else "${today.month}月"
     }
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
@@ -100,7 +139,7 @@ fun FocusLightScrollCard(
                     Column {
                         Text("拾光画卷", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                         Text(
-                            text = if (isMonthScope) "${today.month}月专注微光轨迹" else "近 7 天专注微光轨迹",
+                            text = subtitleText,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -111,8 +150,8 @@ fun FocusLightScrollCard(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh
                 ) {
                     Row(modifier = Modifier.padding(2.dp)) {
-                        LightScrollScopePill("本周", !isMonthScope) { isMonthScope = false }
-                        LightScrollScopePill("本月", isMonthScope) { isMonthScope = true }
+                        LightScrollScopePill(weekPillLabel, !isMonthScope) { isMonthScope = false }
+                        LightScrollScopePill(monthPillLabel, isMonthScope) { isMonthScope = true }
                     }
                 }
             }

@@ -21,6 +21,21 @@ data class AppReleaseNote(
 object AppChangelog {
     val releases: List<AppReleaseNote> = listOf(
         AppReleaseNote(
+            versionName = "2.8.9",
+            versionCode = 243,
+            releaseTime = "2027-01-02 03:18",
+            headline = "第四十四轮全链路逻辑优化：今日焦点通关态精准校准、晨间启动子任务兼容、重复任务删除撤销补齐、标签大小写防重、习惯周期重算与详情页撤销及统计页时间范围全联动",
+            items = listOf(
+                ChangelogItem("修复", "收口今日三要事（MIT）全部通关状态（dailyMitClearedDateIso）维护逻辑：取消无关任务完成态不再误清今日通关标志，聚焦确认统一改由 updateDailyMit 写入并即时重算，同步补齐回收站撤销恢复（restoreUndo）、取消归档及永久删除后的全通关状态重算"),
+                ChangelogItem("修复", "统一晨间启动弹窗（MorningStartSheet）、今日焦点选择器（TodayMitPickerSheet）与 CompletedTaskLedger 对子任务焦点的判定口径：当已完成或已锁定父任务下存在未完成子任务时，保留父节点展开入口并允许独立选择/保留未完成子任务焦点，避免确认晨间定调时静默丢弃"),
+                ChangelogItem("修复", "重复任务范围删除（deleteRecurringTaskScope）改为返回结构化结果 RecurringTaskDeleteResult，在整条序列移入回收站的 3 条路径中均保留 TrashedTask 快照供任务主页与编辑页弹出 5 秒撤销条，同时消除退化分支的重复刷新并修正例外上限告警文案为「重复任务」"),
+                ChangelogItem("修复", "标签新建（createTag）、重命名（renameTag）及任务/子任务/模板自动建标签统一采用忽略大小写唯一性并复用既有规范名称，消除大小写同名分身；对历史已存在的大小写同名标签，在重命名或删除联动智能清单与目标牵引时自动切回精确匹配，防止误覆盖或误清空"),
+                ChangelogItem("修复", "编辑习惯目标天数（goalDays）、数值目标（targetValue）或打卡类型（isNumeric）时，改为按历史打卡日志从头重算周期计数与起算日（recomputeHabitCyclesFromHistory），清除目标天数时同步清空残留周期数据，收紧规则时正确回滚虚高周期"),
+                ChangelogItem("优化", "习惯详情页（HabitDetailScreen）的「今日打卡/重置」与近 30 天日历格点击统一接入 vm.checkInHabitWithUndo，提供 5 秒一键撤销条，防止误点已完成的多步数值习惯导致进度被直接清零"),
+                ChangelogItem("优化", "统计与复盘页统一以顶部时间范围选择器（activeRange / periodOffset）为单一时间真相源：每周复盘信与拾光画卷同步跟随所选历史周/月/日渲染，月度手账与年度报告内的上下切换按钮与顶部时间栏双向联动，消除各复盘卡片与总览视角错位")
+            )
+        ),
+        AppReleaseNote(
             versionName = "2.8.8",
             versionCode = 242,
             releaseTime = "2027-01-02 02:20",
